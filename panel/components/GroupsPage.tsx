@@ -24,6 +24,7 @@ import { BundlePicker } from "@/components/bundles/BundlePicker";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getJson, postJson, type Msg } from "@/lib/api";
+import { clientExpiryTimestamp } from "@/lib/format";
 import { panel } from "@/lib/paths";
 import { ReadOnlyScope, useCan } from "@/lib/rbac";
 import { PageScaffold, PageHeader, SectionHelpModal, Surface } from "@/components/panel";
@@ -274,7 +275,8 @@ export function GroupsPage() {
   const [trafficGB, setTrafficGB] = useState<number>(0);
   const [trafficTouched, setTrafficTouched] = useState(false);
   const [expiryValue, setExpiryValue] = useState<string>("");
-  const [expiryTouched, setExpiryTouched] = useState(false);
+  const [expiryMode, setExpiryMode] = useState<"keep" | "date" | "unlimited">("keep");
+  const expiryTouched = expiryMode !== "keep";
 
   const [inbounds, setInbounds] = useState<InboundOption[]>([]);
   const [inboundIds, setInboundIds] = useState<Record<number, boolean>>({});
@@ -349,7 +351,7 @@ export function GroupsPage() {
     setTrafficGB(0);
     setTrafficTouched(false);
     setExpiryValue("");
-    setExpiryTouched(false);
+    setExpiryMode("keep");
     setInboundIds({});
     setInboundOrder([]);
     setInboundsTouched(false);
@@ -611,6 +613,13 @@ export function GroupsPage() {
       return;
     }
 
+    const changeExpiry = expiryTouched && bulkGroup.clientCount > 0;
+    const expiryTime = clientExpiryTimestamp(expiryMode === "unlimited", expiryValue);
+    if (changeExpiry && expiryTime === null) {
+      toast.error(t("pages.clients.invalidExpiryDate"));
+      return;
+    }
+
     setSaving(true);
     const errors: string[] = [];
 
@@ -640,19 +649,12 @@ export function GroupsPage() {
           t("pages.groups.editGroup"),
         );
       }
-      if (expiryTouched && bulkGroup.clientCount > 0) {
-        const ts = expiryValue ? new Date(expiryValue).getTime() : 0;
-        if (expiryValue && isNaN(ts)) {
-          errors.push(
-            t("pages.groups.invalidDate", { defaultValue: "Invalid date" }),
-          );
-        } else {
-          await callBulk(
-            `group/${id}/bulk/setExpiry`,
-            { expiryTime: ts },
-            t("pages.groups.expiryDate", { defaultValue: "Expiry date" }),
-          );
-        }
+      if (changeExpiry) {
+        await callBulk(
+          `group/${id}/bulk/setExpiry`,
+          { expiryTime },
+          t("pages.groups.expiryDate", { defaultValue: "Expiry date" }),
+        );
       }
       if (trafficTouched && bulkGroup.clientCount > 0) {
         await callBulk(
@@ -718,7 +720,7 @@ export function GroupsPage() {
         });
       }
       setBundlesTouched(false);
-      setExpiryTouched(false);
+      setExpiryMode("keep");
       setTrafficTouched(false);
       setHwidTouched(false);
       setIpTouched(false);
@@ -1069,20 +1071,28 @@ export function GroupsPage() {
                         defaultValue: "Expiry date",
                       })}
                     </SectionLabel>
+                    <select
+                      aria-label={t("pages.groups.expiryDate")}
+                      className="mb-2 w-full rounded-xl bg-[var(--bg-elevated)] p-2"
+                      disabled={effectiveLoading}
+                      value={expiryMode}
+                      onChange={(e) => {
+                        const mode = e.target.value;
+                        if (mode === "keep" || mode === "date" || mode === "unlimited") setExpiryMode(mode);
+                      }}
+                    >
+                      <option value="keep">{t("pages.clients.keepExpiry")}</option>
+                      <option value="date">{t("pages.clients.expiryTime")}</option>
+                      <option value="unlimited">{t("pages.clients.cardNoExpiry")}</option>
+                    </select>
                     <Input
                       id="grp-expiry"
+                      aria-label={t("pages.clients.expiryTime")}
                       type="datetime-local"
-                      value={expiryValue}
-                      onChange={(e) => {
-                        setExpiryTouched(true);
-                        setExpiryValue(e.target.value);
-                      }}
+                      disabled={effectiveLoading || expiryMode !== "date"}
+                      value={expiryMode === "unlimited" ? "" : expiryValue}
+                      onChange={(e) => setExpiryValue(e.target.value)}
                     />
-                    <p className="mt-1 text-xs text-[var(--fg-subtle)]">
-                      {t("pages.groups.expiryHint", {
-                        defaultValue: "Leave blank for unlimited",
-                      })}
-                    </p>
                     <ConsistencyHint
                       loading={effectiveLoading}
                       clientCount={bulkGroup.clientCount}

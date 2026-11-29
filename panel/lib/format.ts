@@ -56,17 +56,18 @@ export function panelTimestampToMs(t: number | undefined | null): number | undef
   return t;
 }
 
-/**
- * Normalize `datetime-local` input: after date-only selection, browsers often leave time empty.
- * Appends `T00:00` (v1.4.9 behavior) instead of leaving partial values.
- */
-export function normalizeDatetimeLocalInput(raw: string): string {
-  const v = raw.trim();
-  if (!v) return "";
-  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return `${v}T00:00`;
-  if (/^\d{4}-\d{2}-\d{2}T$/.test(v)) return `${v}00:00`;
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}$/.test(v)) return `${v}:00`;
-  return v;
+/** Convert an explicit expiry choice to the API value in the browser's local timezone. */
+export function clientExpiryTimestamp(unlimited: boolean, local: string): number | null {
+  if (unlimited) return 0;
+  const parts = /^(\d{4,})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(local);
+  if (!parts) return null;
+  const [year, month, day, hour, minute] = parts.slice(1).map(Number);
+  const date = new Date(local);
+  // Date can silently roll a nonexistent calendar day or local time forward.
+  if (date.getFullYear() !== year || date.getMonth() + 1 !== month ||
+      date.getDate() !== day || date.getHours() !== hour || date.getMinutes() !== minute ||
+      date.getTime() <= 0) return null;
+  return date.getTime();
 }
 
 export { ONE_GB };

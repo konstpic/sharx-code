@@ -44,7 +44,7 @@ import { getJson, postJson } from "@/lib/api";
 import { usePanelWebSocket } from "@/lib/panelWebSocket";
 import { copyTextToClipboard } from "@/lib/copyToClipboard";
 import {
-  normalizeDatetimeLocalInput,
+  clientExpiryTimestamp,
   panelTimestampToMs,
   sizeFormat,
   speedMbpsFormat,
@@ -1425,6 +1425,7 @@ type ClientFormState = {
   name: string;
   enable: boolean;
   totalGB: string;
+  expiryUnlimited: boolean;
   expiryLocal: string;
   groupId: string;
   comment: string;
@@ -1447,6 +1448,7 @@ const FORM_DEFAULT: ClientFormState = {
   name: "",
   enable: true,
   totalGB: "0",
+  expiryUnlimited: true,
   expiryLocal: "",
   groupId: "",
   comment: "",
@@ -1507,13 +1509,6 @@ function clientExpiryHint(
     });
   }
   return null;
-}
-
-/** 0 = no expiry / invalid */
-function expiryMsFromForm(form: ClientFormState): number {
-  if (form.expiryLocal.trim() === "") return 0;
-  const ms = new Date(form.expiryLocal).getTime();
-  return Number.isNaN(ms) ? 0 : ms;
 }
 
 function totalGbFromForm(form: ClientFormState): number {
@@ -1594,7 +1589,7 @@ function ClientUnifiedCard({
   // what the card may change: a new client needs create, an existing one needs update
   const readOnly = variant === "existing" || isEdit ? !canUpdate : !canCreate;
   const id = (s: string) => `${fieldIdPrefix}-${s}`;
-  const expiryMs = expiryMsFromForm(form);
+  const expiryMs = clientExpiryTimestamp(form.expiryUnlimited, form.expiryLocal);
   const totalGb = totalGbFromForm(form);
   const limitLabel =
     totalGb > 0
@@ -1614,7 +1609,7 @@ function ClientUnifiedCard({
   const limitBytes = totalGb > 0 ? totalGb * 1024 * 1024 * 1024 : 0;
   const trafficPct =
     limitBytes > 0 ? Math.min(100, (usedTotal / limitBytes) * 100) : 0;
-  const expiryHint = expiryMs > 0 ? clientExpiryHint(expiryMs, t) : null;
+  const expiryHint = expiryMs != null && expiryMs > 0 ? clientExpiryHint(expiryMs, t) : null;
 
   const maxHwidParsed = parseInt(form.maxHwid, 10);
   const maxHwidSuffix =
@@ -2071,20 +2066,24 @@ function ClientUnifiedCard({
                 {t("pages.clients.expiryTime")}
                 <HelpTooltip helpKey="clients.expireDate" />
               </SectionLabel>
+              <label className="mb-2 flex items-center gap-2">
+                <input type="checkbox" checked={form.expiryUnlimited} onChange={(e) => {
+                  const expiryUnlimited = e.target.checked;
+                  setForm((f) => ({ ...f, expiryUnlimited }));
+                }} />
+                {t("pages.clients.cardNoExpiry")}
+              </label>
               <Input
                 id={id("expiry")}
+                aria-label={t("pages.clients.expiryTime")}
                 type="datetime-local"
-                value={form.expiryLocal}
-                onChange={(e) =>
-                  setForm((f) => ({
-                    ...f,
-                    expiryLocal: normalizeDatetimeLocalInput(e.target.value),
-                  }))
-                }
+                disabled={form.expiryUnlimited}
+                value={form.expiryUnlimited ? "" : form.expiryLocal}
+                onChange={(e) => {
+                  const expiryLocal = e.target.value;
+                  setForm((f) => ({ ...f, expiryLocal }));
+                }}
               />
-              <p className="mt-1 text-xs text-[var(--fg-subtle)]">
-                {t("pages.clients.expiryTimeHint")}
-              </p>
               {expiryHint ? (
                 <p className="mt-1 text-xs text-amber-600/90 dark:text-amber-400/90">
                   {expiryHint}
@@ -3784,6 +3783,7 @@ export function ClientsPage() {
         name: c.name ?? "",
         enable: c.enable !== false,
         totalGB: String(c.totalGB ?? 0),
+        expiryUnlimited: !c.expiryTime,
         expiryLocal: msToDatetimeLocal(c.expiryTime ?? 0),
         groupId: c.groupId != null && c.groupId > 0 ? String(c.groupId) : "",
         comment: c.comment ?? "",
@@ -3872,12 +3872,9 @@ export function ClientsPage() {
       return;
     }
 
-    const expiryTime =
-      form.expiryLocal.trim() === ""
-        ? 0
-        : new Date(form.expiryLocal).getTime();
-    if (form.expiryLocal.trim() !== "" && Number.isNaN(expiryTime)) {
-      toast.error(t("pages.clients.addError"));
+    const expiryTime = clientExpiryTimestamp(form.expiryUnlimited, form.expiryLocal);
+    if (expiryTime === null) {
+      toast.error(t("pages.clients.invalidExpiryDate"));
       return;
     }
 
