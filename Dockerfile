@@ -87,7 +87,8 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-w -s" -o build/mesh/linux-amd64 ./mesh/agentcmd && \
     CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-w -s" -o build/mesh/linux-arm64 ./mesh/agentcmd
 
-RUN bash DockerInit.sh "$TARGETARCH"
+RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/go/pkg/mod \
+    bash DockerInit.sh "$TARGETARCH"
 RUN ARCH="" && case "${TARGETARCH}" in amd64) ARCH=linux-amd64 ;; arm64) ARCH=linux-arm64 ;; esac && \
     PRE="/app/third_party/telemt-sharx/prebuilt/${ARCH}/telemt" && \
     if [ -n "$ARCH" ] && [ -f "$PRE" ]; then \

@@ -61,12 +61,17 @@ case $RESOLVED in
         ;;
 esac
 echo "DockerInit: downloading Xray for ${RESOLVED} (zip ARCH=${ARCH}, output xray-linux-${FNAME})"
+module_dir="${2:-$(pwd)}"
 mkdir -p build/bin
 cd build/bin
 curl -sfLRO "https://github.com/XTLS/Xray-core/releases/download/v26.9.9/Xray-linux-${ARCH}.zip"
 unzip "Xray-linux-${ARCH}.zip"
 rm -f "Xray-linux-${ARCH}.zip" geoip.dat geosite.dat
-mv xray "xray-linux-${FNAME}"
+# Keep the release assets, but link the same Xray source revision with SharX's patched dependencies.
+rm xray
+CGO_ENABLED=0 go -C "$module_dir" build -mod=readonly -trimpath -buildvcs=false \
+    -ldflags="-s -w -X github.com/xtls/xray-core/core.build=52a412d" \
+    -o "$(pwd)/xray-linux-${FNAME}" github.com/xtls/xray-core/main
 chmod +x "xray-linux-${FNAME}"
 echo "DockerInit: rules 1/6 — Loyalsoldier geoip.dat (large, may take minutes)..."
 download_with_retry "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat" "geoip.dat"

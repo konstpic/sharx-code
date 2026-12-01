@@ -47,7 +47,8 @@ COPY DockerInit.sh /docker-init.sh
 WORKDIR /
 # Re-state ARG for this RUN (BuildKit: TARGETARCH matches target platform of this stage)
 ARG TARGETARCH
-RUN sh /docker-init.sh "${TARGETARCH}" && \
+RUN --mount=type=cache,target=/root/.cache/go-build --mount=type=cache,target=/go/pkg/mod \
+    sh /docker-init.sh "${TARGETARCH}" /build && \
     f=$(ls /build/bin/xray-linux-* 2>/dev/null | head -1) && [ -f "$f" ] && \
     [ -f /build/bin/awg ] && [ -f /build/bin/amneziawg-go ] && \
     echo "Xray+geo+telemt+awg in /build/bin:" && ls -la /build/bin/
