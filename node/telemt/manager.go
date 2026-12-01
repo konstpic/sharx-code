@@ -84,9 +84,15 @@ func (m *Manager) LoadAndApplyCache() error {
 	return m.Apply(payloads)
 }
 
+// ErrExpirationUpdate identifies a failed live update that callers can retry.
+var ErrExpirationUpdate = errors.New("telemt expiration update failed")
+
 type procState struct {
 	cancel context.CancelFunc
 	hash   string
+	config string
+	// Users touched since the last successful Apply, including ambiguous HTTP failures.
+	pendingExpirations map[string]bool
 	// done is closed once the supervising goroutine has fully finished (the process is gone and
 	// will not be restarted), so a replacement can wait for the listening ports to be released.
 	done chan struct{}
@@ -299,24 +305,20 @@ func (m *Manager) Stop() {
 // Empty payloads stops every Telemt process managed by this Manager.
 func (m *Manager) Apply(payloads []Payload) error {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if len(payloads) == 0 {
 		for tag, st := range m.running {
 			stopProc(tag, st)
 			delete(m.running, tag)
 		}
-		m.mu.Unlock()
 		m.commitReplaySnapshot(nil)
 		return nil
 	}
-	m.mu.Unlock()
 
 	bin := findTelemtBinary()
 	if bin == "" {
 		return errors.New("telemt binary not found (install to /app/bin/telemt or set TELEMT_BIN)")
 	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
 
 	want := make(map[string]Payload)
 	for _, p := range payloads {
@@ -339,10 +341,18 @@ func (m *Manager) Apply(payloads []Payload) error {
 		toml := p.Toml
 		h := sha256.Sum256([]byte(toml))
 		hhex := hex.EncodeToString(h[:])
-		if cur, ok := m.running[tag]; ok && cur != nil && cur.hash == hhex {
-			continue
-		}
-		if cur, ok := m.running[tag]; ok && cur != nil {
+		if cur := m.running[tag]; cur != nil {
+			if cur.hash == hhex && len(cur.pendingExpirations) == 0 {
+				continue
+			}
+			patched, err := cur.applyExpirations(toml)
+			if err != nil {
+				return fmt.Errorf("%w for %s: %w", ErrExpirationUpdate, tag, err)
+			}
+			if patched {
+				cur.config, cur.hash = toml, hhex
+				continue
+			}
 			// Wait for the old process to release its ports before the new one binds them.
 			stopProc(tag, cur)
 			delete(m.running, tag)
@@ -371,7 +381,7 @@ func (m *Manager) Apply(payloads []Payload) error {
 		done := make(chan struct{})
 		go superviseProc(ctx, tag, bin, cfgPath, root, cmd, finish, done)
 
-		m.running[tag] = &procState{cancel: cancel, hash: hhex, done: done}
+		m.running[tag] = &procState{cancel: cancel, hash: hhex, config: toml, done: done}
 	}
 
 	m.commitReplaySnapshot(payloads)

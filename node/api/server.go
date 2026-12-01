@@ -436,7 +436,7 @@ func (s *Server) applyConfig(c *gin.Context) {
 	// "bind: address already in use" against the still-running front whenever the two changed
 	// in the same apply, with no automatic recovery — the operator had to notice, stop the
 	// stale sidecar/inbound by hand, and reapply.
-	s.applySidecarPayloads(telemtRaw, amneziawgRaw, telemtWebRaw)
+	sidecarErr := s.applySidecarPayloads(telemtRaw, amneziawgRaw, telemtWebRaw)
 
 	// udphop NAT intents ride the same envelope (an empty list means "remove
 	// the stale rules"). Reconcile is best-effort: warnings go to the log and
@@ -454,6 +454,11 @@ func (s *Server) applyConfig(c *gin.Context) {
 	if applyErr != nil {
 		logger.Errorf("Failed to apply config: %v", applyErr)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": applyErr.Error()})
+		return
+	}
+
+	if sidecarErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": sidecarErr.Error()})
 		return
 	}
 
@@ -497,13 +502,17 @@ func (s *Server) reconcileUDPHopNat(udphopNatRaw json.RawMessage) []string {
 	return udphopnat.Reconcile(udphopnat.ExecRunner, intents)
 }
 
-func (s *Server) applySidecarPayloads(telemtRaw, amneziawgRaw, telemtWebRaw json.RawMessage) {
+func (s *Server) applySidecarPayloads(telemtRaw, amneziawgRaw, telemtWebRaw json.RawMessage) error {
+	var expirationErr error
 	if s.telemtManager != nil && len(telemtRaw) > 0 && string(telemtRaw) != "null" {
 		var telemtPayloads []telemt.Payload
 		if err := json.Unmarshal(telemtRaw, &telemtPayloads); err != nil {
 			logger.Warningf("telemt: invalid JSON: %v", err)
 		} else if err := s.telemtManager.Apply(telemtPayloads); err != nil {
 			logger.Warningf("telemt: apply: %v", err)
+			if errors.Is(err, telemt.ErrExpirationUpdate) {
+				expirationErr = err
+			}
 		}
 	}
 
@@ -524,6 +533,7 @@ func (s *Server) applySidecarPayloads(telemtRaw, amneziawgRaw, telemtWebRaw json
 			logger.Warningf("telemtweb: apply: %v", err)
 		}
 	}
+	return expirationErr
 }
 
 // applySidecars updates Telemt / AmneziaWG sidecars without touching Xray-core.
@@ -562,7 +572,10 @@ func (s *Server) applySidecars(c *gin.Context) {
 	}
 
 	logger.Infof("apply-sidecars: syncing sidecars (Xray untouched)")
-	s.applySidecarPayloads(requestData.Telemt, requestData.AmneziaWG, requestData.TelemtWeb)
+	if err := s.applySidecarPayloads(requestData.Telemt, requestData.AmneziaWG, requestData.TelemtWeb); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
 
 	tCount, aCount := 0, 0
 	if s.telemtManager != nil {
