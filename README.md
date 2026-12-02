@@ -367,7 +367,7 @@ Support SharX development — card, crypto, and other payment methods:
 
 Поддержите развитие SharX — карта, криптовалюта и другие способы оплаты:
 
-- **[donate.konstpic.ru](https://donate.konstpic.ru/)**
+- **[donate.sharxconnect.app](https://donate.sharxconnect.app/)**
 
 ---
 

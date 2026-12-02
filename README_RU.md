@@ -659,7 +659,7 @@ docker-compose down -v
 
 ### Донаты
 
-Поддержите развитие SharX: **[donate.konstpic.ru](https://donate.konstpic.ru/)**
+Поддержите развитие SharX: **[donate.sharxconnect.app](https://donate.sharxconnect.app/)**
 
 ---
 

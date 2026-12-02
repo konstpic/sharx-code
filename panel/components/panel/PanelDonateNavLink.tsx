@@ -3,7 +3,7 @@
 import { Heart } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-const SHARX_DONATE_URL = "https://donate.konstpic.ru/";
+const SHARX_DONATE_URL = "https://donate.sharxconnect.app/";
 
 export function PanelDonateNavLink() {
   const { t } = useTranslation();

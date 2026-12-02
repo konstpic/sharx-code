@@ -663,7 +663,7 @@ For issues, questions, or contributions, please refer to the project repository.
 
 ### Donate
 
-Support SharX development: **[donate.konstpic.ru](https://donate.konstpic.ru/)**
+Support SharX development: **[donate.sharxconnect.app](https://donate.sharxconnect.app/)**
 
 ---
 
