@@ -110,7 +110,7 @@ FROM alpine:3.22
 ENV TZ=Asia/Tehran
 WORKDIR /app
 
-RUN apk upgrade --no-cache && apk add --no-cache --update \
+RUN apk upgrade --no-cache && apk add --no-cache --update "libcrypto3>=3.5.9-r2" "libssl3>=3.5.9-r2" \
   ca-certificates \
   tzdata \
   fail2ban \

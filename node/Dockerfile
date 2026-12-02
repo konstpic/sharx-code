@@ -67,7 +67,7 @@ WORKDIR /build
 FROM alpine:latest
 ARG TARGETARCH
 
-RUN apk --no-cache add ca-certificates tzdata conntrack-tools iptables
+RUN apk --no-cache add ca-certificates tzdata conntrack-tools iptables "libcrypto3>=3.5.9-r2" "libssl3>=3.5.9-r2"
 
 COPY --from=mesh-etcd /out/etcd /usr/local/bin/etcd
 COPY --from=mesh-wireguard /out/wireguard-go /usr/local/bin/wireguard-go
