@@ -189,7 +189,7 @@ Modified WireGuard (Amnezia sidecar). Configuration is delivered as `.conf` for 
 
 Telegram proxy. Runs as a sidecar, does not use Xray streamSettings.
 
-**All Telemt Parameters.** The inbound editor lists every documented Telemt `config.toml` key (catalog generated from Telemt's `CONFIG_PARAMS` by `scripts/gen_telemt_catalog.py`; currently matches Telemt 3.5.14 docs, while the pinned binary is 3.5.7, keys newer than the node's Telemt are marked `Telemt ≥ X` and not sent to old nodes). Closed-set string keys are drop-downs. Multi-value keys such as `[web] carriers` are chip multi-selects with explicit states: *Default* (key not written), *Disabled (false)* and one or more selected values. For `carriers` the selection order is the try-order (shown as 1, 2, …); the fixed `carrier` value is appended by Telemt as the last fallback, so it is not ignored. Duplicates, unknown values and an empty array are rejected on save.
+**All Telemt Parameters.** The inbound editor lists every documented Telemt `config.toml` key (catalog generated from Telemt's `CONFIG_PARAMS` by `scripts/gen_telemt_catalog.py`; covers the 3.5.17 reference and the released WEB fields carrier_method, conveyor and vhosts.decoy.resolve, keys newer than the node's Telemt are marked `Telemt ≥ X` and not sent to old nodes). Closed-set string keys are drop-downs. Multi-value keys such as `[web] carriers` are chip multi-selects with explicit states: *Default* (key not written), *Disabled (false)* and one or more selected values. For `carriers` the selection order is the try-order (shown as 1, 2, …); the fixed `carrier` value is appended by Telemt as the last fallback, so it is not ignored. Duplicates, unknown values and an empty array are rejected on save.
 
 ---
 

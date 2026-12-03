@@ -4,6 +4,7 @@ export type AmneziaWgFormState = {
   secretKey: string;
   address: string;
   clientDns: string;
+  clientPersistentKeepalive: string;
   listenPort: number;
   jc: string;
   jmin: string;
@@ -39,6 +40,7 @@ export function defaultAmneziaWgInboundForm(): AmneziaWgFormState {
     mtu: 1420,
     secretKey: "",
     address: "10.8.0.1/24",
+    clientPersistentKeepalive: "",
     clientDns: "1.1.1.1",
     listenPort: 51820,
     jc: "4",
@@ -146,6 +148,7 @@ export function parseAmneziaWgSettingsToForm(settingsStr: string): AmneziaWgForm
         .filter(Boolean);
       if (lines.length) base.address = lines.join("\n");
     }
+    base.clientPersistentKeepalive = pickScalar(root.clientPersistentKeepalive);
     const cd = root.clientDns;
     if (Array.isArray(cd)) {
       const lines = cd
@@ -161,9 +164,9 @@ export function parseAmneziaWgSettingsToForm(settingsStr: string): AmneziaWgForm
       const jc = pickNum(obf.jc);
       if (jc > 0) base.jc = String(jc);
       const jmin = pickNum(obf.jmin);
-      if (jmin > 0) base.jmin = String(jmin);
+      base.jmin = String(jmin);
       const jmax = pickNum(obf.jmax);
-      if (jmax > 0) base.jmax = String(jmax);
+      base.jmax = String(jmax);
       for (const k of ["s1", "s2", "s3", "s4"] as const) {
         const n = pickNum(obf[k]);
         if (n > 0) base[k] = String(n);
@@ -197,6 +200,7 @@ export type AmneziaWgInboundApiPayload = {
   secretKey: string;
   address: string[];
   clientDns: string[];
+  clientPersistentKeepalive?: string;
   obfuscation: {
     jc: number;
     jmin: number;
@@ -245,10 +249,11 @@ export function buildAmneziaWgInboundApiPayload(
     secretKey: form.secretKey.trim(),
     address: addrs.length > 0 ? addrs : ["10.8.0.1/24"],
     clientDns: splitListLinesOrCommas(form.clientDns),
+    clientPersistentKeepalive: opt(form.clientPersistentKeepalive),
     obfuscation: {
       jc: num(form.jc) || 4,
-      jmin: num(form.jmin) || 40,
-      jmax: num(form.jmax) || 70,
+      jmin: form.jmin.trim() === "" ? 40 : num(form.jmin),
+      jmax: form.jmax.trim() === "" ? 70 : num(form.jmax),
       s1: num(form.s1),
       s2: num(form.s2),
       s3: num(form.s3),

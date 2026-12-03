@@ -4,6 +4,7 @@ import {
   XRAY_FEATURE_MIN_VERSION,
   isXrayFeatureSupported,
   wireguardLocalDnsRemoved,
+  xrayVersionAtLeast,
   type XrayFeatureId,
 } from "./xrayVersionFeatures";
 import { describeXdriveIssue, validateXdriveSettings } from "./xrayXdrive";
@@ -93,6 +94,11 @@ const FEATURE_LABEL: Record<XrayFeatureId, string> = {
   masque: "MASQUE",
   masqueWarpPublicKey: "MASQUE WARP publicKey",
   xdrive: "XDRIVE transport",
+  xdriveS3: "XDRIVE S3",
+  xdriveXmux: "XDRIVE xmux / google-drive",
+  sourceFilter: "Source IP filter",
+  noiseLua: "Noise Lua script",
+  masqueXmux: "MASQUE xmux",
   noiseExp: "Noise finalmask type \"exp\"",
   xdnsNames: "XDNS names/addrs",
   luaScript: "Lua script",
@@ -120,6 +126,7 @@ function lintNewXrayFeatures(root: Record<string, unknown>, version: string | nu
 
       if (item.protocol === "masque") {
         needs(section, "masque", tag);
+        if (stream && isRecord(stream.masqueSettings) && stream.masqueSettings.xmux) needs(section, "masqueXmux", tag);
         const found = section === "outbounds" ? validateMasqueOutbound(item) : validateMasqueInbound(item);
         for (const i of found) {
           // WARP publicKey is only mandatory from 26.10.10; older cores just ignore it.
@@ -132,6 +139,28 @@ function lintNewXrayFeatures(root: Record<string, unknown>, version: string | nu
 
       if (stream && stream.network === "xdrive") {
         needs(section, "xdrive", tag);
+        if (xrayVersionAtLeast(version, "26.11.9") === true) {
+          const report = (detail: string) => issues.push({ section, level: "error", code: "xdriveInvalid", vars: { tag, detail } });
+          const settings = isRecord(item.settings) ? item.settings : {};
+          if (item.protocol !== "vless") report("XDRIVE requires VLESS");
+          else if (section === "outbounds") {
+            const server = Array.isArray(settings.vnext) ? settings.vnext[0] : null;
+            const user = isRecord(server) && Array.isArray(server.users) ? server.users[0] : settings;
+            if (isRecord(user)) {
+              if (!user.encryption || user.encryption === "none") report("XDRIVE requires VLESS encryption");
+              if (user.flow || user.testpre) report("XDRIVE does not support flow or testpre");
+              const mux = isRecord(item.mux) ? item.mux : {};
+              if (!user.reverse && (!mux.enabled || Number(mux.concurrency) < 0 || Number(mux.xudpConcurrency) < 0 || mux.xudpProxyUDP443 === "skip")) {
+                report("XDRIVE requires enabled mux with non-negative concurrency and xudpProxyUDP443 other than skip");
+              }
+            }
+          } else if (!settings.decryption || settings.decryption === "none") report("XDRIVE requires VLESS decryption");
+        }
+        const xs = stream.xdriveSettings;
+        if (isRecord(xs)) {
+          if (xs.service === "s3") needs(section, "xdriveS3", tag);
+          if (xs.xmux || xs.service === "google-drive") needs(section, "xdriveXmux", tag);
+        }
         for (const i of validateXdriveSettings(stream.xdriveSettings ?? {})) {
           issues.push({ section, level: "error", code: "xdriveInvalid", vars: { tag, detail: describeXdriveIssue(i) } });
         }
@@ -144,6 +173,8 @@ function lintNewXrayFeatures(root: Record<string, unknown>, version: string | nu
         ].filter(isRecord);
         for (const m of masks) {
           const st = isRecord(m.settings) ? m.settings : {};
+          if (m.type === "noise" && st.script) needs(section, "noiseLua", tag);
+          if (m.type === "filter") needs(section, "sourceFilter", tag);
           if (m.type === "noise" && Array.isArray(st.noise) && st.noise.some((n) => isRecord(n) && String(n.type).toLowerCase() === "exp")) {
             needs(section, "noiseExp", tag);
           }

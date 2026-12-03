@@ -290,8 +290,8 @@ func TestFinalMaskLinkHelpers(t *testing.T) {
 	if out := withLegacyFragmentRanges(fm); out["tcp"].([]any)[0].(map[string]any)["settings"].(map[string]any)["length"] != "100-200" {
 		t.Fatal("withLegacyFragmentRanges did not expand ranges")
 	}
-	if out := dropServerOnly(map[string]any{"tcp": []any{map[string]any{"type": "filter"}}}); len(out["tcp"].([]any)) != 1 {
-		t.Fatal("dropServerOnly must be a no-op for the pinned kernel")
+	if out := dropServerOnly(map[string]any{"tcp": []any{map[string]any{"type": "filter"}}}); out["tcp"] != nil {
+		t.Fatal("server IP filters must be absent in client configurations")
 	}
 	if out := normalizeUDPHop(map[string]any{"udp": []any{
 		map[string]any{"type": "xicmp"},

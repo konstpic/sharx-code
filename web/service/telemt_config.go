@@ -316,7 +316,7 @@ type TelemtAccessUser struct {
 	DataQuotaBytes    uint64
 	ExpirationRFC3339 string
 	MaxUniqueIPs      int
-	// SourceDenyCIDRs become [access.user_source_deny] (per-username CIDRs, Telemt SharX fork).
+	// SourceDenyCIDRs become [access.user_source_deny] (per-username CIDRs).
 	SourceDenyCIDRs []string
 	// Optional per-user ad tag → [access.user_ad_tags].
 	AdTag string
@@ -867,6 +867,9 @@ func appendTelemtWebListenerAndSection(b *strings.Builder, web *TelemtWebSetting
 	fmt.Fprintf(b, "[web.vhosts.decoy]\n")
 	switch strings.TrimSpace(web.DecoyMode) {
 	case "static_directory":
+		if value := params["web.vhosts.decoy.resolve"]; value != nil && string(value) != "null" {
+			return fmt.Errorf("web.vhosts.decoy.resolve requires http_upstream decoy mode")
+		}
 		fmt.Fprintf(b, "mode = \"static_directory\"\n")
 		dir := strings.TrimSpace(web.DecoyDirectory)
 		fmt.Fprintf(b, "directory = %q\n", dir)

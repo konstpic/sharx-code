@@ -80,6 +80,11 @@ describe("wireguardConf", () => {
     expect(conf).toContain("\n[Peer]\n");
   });
 
+  it("keeps the AWG 3.1 options on separate lines in a collapsed QR config", () => {
+    const conf = wgQuickConfFromPanelText("[Interface] PrivateKey = abc= RandomTrailers = on DisableCookies = on [Peer] PublicKey = xyz=");
+    expect(conf).toContain("\nRandomTrailers = on\nDisableCookies = on\n");
+  });
+
   it("detects awg-only subscription with obfuscation lines", () => {
     const awgPanel =
       "AmneziaWG (UDP) — notes\nInbound: AWG-DE\n\n" +

@@ -26,7 +26,7 @@ func TestMergeWireGuardSettingsWithClients_createsPeer(t *testing.T) {
 	clients := []*model.ClientEntity{
 		{Name: "u1@t.com", Enable: true, Status: "active"},
 	}
-	if err := mergeWireGuardSettingsWithClients(settings, clients); err != nil {
+	if err := mergeWireGuardSettingsWithClients(settings, clients, model.WireGuard); err != nil {
 		t.Fatal(err)
 	}
 	peers, _ := settings["peers"].([]any)
@@ -64,7 +64,7 @@ func TestMergeWireGuardSettingsWithClients_preservesKeysWhenClientDisabled(t *te
 	active := []*model.ClientEntity{
 		{Name: "u1@t.com", Enable: true, Status: "active"},
 	}
-	if err := mergeWireGuardSettingsWithClients(settings, active); err != nil {
+	if err := mergeWireGuardSettingsWithClients(settings, active, model.WireGuard); err != nil {
 		t.Fatal(err)
 	}
 	peers1, _ := settings["peers"].([]any)
@@ -85,7 +85,7 @@ func TestMergeWireGuardSettingsWithClients_preservesKeysWhenClientDisabled(t *te
 	disabled := []*model.ClientEntity{
 		{Name: "u1@t.com", Enable: false, Status: "active"},
 	}
-	if err := mergeWireGuardSettingsWithClients(settings, disabled); err != nil {
+	if err := mergeWireGuardSettingsWithClients(settings, disabled, model.WireGuard); err != nil {
 		t.Fatal(err)
 	}
 	peers2, _ := settings["peers"].([]any)
@@ -104,7 +104,7 @@ func TestMergeWireGuardSettingsWithClients_preservesKeysWhenClientDisabled(t *te
 	enabledAgain := []*model.ClientEntity{
 		{Name: "u1@t.com", Enable: true, Status: "active"},
 	}
-	if err := mergeWireGuardSettingsWithClients(settings, enabledAgain); err != nil {
+	if err := mergeWireGuardSettingsWithClients(settings, enabledAgain, model.WireGuard); err != nil {
 		t.Fatal(err)
 	}
 	peers3, _ := settings["peers"].([]any)

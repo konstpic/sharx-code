@@ -27,35 +27,37 @@ type clashProxyMap = map[string]any
 // The returned string includes the `proxies:`, `proxy-groups:`, and `rules:`
 // sections that most Clash clients require.
 func LinksToClashYAML(links []string) (string, error) {
-	var proxies []clashProxyMap
+	proxies := []clashProxyMap{}
 	var names []string
-
-	for _, raw := range links {
-		raw = strings.TrimSpace(raw)
-		if raw == "" || strings.HasPrefix(raw, "#") {
-			continue
+	used := map[string]bool{"PROXY": true, "DIRECT": true, "REJECT": true, "GLOBAL": true, "PASS": true, "COMPATIBLE": true, "REJECT-DROP": true}
+	for _, entry := range links {
+		for _, raw := range strings.Split(entry, "\n") {
+			p := parseClashProxy(strings.TrimSpace(raw))
+			if p == nil {
+				continue
+			}
+			base := fmt.Sprint(p["name"])
+			name := base
+			for i := 2; used[name]; i++ {
+				name = fmt.Sprintf("%s (%d)", base, i)
+			}
+			used[name] = true
+			p["name"] = name
+			proxies = append(proxies, p)
+			names = append(names, name)
 		}
-		p := parseClashProxy(raw)
-		if p == nil {
-			continue
-		}
-		proxies = append(proxies, p)
-		names = append(names, fmt.Sprint(p["name"]))
 	}
-
-	if len(proxies) == 0 {
-		// Still return valid (empty) YAML so the client does not error out.
-		proxies = []clashProxyMap{}
-		names = []string{}
+	if len(names) == 0 {
+		names = []string{"REJECT"}
 	}
 
 	cfg := map[string]any{
-		"mixed-port":       7890,
-		"allow-lan":        false,
-		"mode":             "rule",
-		"log-level":        "info",
+		"mixed-port":          7890,
+		"allow-lan":           false,
+		"mode":                "rule",
+		"log-level":           "info",
 		"external-controller": "127.0.0.1:9090",
-		"proxies": proxies,
+		"proxies":             proxies,
 		"proxy-groups": []any{
 			map[string]any{
 				"name":    "PROXY",
@@ -285,6 +287,10 @@ func parseClashVless(raw string) clashProxyMap {
 	server := u.Hostname()
 	name := clashName(u.Fragment, fmt.Sprintf("vless-%s:%d", server, port))
 	q := u.Query()
+	// Standard Clash has no XDRIVE transport. An incomplete proxy would break the whole profile.
+	if q.Get("type") == "xdrive" {
+		return nil
+	}
 
 	p := clashProxyMap{
 		"name":   name,

@@ -76,11 +76,10 @@ func TestValidateFinalmaskTable(t *testing.T) {
 			}},
 		},
 		{
-			name: "tcp filter rejected (not in pinned kernel)",
+			name: "tcp source IP filter",
 			fm: map[string]any{"tcp": []any{
-				map[string]any{"type": "filter", "settings": map[string]any{}},
+				map[string]any{"type": "filter", "settings": map[string]any{"allowedSourceIPs": []any{"127.0.0.1"}}},
 			}},
-			wantErrIn: "unknown_type",
 		},
 		{
 			name: "udp salamander",

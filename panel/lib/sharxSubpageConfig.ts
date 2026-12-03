@@ -101,6 +101,19 @@ export type AppCatalogEntry = {
  *   {happEncrypted}   — server-provided happ://crypt4/... URL
  *   {v2raytunEncrypted}
  */
+export function subscriptionUrlForApp(app: SubscriptionApp | undefined, url: string, jsonUrl?: string, preferJson = false): string {
+  if (jsonUrl && (preferJson || (app && APP_CATALOG[app]?.preferJsonUrl))) return jsonUrl;
+  if (!url || (app !== "clash-meta" && app !== "clash-verge" && app !== "flclash")) return url;
+  const hashAt = url.indexOf("#");
+  const fragment = hashAt < 0 ? "" : url.slice(hashAt);
+  const base = hashAt < 0 ? url : url.slice(0, hashAt);
+  const queryAt = base.indexOf("?");
+  const path = queryAt < 0 ? base : base.slice(0, queryAt);
+  const params = new URLSearchParams(queryAt < 0 ? "" : base.slice(queryAt + 1));
+  params.set("format", "clash");
+  return `${path}?${params}${fragment}`;
+}
+
 export const APP_CATALOG: Record<SubscriptionApp, AppCatalogEntry> = {
   happ: {
     label: "Happ",

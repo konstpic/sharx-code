@@ -1,1 +1,1 @@
-ALTER TABLE nodes ADD COLUMN stats_batch_id text NOT NULL DEFAULT '';
+ALTER TABLE nodes ADD COLUMN IF NOT EXISTS stats_batch_id text NOT NULL DEFAULT '';

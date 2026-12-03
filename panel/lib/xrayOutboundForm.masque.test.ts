@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { newOutboundRow, updateRowProtocol } from "./xrayOutboundForm";
 import { defaultMasqueInbound, validateMasqueInbound, validateMasqueOutbound } from "./xrayMasque";
+import { roundTripInboundStreamSettings } from "./inboundJsonSanitize";
 import { defaultXdriveSettings, validateXdriveSettings } from "./xrayXdrive";
 
 describe("masque outbound defaults", () => {
@@ -29,6 +30,15 @@ describe("masque inbound validation", () => {
 });
 
 describe("xdrive validation", () => {
+  it("preserves VLESS XDRIVE storage, xmux and TLS settings through the inbound editor", () => {
+    const settings = { service: "s3", remoteFolder: "proxy", s3: { endpoint: "https://s3.example.org", bucket: "relay", pathStyle: false }, secrets: ["ID", "KEY"], xmux: { maxConnections: "1-4" } };
+    expect(validateXdriveSettings(settings)).toEqual([]);
+    const value = roundTripInboundStreamSettings(JSON.stringify({ network: "xdrive", security: "tls", tlsSettings: { useSystemCA: true }, xdriveSettings: settings }), "vless");
+    expect(value.ok && JSON.parse(value.json)).toMatchObject({ network: "xdrive", tlsSettings: { useSystemCA: true }, xdriveSettings: settings });
+    expect(validateXdriveSettings({ ...settings, secrets: [] }).map(i => i.code)).toContain("s3Secrets");
+    expect(validateXdriveSettings({ ...settings, xmux: { maxConnections: 2, maxConcurrency: "2-4" } }).map(i => i.code)).toContain("xmuxConflict");
+  });
+
   it("requires 3 drive secrets and a complete template", () => {
     expect(validateXdriveSettings(defaultXdriveSettings("Google Drive")).map((i) => i.code)).toEqual(["driveSecrets"]);
     expect(validateXdriveSettings({ remoteFolder: "f", service: "Google Drive", secrets: ["a", "b", "c"] })).toEqual([]);

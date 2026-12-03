@@ -1,5 +1,9 @@
 "use client";
 
+import { XdriveFields } from "@/components/xray/outbound/XdriveFields";
+import { isRec } from "@/lib/jsonPath";
+import { describeXdriveIssue, validateXdriveSettings } from "@/lib/xrayXdrive";
+import { JsonArea, makeTr } from "@/components/xray/configurator/fields";
 import {
   ArrowDown,
   ArrowLeft,
@@ -1447,6 +1451,13 @@ export function InboundsPage() {
       settings = buildSettingsJson(form.protocol, patch);
     }
 
+    if (isRec(streamObj) && streamObj.network === "xdrive") {
+      const issue = validateXdriveSettings(streamObj.xdriveSettings ?? {})[0];
+      if (issue) return { ok: false, message: describeXdriveIssue(issue) };
+      if (form.protocol !== "vless" || [patch.vlessDecryption, patch.vlessEncryption].some(v => !v.trim() || v.trim() === "none")) {
+        return { ok: false, message: t("pages.inbounds.xdriveEncryption", { defaultValue: "XDRIVE requires VLESS Encryption. Generate the encryption and decryption keys in Authentication." }) };
+      }
+    }
     const tg = parseFloat(form.totalGb);
     const totalBytes =
       Number.isFinite(tg) && tg > 0 ? Math.round(tg * 1024 * 1024 * 1024) : 0;
@@ -3265,6 +3276,11 @@ export function InboundsPage() {
                       })}
                     />
                     <CheckboxField
+                      checked={form.streamForm.tlsUseSystemCA}
+                      onChange={(e) => setStreamFormField("tlsUseSystemCA", e.target.checked)}
+                      label="useSystemCA"
+                    />
+                    <CheckboxField
                       checked={form.streamForm.tlsDisableSystemRoot}
                       onChange={(e) =>
                         setStreamFormField("tlsDisableSystemRoot", e.target.checked)
@@ -3755,6 +3771,7 @@ export function InboundsPage() {
                         <option value="httpupgrade">HTTPUpgrade</option>
                         <option value="grpc">gRPC</option>
                         <option value="xhttp">XHTTP (SplitHTTP)</option>
+                        {form.protocol === "vless" && <option value="xdrive">XDRIVE</option>}
                         <option value="quic">QUIC</option>
                         <option value="kcp">mKCP</option>
                         <option value="h2">HTTP/2 (h2)</option>
@@ -4053,6 +4070,15 @@ export function InboundsPage() {
                       />
                     </div>
                   ) : null}
+                  {form.streamForm.network === "xdrive" && (
+                    <div className="space-y-3">
+                      <XdriveFields settings={form.streamForm.xdriveSettings} readOnly={false} tr={makeTr(t)}
+                        onChange={(value) => setStreamFormField("xdriveSettings", value)} />
+                      <p className="text-xs text-[var(--fg-muted)]">
+                        {t("pages.inbounds.xdriveSubscription", { defaultValue: "The Xray JSON profile and XDRIVE share link include the storage credentials. Configure VLESS Encryption in Authentication." })}
+                      </p>
+                    </div>
+                  )}
                   {form.streamForm.network === "xhttp" ? (
                     <div className="mt-3 space-y-4">
                       <p className="text-xs text-[var(--fg-subtle)]">
@@ -4549,6 +4575,11 @@ export function InboundsPage() {
                                 />
                               </div>
                       </div>
+                      <label className="block text-xs">
+                        h2Params
+                        <JsonArea objectOnly value={form.streamForm.xhttpH2Params} placeholder='{"MaxConcurrentStreams": 128}' rows={3}
+                          onCommit={(v) => setStreamFormField("xhttpH2Params", v as Record<string, unknown> | undefined)} />
+                      </label>
                       <p className="text-xs font-medium text-[var(--fg-muted)]">
                         xmux (client multiplexing, goes into share links)
                       </p>
@@ -5064,6 +5095,8 @@ export function InboundsPage() {
                       </div>
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div>
+                          <CheckboxField label="useSystemCA" checked={form.streamForm.tlsUseSystemCA}
+                            onChange={(e) => setStreamFormField("tlsUseSystemCA", e.target.checked)} />
                           <label className="mb-1.5 block text-xs font-medium text-[var(--fg-muted)]" htmlFor="in-tls-ocsp">
                             {t("pages.inbounds.tlsOcspStapling", { defaultValue: "OCSP stapling cache (s, 0=off)" })}
                           </label>
@@ -8047,6 +8080,11 @@ export function InboundsPage() {
                     spellCheck={false}
                   />
                 </div>
+                <label className="block text-xs">
+                  PersistentKeepalive (client)
+                  <Input value={form.amneziawgForm.clientPersistentKeepalive} placeholder="25 / 20-30"
+                    onChange={(e) => setForm((f) => ({ ...f, amneziawgForm: { ...f.amneziawgForm, clientPersistentKeepalive: e.target.value } }))} />
+                </label>
                 <div className="rounded-xl border border-[var(--border)] p-3 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-xs font-medium text-[var(--fg-muted)]">

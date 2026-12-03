@@ -1467,15 +1467,28 @@ func applyXhttpPaddingToVmessObj(xhttp map[string]any, obj map[string]any) {
 }
 
 // genVlessLinkWithClient generates VLESS link using ClientEntity data (new architecture)
+// Prizrak-Core's VLESS importer accepts the complete Xray xdriveSettings in extra.
+func addXdriveLinkParams(params map[string]string, stream map[string]any) bool {
+	settings, ok := stream["xdriveSettings"].(map[string]any)
+	if !ok || len(settings) == 0 {
+		return false
+	}
+	extra, err := json.Marshal(settings)
+	if err != nil {
+		return false
+	}
+	params["extra"] = string(extra)
+	return true
+}
+
 func (s *SubService) genVlessLinkWithClient(inbound *model.Inbound, client *model.ClientEntity) string {
 	if inbound.Protocol != model.VLESS || client == nil {
 		return ""
 	}
 
-	// Get addresses (Host > Nodes > Default)
-	nodeAddresses, subHost := s.getAddressesForInbound(inbound)
 	var stream map[string]any
 	json.Unmarshal([]byte(inbound.StreamSettings), &stream)
+	nodeAddresses, subHost := s.getAddressesForInbound(inbound)
 	uuid := client.UUID
 	port := inbound.Port
 	streamNetwork, _ := stream["network"].(string)
@@ -1494,6 +1507,10 @@ func (s *SubService) genVlessLinkWithClient(inbound *model.Inbound, client *mode
 	}
 
 	switch streamNetwork {
+	case "xdrive":
+		if !addXdriveLinkParams(params, stream) {
+			return ""
+		}
 	case "tcp":
 		if path, host, httpOK := tcpHTTPPathHostForShareLink(stream); httpOK {
 			params["path"] = path
@@ -1702,10 +1719,9 @@ func (s *SubService) genVlessLink(inbound *model.Inbound, email string) string {
 		return ""
 	}
 
-	// Get addresses (Host > Nodes > Default)
-	nodeAddresses, subHost := s.getAddressesForInbound(inbound)
 	var stream map[string]any
 	json.Unmarshal([]byte(inbound.StreamSettings), &stream)
+	nodeAddresses, subHost := s.getAddressesForInbound(inbound)
 	clients, _ := s.inboundService.GetClients(inbound)
 	clientIndex := -1
 	for i, client := range clients {
@@ -1729,6 +1745,10 @@ func (s *SubService) genVlessLink(inbound *model.Inbound, email string) string {
 	}
 
 	switch streamNetwork {
+	case "xdrive":
+		if !addXdriveLinkParams(params, stream) {
+			return ""
+		}
 	case "tcp":
 		if path, host, httpOK := tcpHTTPPathHostForShareLink(stream); httpOK {
 			params["path"] = path

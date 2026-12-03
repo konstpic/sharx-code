@@ -346,6 +346,9 @@ function ServerItem({
               </div>
             </Field>
             <>
+                <Field label="id">
+                  <TextField value={typeof obj.id === "string" ? obj.id : ""} disabled={readOnly} onChange={(v) => setField("id", v || undefined)} />
+                </Field>
                 <Field label={tr("dnsPort", "Port")}>
                   <NumberField value={obj.port} min={1} disabled={readOnly} placeholder="53" onChange={(v) => setField("port", v)} />
                 </Field>

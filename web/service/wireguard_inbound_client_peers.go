@@ -185,7 +185,7 @@ func nextFreeWireGuardClientIPv4(serverAddrs []any, used map[[4]byte]struct{}) s
 	return "10.8.0.2/32"
 }
 
-func mergeWireGuardSettingsWithClients(settings map[string]any, clientEntities []*model.ClientEntity) error {
+func mergeWireGuardSettingsWithClients(settings map[string]any, clientEntities []*model.ClientEntity, protocol model.Protocol) error {
 	if settings == nil {
 		return nil
 	}
@@ -300,7 +300,15 @@ func mergeWireGuardSettingsWithClients(settings map[string]any, clientEntities [
 			}
 			peer["preSharedKey"] = p
 		}
-		if anyToInt(peer["keepAlive"]) <= 0 {
+		keepAlive := anyToInt(peer["keepAlive"]) > 0
+		if protocol == model.AmneziaWG {
+			value, err := AmneziaWGKeepalive(peer["keepAlive"])
+			if err != nil {
+				return err
+			}
+			keepAlive = value != ""
+		}
+		if !keepAlive {
 			peer["keepAlive"] = defaultWireGuardPeerKeepAlive
 		}
 		allowed, ok := peer["allowedIPs"].([]any)

@@ -25,7 +25,7 @@ import (
 //     client.go: FinalMask.ListenPacket / DialUDP) => UDP side;
 //   - quic/h2/h3/http are removed transports
 //     (infra/conf/transport_internet.go: PrintRemovedFeatureError) => no masks;
-//   - xdrive dials through FinalMask.DialTCP only (TCP side); masque starts the
+//   - xdrive uses UDP for TLS + h3, otherwise TCP; masque starts the
 //     h2 listener when ALPN contains "h2" and the h3 listener when it contains
 //     "h3" or when there is no "h2" at all (transport/internet/masque/hub.go);
 //   - udphop implements WrapPacketConnServer as "udphop: client only", so it
@@ -159,7 +159,7 @@ func alpnContains(alpn, token string) bool {
 //	kcp|hysteria (network)            -> (false, true)
 //	quic|h2|h3|http                   -> (false, false) (removed transports)
 //	masque                            -> tcp only with ALPN "h2"; udp with "h3" or without "h2"
-//	xdrive                            -> (true,  false)
+//	xdrive                            -> same ALPN selection as xhttp
 //	empty/unknown                     -> (true,  false)
 func SidesFor(protocol, network, alpn string) (tcpOK, udpOK bool) {
 	switch strings.ToLower(strings.TrimSpace(protocol)) {
@@ -172,7 +172,7 @@ func SidesFor(protocol, network, alpn string) (tcpOK, udpOK bool) {
 	}
 	netw := normalizeNetwork(network)
 	switch netw {
-	case "xhttp":
+	case "xhttp", "xdrive":
 		if alpnIsH3(alpn) {
 			return false, true
 		}
@@ -187,8 +187,6 @@ func SidesFor(protocol, network, alpn string) (tcpOK, udpOK bool) {
 		tcpOK = alpnContains(alpn, "h2")
 		udpOK = alpnContains(alpn, "h3") || !tcpOK
 		return tcpOK, udpOK
-	case "xdrive":
-		return true, false
 	default:
 		if _, removed := removedTransports[netw]; removed {
 			return false, false
@@ -302,7 +300,8 @@ func maskTypeNames(arr []any) []string {
 // path finalmask and quicParams are applied by the UDP/QUIC dialer, which is
 // why the JSON-subscription defaults may ship quicParams there.
 func StreamUsesQUIC(stream map[string]any) bool {
-	return StreamNetwork(stream) == "xhttp" && alpnIsH3(StreamALPN(stream))
+	network := StreamNetwork(stream)
+	return (network == "xhttp" || network == "xdrive") && alpnIsH3(StreamALPN(stream))
 }
 
 // ValidateTransportCompatibility checks that the finalmask sides match the

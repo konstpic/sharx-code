@@ -5,7 +5,7 @@ export function isWgQuickConfProtocol(protocol: string | null | undefined): bool
 }
 
 const WG_QUICK_KEY =
-  "PrivateKey|Address|DNS|MTU|PublicKey|Endpoint|PresharedKey|PersistentKeepalive|AllowedIPs|Jc|Jmin|Jmax|S1|S2|S3|S4|H1|H2|H3|H4";
+  "PrivateKey|Address|DNS|MTU|PublicKey|Endpoint|PresharedKey|PersistentKeepalive|AllowedIPs|Jc|Jmin|Jmax|S1|S2|S3|S4|H1|H2|H3|H4|I[1-5]|HeaderProtectionKey|ContentPaddingAddition|RekeyAfterTime|RekeyTimeout|RejectAfterTime|KeepaliveTimeout|MaxHandshakeAttempts|RandomTrailers|DisableCookies";
 
 /** Normalize collapsed panel/QR text into wg-quick lines (AmneziaWG app is strict). */
 export function formatWgQuickConfForExport(block: string): string {

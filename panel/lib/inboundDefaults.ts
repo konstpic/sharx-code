@@ -3,6 +3,8 @@
  * Matches structures used by the legacy web UI (x-ui style).
  */
 
+import { defaultXdriveSettings } from "@/lib/xrayXdrive";
+import { isRec } from "@/lib/jsonPath";
 import {
   parseShadowsocksFromSettings,
   randomShadowsocksServerPassword,
@@ -979,6 +981,7 @@ function xhttpRangeToString(raw: unknown): string {
 /** serverMaxHeaderBytes / scMinPostsIntervalMs / xmux — only emitted when set, so existing inbounds stay unchanged. */
 function xhttpServerAndMuxSettings(state: StreamFormState): Record<string, unknown> {
   const out: Record<string, unknown> = {};
+  if (state.xhttpH2Params) out.h2Params = state.xhttpH2Params;
   const maxHeader = Math.round(Number(state.xhttpServerMaxHeaderBytes)) || 0;
   if (maxHeader > 0) out.serverMaxHeaderBytes = maxHeader;
   const minInterval = state.xhttpScMinPostsIntervalMs.trim();
@@ -1061,7 +1064,7 @@ export type HeaderObfuscationType = "none" | "srtp" | "utp" | "wechat-video" | "
 
 /** Structured stream / transport fields (non-hysteria); serialized to Xray streamSettings JSON. */
 export type StreamFormState = {
-  network: "tcp" | "ws" | "grpc" | "quic" | "xhttp" | "httpupgrade" | "kcp" | "h2";
+  network: "tcp" | "ws" | "grpc" | "quic" | "xhttp" | "xdrive" | "httpupgrade" | "kcp" | "h2";
   security: "none" | "tls" | "reality";
   tcpHeaderType: "none" | "http";
   acceptProxyProtocol: boolean;
@@ -1119,6 +1122,8 @@ export type StreamFormState = {
   xhttpUplinkDataPlacement: string;
   xhttpUplinkDataKey: string;
   xhttpUplinkChunkSize: number;
+  xdriveSettings: Record<string, unknown>;
+  xhttpH2Params?: Record<string, unknown>;
   xhttpServerMaxHeaderBytes: number;
   xhttpScMinPostsIntervalMs: string;
   /** xmux (client-side connection multiplexing, shipped to clients via share-link `extra`). Empty = core default. */
@@ -1176,6 +1181,7 @@ export type StreamFormState = {
   /** Hysteria QUIC-TLS (3x-ui–style tlsSettings); unused for TCP/WS editor paths. */
   tlsMaxVersion: "" | "1.2" | "1.3";
   tlsRejectUnknownSni: boolean;
+  tlsUseSystemCA: boolean;
   tlsDisableSystemRoot: boolean;
   tlsEnableSessionResumption: boolean;
   tlsUtlsFingerprint: string;
@@ -1236,6 +1242,7 @@ export function defaultStreamForm(): StreamFormState {
     tlsKeyPem: "",
     wsPath: "/",
     wsHost: "",
+    xdriveSettings: defaultXdriveSettings("google-drive"),
     xhttpPath: "/",
     xhttpHost: "",
     xhttpHeaders: [],
@@ -1293,6 +1300,7 @@ export function defaultStreamForm(): StreamFormState {
     ...emptyFinalmaskState(),
     tlsMaxVersion: "",
     tlsRejectUnknownSni: false,
+    tlsUseSystemCA: false,
     tlsDisableSystemRoot: false,
     tlsEnableSessionResumption: true,
     tlsUtlsFingerprint: "chrome",
@@ -1452,6 +1460,7 @@ function parseHysteriaTlsFormFields(
   if (typeof tls.rejectUnknownSni === "boolean") {
     base.tlsRejectUnknownSni = tls.rejectUnknownSni;
   }
+  base.tlsUseSystemCA = tls.useSystemCA === true;
   if (typeof tls.disableSystemRoot === "boolean") {
     base.tlsDisableSystemRoot = tls.disableSystemRoot;
   }
@@ -1500,6 +1509,7 @@ function buildHysteriaStreamSettingsFromForm(
     alpn,
     cipherSuites: state.tlsCipherSuites.trim(),
     rejectUnknownSni: state.tlsRejectUnknownSni,
+    ...(state.tlsUseSystemCA ? { useSystemCA: true } : {}),
     disableSystemRoot: state.tlsDisableSystemRoot,
     enableSessionResumption: state.tlsEnableSessionResumption,
     certificates,
@@ -1770,6 +1780,7 @@ export function parseStreamSettingsToForm(
       net === "tcp" ||
       net === "quic" ||
       net === "xhttp" ||
+      net === "xdrive" ||
       net === "httpupgrade" ||
       net === "kcp" ||
       net === "h2"
@@ -1921,11 +1932,17 @@ export function parseStreamSettingsToForm(
         }
       }
     }
+    if (net === "xdrive" && isRec(root.xdriveSettings)) {
+      base.xdriveSettings = root.xdriveSettings;
+    }
     if (net === "xhttp") {
       const xh = root.xhttpSettings as Record<string, unknown> | undefined;
       if (xh && typeof xh === "object" && !Array.isArray(xh)) {
         if (typeof xh.path === "string") base.xhttpPath = xh.path;
         if (typeof xh.host === "string") base.xhttpHost = xh.host;
+        if (xh.h2Params && typeof xh.h2Params === "object" && !Array.isArray(xh.h2Params)) {
+          base.xhttpH2Params = xh.h2Params as Record<string, unknown>;
+        }
         base.xhttpHeaders = xhttpHeadersFromXrayJson(xh.headers);
         if (typeof xh.scMaxBufferedPosts === "number" && xh.scMaxBufferedPosts >= 0) {
           base.xhttpScMaxBufferedPosts = Math.round(xh.scMaxBufferedPosts);
@@ -1980,6 +1997,7 @@ export function parseStreamSettingsToForm(
       if (tls) {
         if (typeof tls.serverName === "string") base.tlsServerName = tls.serverName;
         base.tlsAlpn = alpnToString(tls.alpn);
+        base.tlsUseSystemCA = tls.useSystemCA === true;
         if (tls.allowInsecure === true) base.tlsAllowInsecure = true;
         const mv = tls.minVersion;
         if (mv === "1.3" || mv === "1.2") base.tlsMinVersion = mv;
@@ -2107,6 +2125,8 @@ export function buildStreamSettingsFromForm(
       key: state.quicKey.trim(),
       header: { type: state.quicHeaderType },
     };
+  } else if (state.network === "xdrive") {
+    out.xdriveSettings = state.xdriveSettings;
   } else if (state.network === "xhttp") {
     out.xhttpSettings = {
       path: state.xhttpPath.trim() || "/",
@@ -2217,6 +2237,7 @@ export function buildStreamSettingsFromForm(
       cipherSuites: state.tlsCipherSuites.trim(),
       preferServerCipherSuites: false,
     };
+    if (state.tlsUseSystemCA) tlsSettings.useSystemCA = true;
     if (state.tlsOcspStapling > 0) tlsSettings.ocspStapling = state.tlsOcspStapling;
     if (state.tlsVerifyClientCertificate) tlsSettings.verifyClientCertificate = true;
     applyTlsPinnedSha256ToSettings(tlsSettings, state.tlsPinnedSha256);

@@ -340,9 +340,11 @@ export function JsonArea({
   onCommit,
   disabled,
   rows = 5,
+  objectOnly = false,
   placeholder,
 }: {
   value: unknown;
+  objectOnly?: boolean;
   onCommit: (v: unknown) => void;
   disabled?: boolean;
   rows?: number;
@@ -376,6 +378,10 @@ export function JsonArea({
           }
           try {
             const parsed = JSON.parse(v) as unknown;
+            if (objectOnly && (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))) {
+              setError(true);
+              return;
+            }
             setError(false);
             setLastCanonical(JSON.stringify(parsed, null, 2));
             onCommit(parsed);
@@ -387,7 +393,7 @@ export function JsonArea({
           error ? "border-rose-500/60" : "border-[var(--border)] focus:border-[var(--accent)]"
         }`}
       />
-      {error ? <div className="mt-1 text-[11px] text-rose-300">JSON</div> : null}
+      {error ? <div className="mt-1 text-[11px] text-rose-300">{objectOnly ? "JSON object" : "JSON"}</div> : null}
     </div>
   );
 }

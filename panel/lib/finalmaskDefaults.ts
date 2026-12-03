@@ -79,6 +79,14 @@ export type FinalmaskTypeDef = {
 };
 
 export const FINALMASK_TYPES: readonly FinalmaskTypeDef[] = [
+  ...(["tcp", "udp"] as const).map((side): FinalmaskTypeDef => ({
+    side, type: "filter", label: "filter", serverOnly: true, linkSupported: false,
+    fields: [
+      { name: "allowedSourceIPs", label: "allowedSourceIPs", kind: "list" },
+      { name: "blockedSourceIPs", label: "blockedSourceIPs", kind: "list" },
+    ],
+    preset: {},
+  })),
   // ---- TCP -----------------------------------------------------------------
   {
     side: "tcp",
@@ -181,9 +189,10 @@ export const FINALMASK_TYPES: readonly FinalmaskTypeDef[] = [
         name: "noise",
         label: "noise (JSON array)",
         kind: "json",
-        required: true,
         placeholder: '[{"type":"str","packet":"hello"}]',
       },
+      { name: "script", label: "script", kind: "string" },
+      { name: "reset", label: "reset", kind: "json" },
     ],
     preset: { noise: [{ type: "str", packet: "hello" }] },
   },
@@ -218,6 +227,8 @@ export const FINALMASK_TYPES: readonly FinalmaskTypeDef[] = [
         required: true,
         placeholder: '[{"names":["example.com"]}]',
       },
+      { name: "resolvers", label: "resolvers (JSON array)", kind: "json" },
+      { name: "extraPoll", label: "extraPoll", kind: "number" },
     ],
     preset: { domains: [{ names: ["example.com"] }] },
   },
@@ -280,8 +291,8 @@ const SOCKET_REPLACING = new Set(["xicmp", "udphop"]);
  * Mask types rendered by the compact inbound editor. Everything else stays in
  * the config untouched (see `countFinalmaskMasksOutsideEditor`).
  */
-export const UI_TCP_TYPES = ["fragment"] as const;
-export const UI_UDP_TYPES = ["noise", "salamander", "udphop"] as const;
+export const UI_TCP_TYPES = ["filter", "fragment"] as const;
+export const UI_UDP_TYPES = ["filter", "noise", "salamander", "udphop", "xdns"] as const;
 
 const UI_TCP_SET = new Set<string>(UI_TCP_TYPES);
 const UI_UDP_SET = new Set<string>(UI_UDP_TYPES);
@@ -387,7 +398,7 @@ export function finalmaskUsesQuic(query: FinalmaskSidesQuery): boolean {
   const security = typeof query.security === "string" ? query.security.trim().toLowerCase() : "";
   return (
     security === "tls" &&
-    normalizeFinalmaskNetwork(query.network) === "xhttp" &&
+    ["xhttp", "xdrive"].includes(normalizeFinalmaskNetwork(query.network)) &&
     alpnIsH3Only(query.alpn)
   );
 }
@@ -403,7 +414,7 @@ export function finalmaskUsesQuic(query: FinalmaskSidesQuery): boolean {
  *   kcp (hysteria network)      -> UDP only
  *   quic|h2|h3|http             -> none (removed from the kernel)
  *   masque                      -> both
- *   xdrive                      -> TCP only (dials through FinalMask.DialTCP)
+ *   xdrive                      -> same ALPN selection as xhttp
  *   empty/unknown               -> TCP only (kernel default is raw/tcp)
  *
  * ALPN is ignored unless security is "tls": h3 without TLS is impossible.
@@ -428,6 +439,7 @@ export function finalmaskSidesFor(query: FinalmaskSidesQuery): FinalmaskSides {
     case "httpupgrade":
     case "grpc":
       return { tcp: true, udp: false };
+    case "xdrive":
     case "xhttp":
       return finalmaskUsesQuic(query) ? { tcp: false, udp: true } : { tcp: true, udp: false };
     case "kcp":
@@ -440,8 +452,6 @@ export function finalmaskSidesFor(query: FinalmaskSidesQuery): FinalmaskSides {
       return { tcp: false, udp: false };
     case "masque":
       return { tcp: true, udp: true };
-    case "xdrive":
-      return { tcp: true, udp: false };
     default:
       return { tcp: true, udp: false };
   }
@@ -1290,6 +1300,10 @@ function validateElement(side: FinalmaskSide, idx: number, item: FMItem): Finalm
     }
     case "noise": {
       const list = Array.isArray(st.noise) ? st.noise : [];
+      if (typeof st.script === "string" && st.script !== "") {
+        if (list.length) issues.push(issue("noise_script_conflict", path, "error", "script and noise cannot be used together"));
+        break;
+      }
       if (list.length === 0) {
         issues.push(
           issue("noise_list_required", `${path}.settings.noise`, "error", "noise requires a non-empty noise[] list"),

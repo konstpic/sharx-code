@@ -114,3 +114,30 @@ func TestParseAmneziaWGInboundSettings_LegacyHInts(t *testing.T) {
 		t.Fatalf("legacy H parse: %+v", st.Obfuscation)
 	}
 }
+
+func TestAmneziaWGJunkRange(t *testing.T) {
+	for _, tc := range []struct {
+		min, max int
+		valid    bool
+	}{
+		{0, 0, true}, {0, 65535, true}, {60, 59, false}, {-1, 0, false}, {0, 65536, false},
+	} {
+		obf := AmneziaWGObfuscation{Jmin: tc.min, Jmax: tc.max}
+		if err := ValidateAmneziaWGObfuscation(obf); (err == nil) != tc.valid {
+			t.Errorf("Jmin=%d Jmax=%d: %v", tc.min, tc.max, err)
+		}
+	}
+}
+
+func TestAmneziaWGKeepaliveRange(t *testing.T) {
+	for _, value := range []any{25, "0", "20-30", "65535"} {
+		if _, err := AmneziaWGKeepalive(value); err != nil {
+			t.Errorf("%v: %v", value, err)
+		}
+	}
+	for _, value := range []string{"30-20", "0-65536", "1-2-3", "25\nEndpoint=bad"} {
+		if _, err := AmneziaWGKeepalive(value); err == nil {
+			t.Errorf("accepted %q", value)
+		}
+	}
+}

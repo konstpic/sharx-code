@@ -1,9 +1,9 @@
 /**
  * XDRIVE transport (remote-storage based) for Xray >= 26.9.30.
- * `streamSettings.network = "xdrive"` + `xdriveSettings`, fields from infra/conf/transport_method.go (XDriveConfig, v26.10.10).
+ * `streamSettings.network = "xdrive"` + `xdriveSettings`, fields from infra/conf/transport_method.go (XDriveConfig, v26.11.9).
  */
 
-export const XDRIVE_SERVICES = ["Google Drive", "template", "local"] as const;
+export const XDRIVE_SERVICES = ["google-drive", "Google Drive", "s3", "template", "local"] as const;
 export type XdriveService = (typeof XDRIVE_SERVICES)[number];
 
 /** Optional numeric knobs; 0 / omitted means "use the Xray default". */
@@ -36,6 +36,9 @@ export type XdriveIssueCode =
   | "folderMissing"
   | "serviceUnsupported"
   | "driveSecrets"
+  | "s3Settings"
+  | "s3Secrets"
+  | "xmuxConflict"
   | "templateMissing"
   | "templateInvalid"
   | "templateOps"
@@ -48,9 +51,33 @@ const isRec = (v: unknown): v is Rec => !!v && typeof v === "object" && !Array.i
 
 export function defaultXdriveSettings(service: XdriveService = "Google Drive"): Rec {
   const base: Rec = { remoteFolder: "xray", service };
-  if (service === "Google Drive") base.secrets = ["", "", ""];
+  if (service === "Google Drive" || service === "google-drive") base.secrets = ["", "", ""];
+  if (service === "s3") {
+    base.s3 = { endpoint: "", bucket: "", region: "" };
+    base.secrets = ["", ""];
+  }
   if (service === "template") base.template = XDRIVE_TEMPLATE_EXAMPLE;
   return base;
+}
+
+function validS3Name(name: unknown): name is string {
+  return typeof name === "string" && !/[\x00-\x1f\x7f\\]/.test(name) &&
+    name.split("/").every(part => part !== "" && part !== "." && part !== "..");
+}
+
+function validS3Settings(s3: unknown, folder: unknown): boolean {
+  if (!isRec(s3) || typeof s3.endpoint !== "string" || !validS3Name(s3.bucket) || s3.bucket.includes("/")) return false;
+  if (typeof folder !== "string" || !validS3Name(folder.replace(/\/$/, ""))) return false;
+  if (s3.region !== undefined && (typeof s3.region !== "string" || /[\x00-\x20\x7f/,]/.test(s3.region))) return false;
+  try {
+    const url = new URL(s3.endpoint);
+    if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.username || url.password || /[?#]/.test(s3.endpoint)) return false;
+    if (s3.pathStyle !== undefined && typeof s3.pathStyle !== "boolean") return false;
+    return s3.pathStyle !== false || (!/^[0-9.]+$/.test(url.hostname) && !url.hostname.startsWith("[") &&
+      /^[a-z0-9.-]+$/.test(s3.bucket) && !/(^\.|\.$|\.\.)/.test(s3.bucket));
+  } catch {
+    return false;
+  }
 }
 
 /** Mirrors XDriveConfig.Build() plus the template checks of newTemplateStorage(). */
@@ -62,9 +89,21 @@ export function validateXdriveSettings(xs: unknown): XdriveIssue[] {
   if (!(XDRIVE_SERVICES as readonly string[]).includes(service)) {
     out.push({ code: "serviceUnsupported", detail: service });
   }
-  if (service === "Google Drive") {
+  if (service === "Google Drive" || service === "google-drive") {
     const secrets = Array.isArray(xs.secrets) ? xs.secrets : [];
     if (secrets.length !== 3 || secrets.some((s) => typeof s !== "string" || !s.trim())) out.push({ code: "driveSecrets" });
+  }
+  if (service === "s3") {
+    if (!validS3Settings(xs.s3, xs.remoteFolder)) out.push({ code: "s3Settings" });
+    const secrets = Array.isArray(xs.secrets) ? xs.secrets : [];
+    if (secrets.length < 2 || secrets.length > 3 || !secrets[0] || !secrets[1] ||
+        !secrets.every(s => typeof s === "string" && !/[\x00-\x08\x0a-\x1f\x7f]/.test(s)) || /[/ ,\t]/.test(secrets[0])) {
+      out.push({ code: "s3Secrets" });
+    }
+  }
+  if (isRec(xs.xmux)) {
+    const active = (v: unknown) => Number(String(v ?? "").split("-").pop()) > 0;
+    if (active(xs.xmux.maxConcurrency) && active(xs.xmux.maxConnections)) out.push({ code: "xmuxConflict" });
   }
   if (service === "template") {
     let tpl: unknown = xs.template;
@@ -99,7 +138,7 @@ export function validateXdriveSettings(xs: unknown): XdriveIssue[] {
   }
   for (const { key } of XDRIVE_NUMERIC_FIELDS) {
     const v = xs[key];
-    if (v !== undefined && (typeof v !== "number" || !Number.isInteger(v) || v < 0)) out.push({ code: "numberInvalid", detail: key });
+    if (v !== undefined && (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 0xffffffff)) out.push({ code: "numberInvalid", detail: key });
   }
   return out;
 }
@@ -110,9 +149,15 @@ export function describeXdriveIssue(i: XdriveIssue): string {
     case "folderMissing":
       return '"remoteFolder" is empty';
     case "serviceUnsupported":
-      return `unsupported "service"${d}; use "Google Drive" or "template"`;
+      return `unsupported "service"${d}; use ${XDRIVE_SERVICES.join(", ")}`;
     case "driveSecrets":
       return 'Google Drive needs 3 secrets in order: ClientID, ClientSecret, RefreshToken';
+    case "s3Settings":
+      return "Check the S3 endpoint, bucket, region, addressing style and relative folder prefix";
+    case "s3Secrets":
+      return "S3 requires AccessKeyID, SecretAccessKey and optionally SessionToken";
+    case "xmuxConflict":
+      return "xmux.maxConnections and xmux.maxConcurrency cannot both be positive";
     case "templateMissing":
       return 'service "template" needs a "template" object';
     case "templateInvalid":
@@ -122,6 +167,6 @@ export function describeXdriveIssue(i: XdriveIssue): string {
     case "templateRegex":
       return `template list${d}`;
     case "numberInvalid":
-      return `${i.detail ?? "value"} must be a non-negative integer`;
+      return `${i.detail ?? "value"} must be an integer between 0 and 4294967295`;
   }
 }

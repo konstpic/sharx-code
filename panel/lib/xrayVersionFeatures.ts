@@ -11,6 +11,11 @@ export type XrayFeatureId =
   | "masqueWarpPublicKey"
   /** XDRIVE transport (remote-storage based; Google Drive and "template" backends). */
   | "xdrive"
+  | "xdriveS3"
+  | "xdriveXmux"
+  | "noiseLua"
+  | "masqueXmux"
+  | "sourceFilter"
   /** Noise finalmask item `type: "exp"`. */
   | "noiseExp"
   /** XDNS finalmask `domains[].names` and `resolvers[].addrs`. */
@@ -22,6 +27,11 @@ export const XRAY_FEATURE_MIN_VERSION: Record<XrayFeatureId, string> = {
   masque: "26.9.30",
   masqueWarpPublicKey: "26.10.10",
   xdrive: "26.9.30",
+  xdriveS3: "26.10.31",
+  xdriveXmux: "26.10.21",
+  sourceFilter: "26.10.21",
+  noiseLua: "26.10.21",
+  masqueXmux: "26.10.21",
   noiseExp: "26.9.30",
   xdnsNames: "26.10.10",
   luaScript: "26.10.10",

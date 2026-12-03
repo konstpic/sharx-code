@@ -6,6 +6,10 @@ type TLike = (key: string, o?: { defaultValue: string }) => string;
 
 const BASE = "https://sharx.internal/xray";
 
+const dnsServersSchema = { type: "array", items: { anyOf: [{ type: "string" }, { type: "object", properties: {
+  address: { type: "string" }, id: { type: "string" }, port: { type: "integer" },
+} }] } };
+
 export function getXrayEditorFileName(section: string): string {
   const s = section.replace(/[^a-zA-Z0-9-]/g, "-");
   return `sharx-xray--${s || "section"}.json`;
@@ -13,6 +17,7 @@ export function getXrayEditorFileName(section: string): string {
 
 function logProperties(d: TLike): Record<string, object> {
   return {
+    logLevel: { type: "string", enum: ["debug", "info", "warning", "error", "none"] },
     loglevel: {
       type: "string",
       description: d("pages.xray.jsonSchema.logLoglevel", {
@@ -423,6 +428,8 @@ function inboundSettingsSchema(d: TLike): object {
         "Protocol-specific inbound settings. VMess/VLESS: clients[].id, alterId (VMess), flow (VLESS xtls). Trojan: clients[].password. Shadowsocks: method, password. WireGuard: secretKey, peers[], mtu. HTTP/SOCKS: accounts. dokodemo-door: address, port, network. tunnel (API): address to forward gRPC to.",
     }),
     properties: {
+      autoSystemDnsToGateway: { type: "boolean" },
+      autoSystemWfpBlockLeak: { type: "array", items: { type: "string" } },
       address: {
         oneOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
         description: d("pages.xray.jsonSchema.inboundSettingsAddress", {
@@ -497,6 +504,10 @@ function outboundSettingsSchema(d: TLike): object {
         "Protocol-specific outbound settings. VLESS/VMess: vnext[] with address, port, users. Trojan/Shadowsocks: servers[]. WireGuard: secretKey, address[], peers. HTTP: servers. freedom: domainStrategy (AsIs, UseIP, …), redirect, noises. blackhole: response type. dns: network, address. loopback: inboundTag.",
     }),
     properties: {
+      finalRules: { type: "array", items: { type: "object", properties: {
+        delay: { type: ["integer", "string"], description: "Delay for block rules" },
+        logLevel: { type: "string", enum: ["debug", "info", "warning", "error", "none"] },
+      } } },
       domainStrategy: {
         type: "string",
         description: d("pages.xray.jsonSchema.outFreedomDomainStrategy", {
@@ -667,7 +678,7 @@ function fullTemplate(d: TLike): object {
         type: "object",
         description: d("pages.xray.jsonSchema.dns", { defaultValue: "dns servers, clientIp, queryStrategy" }),
         additionalProperties: true,
-        properties: { script: luaScriptProperty(d) },
+        properties: { servers: dnsServersSchema, script: luaScriptProperty(d) },
       },
       fakedns: { type: "object" },
       inbounds: {
@@ -737,7 +748,7 @@ export function getXrayMonacoEntryForSection(section: string, d: TLike): { uri: 
         description: d("pages.xray.jsonSchema.dnsRoot", { defaultValue: "DNS servers, hosts, clientIp" }),
         additionalProperties: true,
         properties: {
-          servers: { type: "array" },
+          servers: dnsServersSchema,
           hosts: { type: "object" },
           clientIp: { type: "string" },
           queryStrategy: { type: "string" },

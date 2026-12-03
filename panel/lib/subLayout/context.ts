@@ -1,5 +1,5 @@
 import { resolveAddToAppButtons } from "../addToAppButtons";
-import { APP_CATALOG, subscriptionApps, type BlockAddToApp, type SubscriptionApp } from "../sharxSubpageConfig";
+import { APP_CATALOG, subscriptionApps, subscriptionUrlForApp, type BlockAddToApp, type SubscriptionApp } from "../sharxSubpageConfig";
 import { dictFor, type Dict } from "./i18nCollect";
 import { formatBytes, type Ctx } from "./template";
 
@@ -78,7 +78,7 @@ function linkHost(link: string): string {
 export function appDeepLink(app: SubscriptionApp, d: LayoutData): string {
   const cat = APP_CATALOG[app];
   if (!cat || !cat.deepLinkTemplate) return "";
-  const feed = (cat.preferJsonUrl && d.subscriptionJsonUrl ? d.subscriptionJsonUrl : d.subscriptionUrl) ?? "";
+  const feed = subscriptionUrlForApp(app, d.subscriptionUrl ?? "", d.subscriptionJsonUrl);
   const first = (d.links ?? []).find((l) => /^(vless|vmess|trojan|ss|vpn):\/\//i.test(l.trim())) ?? "";
   return cat.deepLinkTemplate
     .replace(/\{url\}/g, feed)

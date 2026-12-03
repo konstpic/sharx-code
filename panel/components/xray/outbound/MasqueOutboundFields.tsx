@@ -127,6 +127,9 @@ export function MasqueOutboundFields({
             </div>
           ) : null}
 
+          <Disclosure label="xmux (JSON)">
+            <JsonArea objectOnly value={getPath(raw, at("xmux"))} disabled={readOnly} placeholder='{"maxConnections": 1}' onCommit={(v) => set(at("xmux"), v)} />
+          </Disclosure>
           <Disclosure label="headers (JSON)">
             <JsonArea value={headers} disabled={readOnly} rows={4} placeholder='{ "X-Header": "value" }' onCommit={(v) => set(at("headers"), v)} />
           </Disclosure>

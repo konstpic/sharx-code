@@ -4,6 +4,7 @@ import { Copy, Download, QrCode, Smartphone, Zap } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   APP_CATALOG,
+  subscriptionUrlForApp,
   filterAppsForSubscriptionProtocol,
   isSharxV2Config,
   normalizeInstallationGuideBlock,
@@ -117,16 +118,6 @@ function expandTemplate(template: string, vars: TemplateVars): string {
     .replace(/\{urlJson\}/g, vars.urlJson)
     .replace(/\{urlJsonEncoded\}/g, vars.urlJson ? encodeURIComponent(vars.urlJson) : "")
     .replace(/\{firstLink\}/g, vars.firstLink);
-}
-
-function subscriptionUrlForApp(
-  app: SubscriptionApp,
-  subscriptionUrl: string,
-  subscriptionJsonUrl: string,
-): string {
-  const catalog = APP_CATALOG[app];
-  if (catalog?.preferJsonUrl && subscriptionJsonUrl) return subscriptionJsonUrl;
-  return subscriptionUrl;
 }
 
 function defaultAmneziaVpnSteps(

@@ -728,6 +728,8 @@ pickDc = "Выберите строку DC, чтобы увидеть подро
 legendMedia = "DC<n> media = медиа-дата-центр, DC203 CDN = кластер CDN"
 
 [pages.inbounds]
+xdriveSubscription = "JSON-профиль Xray и ссылка XDRIVE включают данные доступа к хранилищу. Настройте VLESS Encryption на вкладке аутентификации."
+xdriveEncryption = "Для XDRIVE нужны ключи VLESS Encryption. Создайте пару encryption и decryption на вкладке аутентификации."
 telemtWebVhostRequired = "Для режима WEB нужен публичный домен (его DNS уже должен указывать на этот сервер). Заполните его или отключите режим WEB."
 telemtParamMultiDefault = "По умолчанию"
 telemtParamMultiDisabled = "Выключено (false)"

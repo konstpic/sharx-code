@@ -96,25 +96,47 @@ type AmneziaWGObfuscation struct {
 	DisableCookies bool `json:"disableCookies,omitempty"`
 }
 
+// AmneziaWGKeepalive parses a peer interval in the format accepted by awg setconf.
+func AmneziaWGKeepalive(value any) (string, error) {
+	if value == nil {
+		return "", nil
+	}
+	s := strings.TrimSpace(fmt.Sprint(value))
+	if s == "" {
+		return "", nil
+	}
+	lo, hi, ranged := strings.Cut(s, "-")
+	min, err := strconv.ParseUint(lo, 10, 16)
+	if err == nil && !ranged {
+		return lo, nil
+	}
+	max, maxErr := strconv.ParseUint(hi, 10, 16)
+	if err != nil || maxErr != nil || min > max {
+		return "", fmt.Errorf("PersistentKeepalive must be seconds or an ascending range within 0..65535")
+	}
+	return s, nil
+}
+
 // AmneziaWGInboundSettings is panel JSON for protocol `amneziawg` (sidecar, not Xray).
 type AmneziaWGInboundSettings struct {
-	ListenPort         int                     `json:"listenPort"`
-	MTU                int                     `json:"mtu"`
-	SecretKey          string                  `json:"secretKey"`
-	Address            []string                `json:"address"`
-	ClientDNS          []string                `json:"clientDns,omitempty"`
-	Obfuscation        AmneziaWGObfuscation    `json:"obfuscation"`
-	Peers              []AmneziaWGPeerSettings `json:"peers,omitempty"`
-	PanelInactivePeers []AmneziaWGPeerSettings `json:"panelWgInactivePeers,omitempty"`
+	ListenPort                int                     `json:"listenPort"`
+	MTU                       int                     `json:"mtu"`
+	SecretKey                 string                  `json:"secretKey"`
+	Address                   []string                `json:"address"`
+	ClientDNS                 []string                `json:"clientDns,omitempty"`
+	ClientPersistentKeepalive AWGConfValue            `json:"clientPersistentKeepalive,omitempty"`
+	Obfuscation               AmneziaWGObfuscation    `json:"obfuscation"`
+	Peers                     []AmneziaWGPeerSettings `json:"peers,omitempty"`
+	PanelInactivePeers        []AmneziaWGPeerSettings `json:"panelWgInactivePeers,omitempty"`
 }
 
 type AmneziaWGPeerSettings struct {
-	Name         string   `json:"name,omitempty"`
-	PublicKey    string   `json:"publicKey"`
-	PrivateKey   string   `json:"privateKey,omitempty"`
-	PreSharedKey string   `json:"preSharedKey,omitempty"`
-	AllowedIPs   []string `json:"allowedIPs,omitempty"`
-	KeepAlive    int      `json:"keepAlive,omitempty"`
+	Name         string       `json:"name,omitempty"`
+	PublicKey    string       `json:"publicKey"`
+	PrivateKey   string       `json:"privateKey,omitempty"`
+	PreSharedKey string       `json:"preSharedKey,omitempty"`
+	AllowedIPs   []string     `json:"allowedIPs,omitempty"`
+	KeepAlive    AWGConfValue `json:"keepAlive,omitempty"`
 }
 
 // RandomAmneziaWGObfuscation returns DPI-oriented defaults (legacy-compatible; no AWG 3 keys).
@@ -174,8 +196,18 @@ func EnsureAmneziaWGHeaderProtectionPadding(o *AmneziaWGObfuscation) {
 	}
 }
 
-// ValidateAmneziaWGObfuscation checks AWG 3 constraints (HeaderProtectionKey requires S1–S4 >= headerCipherNonceSize).
+// The awg CLI accepts uint16 sizes. amneziawg-go rejects an inverted range.
+func validateAmneziaWGJunkRange(o AmneziaWGObfuscation) error {
+	if o.Jmin < 0 || o.Jmax > 65535 || o.Jmin > o.Jmax {
+		return fmt.Errorf("AmneziaWG requires 0 <= Jmin <= Jmax <= 65535 (got %d, %d)", o.Jmin, o.Jmax)
+	}
+	return nil
+}
+
 func ValidateAmneziaWGObfuscation(o AmneziaWGObfuscation) error {
+	if err := validateAmneziaWGJunkRange(o); err != nil {
+		return err
+	}
 	if strings.TrimSpace(o.HeaderProtectionKey) == "" {
 		return nil
 	}
@@ -254,16 +286,30 @@ func ParseAmneziaWGInboundSettings(settingsJSON string) (*AmneziaWGInboundSettin
 	if len(out.Address) == 0 {
 		out.Address = []string{"10.8.0.1/24"}
 	}
+	if _, err := AmneziaWGKeepalive(out.ClientPersistentKeepalive); err != nil {
+		return nil, err
+	}
+	for _, peers := range [][]AmneziaWGPeerSettings{out.Peers, out.PanelInactivePeers} {
+		for _, peer := range peers {
+			if _, err := AmneziaWGKeepalive(peer.KeepAlive); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := validateAmneziaWGJunkRange(out.Obfuscation); err != nil {
+		return nil, err
+	}
 	return &out, nil
 }
 
 // AmneziaWGInboundRequest is the panel form payload for protocol amneziawg.
 type AmneziaWGInboundRequest struct {
-	MTU         int                   `json:"mtu"`
-	SecretKey   string                `json:"secretKey"`
-	Address     []string              `json:"address"`
-	ClientDNS   []string              `json:"clientDns"`
-	Obfuscation *AmneziaWGObfuscation `json:"obfuscation,omitempty"`
+	MTU                       int                   `json:"mtu"`
+	SecretKey                 string                `json:"secretKey"`
+	Address                   []string              `json:"address"`
+	ClientDNS                 []string              `json:"clientDns"`
+	ClientPersistentKeepalive AWGConfValue          `json:"clientPersistentKeepalive,omitempty"`
+	Obfuscation               *AmneziaWGObfuscation `json:"obfuscation,omitempty"`
 }
 
 const defaultAmneziaWGMTU = 1420
@@ -304,13 +350,17 @@ func BuildAmneziaWGInboundSettingsJSON(r *AmneziaWGInboundRequest) (string, erro
 	if err := ValidateAmneziaWGObfuscation(obf); err != nil {
 		return "", err
 	}
+	if _, err := AmneziaWGKeepalive(r.ClientPersistentKeepalive); err != nil {
+		return "", err
+	}
 	out := AmneziaWGInboundSettings{
-		MTU:         mtu,
-		SecretKey:   sk,
-		Address:     addrs,
-		ClientDNS:   dns,
-		Obfuscation: obf,
-		Peers:       []AmneziaWGPeerSettings{},
+		ClientPersistentKeepalive: r.ClientPersistentKeepalive,
+		MTU:                       mtu,
+		SecretKey:                 sk,
+		Address:                   addrs,
+		ClientDNS:                 dns,
+		Obfuscation:               obf,
+		Peers:                     []AmneziaWGPeerSettings{},
 	}
 	b, err := json.Marshal(out)
 	if err != nil {
@@ -321,10 +371,10 @@ func BuildAmneziaWGInboundSettingsJSON(r *AmneziaWGInboundRequest) (string, erro
 
 // AmneziaWGNodePayload is one sidecar instance pushed to workers / applied locally.
 type AmneziaWGNodePayload struct {
-	InboundId     int    `json:"inboundId"`
-	Tag           string `json:"tag"`
-	Conf          string `json:"conf"`
-	Iface         string `json:"iface"`
+	InboundId     int               `json:"inboundId"`
+	Tag           string            `json:"tag"`
+	Conf          string            `json:"conf"`
+	Iface         string            `json:"iface"`
 	TunnelAddress string            `json:"tunnelAddress,omitempty"`
 	TunnelSubnet  string            `json:"tunnelSubnet,omitempty"`
 	PeerEmails    map[string]string `json:"peerEmails,omitempty"`
@@ -449,8 +499,8 @@ func appendAmneziaWGServerPeers(b *strings.Builder, settings map[string]any, for
 		if psk, _ := pm["preSharedKey"].(string); strings.TrimSpace(psk) != "" {
 			b.WriteString("PresharedKey = " + strings.TrimSpace(psk) + "\n")
 		}
-		if ka := anyToInt(pm["keepAlive"]); ka > 0 && !forSetconf {
-			b.WriteString(fmt.Sprintf("PersistentKeepalive = %d\n", ka))
+		if ka, _ := AmneziaWGKeepalive(pm["keepAlive"]); ka != "" && ka != "0" && !forSetconf {
+			b.WriteString("PersistentKeepalive = " + ka + "\n")
 		}
 	}
 }

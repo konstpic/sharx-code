@@ -410,10 +410,13 @@ func TestTelemtMultiEnumDefaultIsOmitted(t *testing.T) {
 
 func TestTelemtCatalog315316Params(t *testing.T) {
 	cat := TelemtParamCatalog()
-	if len(cat) != 443 {
-		t.Fatalf("catalog size = %d, want 443 (428 + 15 new 3.5.15/3.5.16 keys)", len(cat))
+	if len(cat) != 446 {
+		t.Fatalf("catalog size = %d, want 446", len(cat))
 	}
 	want := map[string]string{
+		"web.carrier_method":                           "3.5.12",
+		"web.conveyor":                                 "3.5.13",
+		"web.vhosts.decoy.resolve":                     "3.5.14",
 		"web.allow_wildcard_hosts":                     "3.5.15",
 		"web.limits.wildcard.max_rules":                "3.5.15",
 		"web.limits.wildcard.max_profiles_per_request": "3.5.15",

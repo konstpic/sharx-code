@@ -110,7 +110,12 @@ func (s *SubService) buildAmneziaWgPanelInfo(inbound *model.Inbound, clientEmail
 	peerMatch := findWireguardPeerForClientActiveOrInactive(settings, clientEmail)
 
 	if serverPub != "" {
+		keepalive, _ := service.AmneziaWGKeepalive(settings["clientPersistentKeepalive"])
+		if keepalive == "" && peerMatch != nil {
+			keepalive, _ = service.AmneziaWGKeepalive(peerMatch["keepAlive"])
+		}
 		appendWgQuickClientConf(&b, settings, clientEmail, firstEndpoint, serverPub, &wgQuickClientConfOpts{
+			amneziaKeepalive: keepalive,
 			writeInterfaceExtras: func(b *strings.Builder, settings map[string]any) {
 				if mtu, ok := settings["mtu"]; ok {
 					b.WriteString(fmt.Sprintf("MTU = %v\n", mtu))

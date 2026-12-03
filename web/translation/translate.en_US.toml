@@ -728,6 +728,8 @@ pickDc = "Select a DC row to see its details."
 legendMedia = "DC<n> media = media datacenter, DC203 CDN = CDN cluster"
 
 [pages.inbounds]
+xdriveSubscription = "The Xray JSON profile and XDRIVE share link include the storage credentials. Configure VLESS Encryption in Authentication."
+xdriveEncryption = "XDRIVE requires VLESS Encryption. Generate the encryption and decryption keys in Authentication."
 telemtWebVhostRequired = "WEB mode needs a public domain (its DNS must already point at this server). Fill it in or turn WEB mode off."
 telemtParamMultiDefault = "Default"
 telemtParamMultiDisabled = "Disabled (false)"

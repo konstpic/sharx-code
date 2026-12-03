@@ -23,6 +23,7 @@ import {
   type Tr,
 } from "@/components/xray/configurator/fields";
 import { MasqueOutboundFields } from "@/components/xray/outbound/MasqueOutboundFields";
+import { defaultXdriveSettings } from "@/lib/xrayXdrive";
 import { XdriveFields } from "@/components/xray/outbound/XdriveFields";
 import { getPath, isRec, listAt, setPath, strAt, type Path, type Rec } from "@/lib/jsonPath";
 import {
@@ -126,6 +127,10 @@ export function OutboundEditor({ raw, onRaw, protocol, readOnly, t, otherOutboun
           disabled={readOnly}
           onChange={(on) => set(["settings", "fragment"], on ? { packets: "tlshello", length: "100-200", interval: "10-20" } : undefined)}
         />
+        <Disclosure label="finalRules (JSON)">
+          <JsonArea value={st.finalRules} disabled={readOnly} placeholder='[{"action":"block","ip":["geoip:private"],"delay":"1-3","logLevel":"warning"}]'
+            onCommit={v => set(["settings", "finalRules"], v)} />
+        </Disclosure>
         {frag ? (
           <FieldGrid>
             <Field label="packets">
@@ -270,6 +275,17 @@ function ProxyOutbound({
     onRaw(next);
   };
 
+  const setNetwork = (network: string) => applyStream((r) => {
+    let next = setPath(r, ["streamSettings", "network"], network);
+    if (network === "xdrive") {
+      if (!isRec(getPath(next, ["streamSettings", "xdriveSettings"]))) {
+        next = setPath(next, ["streamSettings", "xdriveSettings"], defaultXdriveSettings("google-drive"));
+      }
+      next = setPath(next, ["mux", "enabled"], true);
+    }
+    return next;
+  });
+
   return (
     <div className="space-y-5">
       <SubSection title={tr("obServer", "Server")}>
@@ -375,8 +391,8 @@ function ProxyOutbound({
       <SubSection title={tr("obTransport", "Transport")}>
         <div className="space-y-3">
           <div className="flex flex-wrap gap-1.5">
-            {[...OUTBOUND_STREAM_NETWORK_OPTIONS, ...(OUTBOUND_STREAM_NETWORK_OPTIONS.includes(net as never) ? [] : [net])].map((n) => (
-              <ToggleChip key={n} active={net === n} disabled={readOnly} onClick={() => applyStream((r) => setPath(r, ["streamSettings", "network"], n))}>
+            {[...OUTBOUND_STREAM_NETWORK_OPTIONS, ...(OUTBOUND_STREAM_NETWORK_OPTIONS.includes(net as never) ? [] : [net])].filter(n => n !== "xdrive" || protocol === "vless" || n === net).map((n) => (
+              <ToggleChip key={n} active={net === n} disabled={readOnly} onClick={() => setNetwork(n)}>
                 {n}
               </ToggleChip>
             ))}
@@ -534,7 +550,9 @@ function NetworkFields({
       </FieldGrid>
     );
   } else if (net === "xdrive") {
-    body = <XdriveFields raw={raw} readOnly={readOnly} tr={tr} set={set} />;
+    const path = ["streamSettings", "xdriveSettings"];
+    const settings = getPath(raw, path);
+    body = <XdriveFields settings={isRec(settings) ? settings : {}} readOnly={readOnly} tr={tr} onChange={(v) => set(path, v)} />;
   } else if (net === "tcp") {
     body = (
       <Field label={tr("obTcpHeader", "Header type")} hint={tr("obTcpHeaderHint", "\"http\" needs a request block — edit it in the JSON view below.")}>

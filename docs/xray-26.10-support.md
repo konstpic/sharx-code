@@ -1,21 +1,18 @@
-# Поддержка Xray-core 26.9.30 и 26.10.10 в панели
-
-Релизы XTLS/Xray-core v26.9.30 и v26.10.10 (prerelease) вышли без описания; список изменений собран по
-`compare/v26.9.9...v26.10.10` (59 коммитов), а имена JSON-полей сверены с исходниками тега `v26.10.10`
-(`infra/conf/masque.go`, `transport_method.go`, `transport_finalmask.go`, `router.go`, `dns.go`, `wireguard.go`).
+# Поддержка Xray-core 26.11.9 в SharX
 
 ## Версия ядра
 
-- В образах панели и нод ядро по-прежнему **26.9.9**: `DockerInit.sh:66` (URL загрузки), комментарий в
-  `node/Dockerfile:28`. Версию, закреплённую админом через «Обновить Xray», хранит настройка
-  `xrayPinnedVersion` (панель) и `Node.XrayPinnedVersion` (ноды).
-- Go-библиотека `xray-core` в `go.mod` указана по коммиту (`v1.260327.1-0.20260908...`) и нужна панели только для
-  разбора конфигурации; она не определяет версию бинарника.
-- Список версий в диалоге «Версии ядра» берётся динамически из `GET /repos/XTLS/Xray-core/releases`
-  (`ServerService.GetXrayVersions`): prerelease входят, фильтр — не ниже 25.9.11, поэтому 26.9.30 и 26.10.10 в списке
-  есть, как только GitHub их отдаёт.
-- Рекомендация: образы не менять до проверки на тестовой ноде. Переход на 26.10.10 содержит несовместимое изменение
-  (WireGuard, см. ниже); переключать лучше через «Обновить Xray» на одной ноде.
+Панель и нода собирают Xray из исходников v26.11.9 (коммит 676eaf6) с зависимостями из go.mod SharX. Версии, выбранные администратором, хранятся в xrayPinnedVersion и Node.XrayPinnedVersion. [Релиз Xray](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9)
+
+## XDRIVE
+
+В форме подключения выберите VLESS → XDRIVE и создайте ключи VLESS Encryption. Укажите хранилище, каталог и данные доступа. Для S3 доступны endpoint, bucket, region, pathStyle и временный session token. Для template операции put, get, list и delete поддерживают двухэтапные запросы через hrefPath и hrefMethod. Для local клиенту и серверу нужен доступ к одному каталогу. Параметры xmux управляют соединениями к хранилищу. Клиенту дополнительно нужен VLESS mux. SharX включает его в JSON-профиле подписки.
+
+В обычной подписке SharX передаёт xdriveSettings в поле extra ссылки vless://. Prizrak-Core понимает этот формат. Если клиент запрашивает Clash YAML по User-Agent, параметр ?format=base64 выбирает список ссылок. Ссылка и JSON-профиль содержат данные доступа к выбранному хранилищу. [Формат Prizrak-Core](https://core.prizrak.app/ru/config/proxies/xdrive/) · [Обсуждение поддержки в v2rayN](https://github.com/2dust/v2rayN/pull/10546)
+
+## Остальные изменения с 26.9.9
+
+Проверены поля конфигурации infra/conf в обоих тегах. К новым полям относятся MASQUE и WARP, xmux для MASQUE, DNS servers[].id, скрипты DNS, routing и UDP noise, XDNS domains/resolvers, включая worker, tlsConfig, quicConfig и extraPoll, фильтр исходного IP для TCP и UDP, TLS useSystemCA, XHTTP h2Params, TUN autoSystemDnsToGateway и autoSystemWfpBlockLeak, настройка задержки и уровня журнала Freedom finalRules. Некоторые настройки доступны через JSON в редакторе конфигурации. [Изменения между релизами](https://github.com/XTLS/Xray-core/compare/v26.9.9...v26.11.9)
 
 Версия работающего ядра панели доступна как `status.xray.version`; на фронтенде её отдаёт хук `useXrayCoreVersion`.
 Минимальные версии функций описаны в `panel/lib/xrayVersionFeatures.ts` (чистые функции, тесты рядом). Если версия
@@ -28,7 +25,7 @@
 | MASQUE outbound (CONNECT-IP, RFC 9484, HTTP/2 Extended CONNECT) | 26.9.30 | Xray → Outbounds: протокол `masque`, форма (адрес, порт, `remoteDNS`, `masqueSettings`, WARP, TLS) |
 | MASQUE inbound | 26.9.30 | Только JSON шаблона ядра (схема, подсказки, сниппет `inbound:masque`, проверка) |
 | WARP-профиль MASQUE, `warp.publicKey` обязателен | 26.10.10 | Форма outbound и проверка; на 26.9.30 ключ не требуется |
-| Транспорт XDRIVE (Google Drive, `template`) | 26.9.30 | Outbounds: сеть `xdrive`, форма `xdriveSettings`; JSON-схема для inbound/outbound |
+| Транспорт XDRIVE | 26.9.30 | Редакторы входящих и исходящих VLESS, JSON и ссылки для совместимых клиентов |
 | Noise finalmask `type: "exp"` | 26.9.30 | JSON-схема, сниппет, проверка версии |
 | XDNS finalmask: `domains[].names`, `resolvers[].addrs` | 26.10.10 | JSON-схема, сниппет, проверка (старые имена при ядре ≥ 26.10.10 — ошибка) |
 | Lua `script` для `dns` и `routing` | 26.10.10 | JSON-схема (разделы `dns`, `routing`, полный шаблон), сниппет, предупреждение о версии; формы DNS и маршрутизации ключ сохраняют |
@@ -54,10 +51,7 @@ MASQUE (`address`, `port`, пользователи `email`/`pass`, префик
 
 ## Что намеренно не поддерживается
 
-- **Inbound MASQUE и XDRIVE в «Inbound» панели** (клиенты, подписки, ссылки). Форма инбаундов привязана к
-  фиксированному набору протоколов и сетей (`inboundDefaults.ts`), у MASQUE пользователь — пара `email`/`pass`, а
-  стандартной share-ссылки у протокола нет. Использование: JSON шаблона ядра (Xray → Inbounds) или outbound. В
-  подписках (ссылки, Clash, JSON) MASQUE/XDRIVE не публикуются: формат определяют клиенты, общепринятого нет.
+- **Inbound MASQUE** задаётся в JSON шаблона ядра через settings.users с полями email и pass. Панель проверяет шаблон и предлагает сниппет inbound:masque.
 - **Редактор Lua.** Панель только проверяет и подсказывает поле `script`; файл скрипта нужно положить рядом с ядром
   вручную, панель его не загружает и не проверяет.
 - **TUN-инбаунд** (`autoSystemDnsToGateway`, `autoSystemWfpBlockLeak`): клиентская функция устройства, на серверной

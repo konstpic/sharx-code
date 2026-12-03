@@ -191,15 +191,17 @@ func (a *SUBController) subs(c *gin.Context) {
 	uaClient, uaFormat := DispatchByUA(c)
 
 	// ?format= query parameter overrides UA-based detection.
-	// Supported values: clash, clash-meta, mihomo → FormatClashYAML.
+	// Preserve the UA identity for access checks even when the response format is explicit.
 	if fmtParam := strings.ToLower(strings.TrimSpace(c.Query("format"))); fmtParam != "" {
 		switch fmtParam {
 		case "clash", "clash-meta", "mihomo":
 			uaFormat = FormatClashYAML
+		case "base64":
+			uaFormat = FormatBase64
 		}
 	}
 
-	if uaFormat == FormatRedirectUI || uaClient == UABrowser {
+	if uaFormat == FormatRedirectUI {
 		ss := service.SettingService{}
 		tls := c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https")
 		if target := service.FirstPartySubPageURL(ss, subId, c.Request.Host, tls); target != "" {
@@ -286,20 +288,8 @@ func (a *SUBController) subs(c *gin.Context) {
 	a.ApplyCommonHeaders(c, cfg, header, subId, clientAnnounce, clientRouting)
 	c.Writer.Header().Set("Content-Type", ContentTypeForClient(uaClient, uaFormat))
 
-	// Dispatch the body encoding based on both the UA-derived format and the
-	// global encryption flag. Encrypted-aware clients (Happ/v2rayTun) get
-	// the existing base64 payload; other known clients get base64 too (most
-	// subscription readers accept it). A Clash-YAML / SIP008 body can be
-	// introduced later; we currently send base64 with a hint header.
-	if subEncrypt || uaFormat == FormatEncrypted {
-		c.String(200, base64.StdEncoding.EncodeToString([]byte(result)))
-		return
-	}
-	switch uaFormat {
-	case FormatBase64:
-		c.String(200, base64.StdEncoding.EncodeToString([]byte(result)))
-	case FormatClashYAML:
-		// Convert subscription links to Clash YAML; send raw (no base64).
+	// Access checks run above for every representation, including an explicit Clash download.
+	if uaFormat == FormatClashYAML {
 		yamlBody, err := LinksToClashYAML(subs)
 		if err != nil {
 			logger.Warningf("Clash YAML conversion failed for subId %s: %v", subId, err)
@@ -308,6 +298,15 @@ func (a *SUBController) subs(c *gin.Context) {
 		}
 		c.Writer.Header().Set("Content-Type", "text/yaml; charset=utf-8")
 		c.String(200, yamlBody)
+		return
+	}
+	if subEncrypt || uaFormat == FormatEncrypted {
+		c.String(200, base64.StdEncoding.EncodeToString([]byte(result)))
+		return
+	}
+	switch uaFormat {
+	case FormatBase64:
+		c.String(200, base64.StdEncoding.EncodeToString([]byte(result)))
 	case FormatSIP008, FormatXrayJSON:
 		// Fallback: send base64; advertise intended format for debugging.
 		c.Writer.Header().Set("X-Subscription-Preferred-Format", string(uaFormat))

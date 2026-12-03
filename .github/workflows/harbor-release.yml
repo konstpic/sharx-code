@@ -35,7 +35,7 @@ jobs:
       - name: Run PostgreSQL regression tests
         env:
           SHARX_TEST_DB: host=127.0.0.1 port=${{ job.services.postgres.ports[5432] }} user=postgres password=postgres dbname=postgres sslmode=disable
-        run: go test ./web/service ./sub -run '^Test(InboundExplicitListenPortConflict|MonthlyTrafficResetSelection|ClientListRelations|TrafficMatrixAccountViews|NodeStatsReplay|TrafficCommitBoundary|ShareLinkOrderAndVisibility)$' -count=1
+        run: go test ./web/service ./sub -run '^Test(InboundExplicitListenPortConflict|MonthlyTrafficResetSelection|ClientListRelations|TrafficMatrixAccountViews|NodeStatsReplay|TrafficCommitBoundary|ShareLinkOrderAndVisibility|SubscriptionFormatsWithXdrive)$' -count=1
       - run: go test -race ./mesh/agent -run '^TestProbeRetainsBothPathsForEveryExit$' -count=10
       - run: go test ./...
 
@@ -159,7 +159,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      TELEMT_VERSION: "3.5.7"
+      TELEMT_VERSION: "3.5.17"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5

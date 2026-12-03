@@ -558,7 +558,25 @@ func (s *SubJsonService) genVless(inbound *model.Inbound, streamSettings json_ut
 	outbound := Outbound{}
 	outbound.Protocol = string(inbound.Protocol)
 	outbound.Tag = "proxy"
-	if s.mux != "" {
+	var stream struct{ Network string }
+	_ = json.Unmarshal(streamSettings, &stream)
+	if stream.Network == "xdrive" {
+		var mux map[string]any
+		_ = json.Unmarshal([]byte(s.mux), &mux)
+		if mux == nil {
+			mux = make(map[string]any)
+		}
+		mux["enabled"] = true
+		for _, k := range []string{"concurrency", "xudpConcurrency"} {
+			if v, ok := mux[k].(float64); ok && v < 0 {
+				delete(mux, k)
+			}
+		}
+		if mux["xudpProxyUDP443"] == "skip" {
+			delete(mux, "xudpProxyUDP443")
+		}
+		outbound.Mux, _ = json.Marshal(mux)
+	} else if s.mux != "" {
 		outbound.Mux = json_util.RawMessage(s.mux)
 	}
 	outbound.StreamSettings = streamSettings

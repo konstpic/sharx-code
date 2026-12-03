@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { JsonArea } from "@/components/xray/configurator/fields";
 import type { StreamFormState } from "@/lib/inboundDefaults";
 import {
   countFinalmaskMasksOutsideEditor,
@@ -432,6 +433,32 @@ export function FinalmaskEditor({
         </p>
       ) : null}
 
+      {(["tcp", "udp"] as const).filter(side => sides[side]).map(side => {
+        const filter = findItem(side, "filter");
+        return (
+          <MaskCard key={side} title={side.toUpperCase() + " source IP filter"} type="filter"
+            enabled={Boolean(filter)} disabled={disabled} onToggle={() => toggleMask(side, "filter")}>
+            {filter && ["allowedSourceIPs", "blockedSourceIPs"].map(key => (
+              <Field key={key} id={side + key} label={key} errors={[]}>
+                <ListInput id={side + key} value={filter.settings[key]} disabled={disabled}
+                  onChange={values => patchMask(side, "filter", { [key]: values })} />
+              </Field>
+            ))}
+          </MaskCard>
+        );
+      })}
+      {sides.udp && (
+        <MaskCard title="XDNS" type="xdns" enabled={Boolean(findItem("udp", "xdns"))} disabled={disabled} onToggle={() => toggleMask("udp", "xdns")}>
+          {["domains", "resolvers", "extraPoll"].map(key => (
+            <label key={key} className={labelCls}>{key}
+              <JsonArea disabled={disabled} value={findItem("udp", "xdns")?.settings[key]} rows={key === "extraPoll" ? 1 : 4}
+                onCommit={value => patchMask("udp", "xdns", { [key]: value })} />
+            </label>
+          ))}
+          <IssueList issues={issuesForMask("udp", "xdns")} />
+        </MaskCard>
+      )}
+
       {transportIssues.length > 0 && (sides.tcp || sides.udp) ? (
         <IssueList issues={transportIssues} />
       ) : null}
@@ -704,6 +731,11 @@ export function FinalmaskEditor({
             {noise ? (
               <>
                 <div className="sm:col-span-2">
+                  <label className={labelCls}>script
+                    <Input value={textValue(noise.settings.script)} disabled={disabled}
+                      onChange={(e) => patchMask("udp", "noise", { script: e.target.value || undefined })} />
+                  </label>
+                  <IssueList issues={noiseIssues.filter(i => i.code === "noise_script_conflict")} />
                   <IssueList issues={fieldErrors(noiseIssues, "noise")} />
                 </div>
                 {isHysteria ? (
@@ -714,7 +746,7 @@ export function FinalmaskEditor({
                     })}
                   </p>
                 ) : null}
-                {noiseRows.length === 0 ? (
+                {noiseRows.length === 0 && !noise.settings.script ? (
                   <p className="sm:col-span-2 text-[11px] text-[var(--fg-subtle)]">
                     {t("finalmask.noise.empty", {
                       defaultValue: "No packets yet — add at least one.",

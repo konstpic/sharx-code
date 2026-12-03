@@ -44,29 +44,6 @@
       "streamSettings": null,
       "tag": "api",
       "sniffing": null
-    },
-    {
-      "listen": "0.0.0.0",
-      "port": 24443,
-      "protocol": "vless",
-      "settings": {
-        "clients": [
-          {
-            "email": "alice",
-            "id": "aaaa-1111"
-          },
-          {
-            "email": "bob",
-            "id": "bbbb-2222"
-          }
-        ],
-        "decryption": "none"
-      },
-      "streamSettings": {
-        "network": "tcp"
-      },
-      "tag": "inbound-24443",
-      "sniffing": {}
     }
   ],
   "outbounds": [

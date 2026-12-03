@@ -3,9 +3,20 @@
  * infra/conf/*.go at tag v26.10.10): masque, xdrive, finalmask (noise exp, xdns), Lua `script`.
  */
 
+import { XDRIVE_SERVICES } from "./xrayXdrive";
+
 type TLike = (key: string, o?: { defaultValue: string }) => string;
 
 const D = (d: TLike, key: string, defaultValue: string) => d(`pages.xray.jsonSchema.${key}`, { defaultValue });
+
+const xmuxSchema = {
+  type: "object",
+  properties: {
+    ...Object.fromEntries(["maxConcurrency", "maxConnections", "cMaxReuseTimes", "hMaxRequestTimes", "hMaxReusableSecs"]
+      .map(key => [key, { type: ["integer", "string"] }])),
+    hKeepAlivePeriod: { type: "integer" },
+  },
+};
 
 export function masqueSettingsSchema(d: TLike): object {
   return {
@@ -13,6 +24,7 @@ export function masqueSettingsSchema(d: TLike): object {
     additionalProperties: true,
     description: D(d, "masque.settings", "MASQUE transport (Xray ≥ 26.9.30), only for the masque protocol. Needs security tls."),
     properties: {
+      xmux: xmuxSchema,
       host: { type: "string", description: D(d, "masque.host", "Authority of the CONNECT-IP request. With warp: empty = Cloudflare endpoint.") },
       path: {
         type: "string",
@@ -49,14 +61,19 @@ export function xdriveSettingsSchema(d: TLike): object {
       remoteFolder: { type: "string", description: D(d, "xdrive.remoteFolder", "Folder on the storage; same on both ends.") },
       service: {
         type: "string",
-        enum: ["Google Drive", "template", "local"],
-        description: D(d, "xdrive.service", 'Backend: "Google Drive" (3 secrets) or "template" (generic HTTP storage).'),
+        enum: XDRIVE_SERVICES,
+        description: D(d, "xdrive.service", 'Storage backend for XDRIVE.'),
       },
       secrets: {
         type: "array",
         items: { type: "string" },
-        description: D(d, "xdrive.secrets", "Google Drive: [ClientID, ClientSecret, RefreshToken]. Template: {secret0}, {secret1}, …"),
+        description: D(d, "xdrive.secrets", "Google Drive: ClientID, ClientSecret, RefreshToken. S3: AccessKeyID, SecretAccessKey, optional session token."),
       },
+      s3: {
+        type: "object", required: ["endpoint", "bucket"],
+        properties: { endpoint: { type: "string" }, region: { type: "string" }, bucket: { type: "string" }, pathStyle: { type: "boolean" } },
+      },
+      xmux: xmuxSchema,
       template: {
         type: "object",
         additionalProperties: true,
@@ -64,12 +81,15 @@ export function xdriveSettingsSchema(d: TLike): object {
         properties: {
           flatten: { type: "boolean" },
           concurrency: { type: "integer", minimum: 0 },
-          auth: { type: "object", additionalProperties: true },
-          put: { type: "object", additionalProperties: true },
-          get: { type: "object", additionalProperties: true },
-          delete: { type: "object", additionalProperties: true },
-          list: { type: "object", additionalProperties: true, properties: { namesRegex: { type: "string" } } },
-          retry: { type: "object", additionalProperties: true },
+          auth: { type: "object", properties: {
+            type: { enum: ["none", "static", "basic", "oauth2"] }, header: { type: "object" }, form: { type: "object" },
+            username: { type: "string" }, password: { type: "string" }, tokenUrl: { type: "string" }, tokenPath: { type: "string" }, expiryPath: { type: "string" },
+          } },
+          ...Object.fromEntries(["put", "get", "delete", "list"].map(key => [key, { type: "object", properties: {
+            method: { type: "string" }, url: { type: "string" }, headers: { type: "object" }, body: { type: "string" },
+            hrefPath: { type: "string" }, hrefMethod: { type: "string" }, namesRegex: { type: "string" },
+          } }])),
+          retry: { type: "object", properties: { status: { type: "array", items: { type: "integer" } }, rateReason: { type: "string" } } },
         },
       },
       segmentBytes: num("segmentBytes", "Segment size in bytes (default 512 KiB, max 16 MiB)."),
@@ -94,12 +114,20 @@ const maskItem = (d: TLike, types: string[]) => ({
   required: ["type"],
   allOf: [
     {
+      if: { properties: { type: { const: "filter" } } },
+      then: { properties: { settings: { properties: {
+        allowedSourceIPs: { type: "array", items: { type: "string" } },
+        blockedSourceIPs: { type: "array", items: { type: "string" } },
+      } } } },
+    },
+    {
       if: { properties: { type: { const: "noise" } } },
       then: {
         properties: {
           settings: {
             type: "object",
             properties: {
+              script: { type: "string" },
               reset: { description: D(d, "finalmask.noiseReset", "Reset interval (number or range).") },
               noise: {
                 type: "array",
@@ -150,7 +178,7 @@ const maskItem = (d: TLike, types: string[]) => ({
               resolvers: {
                 type: "array",
                 description: D(d, "finalmask.xdnsResolvers", "Xray ≥ 26.10.10: [{ addrs: [\"1.1.1.1\", \"tcp://1.1.1.1:53\"] }] (udp:// by default, port 53 by default)."),
-                items: { type: "object", properties: { addrs: { type: "array", items: { type: "string" } } } },
+                items: { type: "object", properties: { addrs: { type: "array", items: { type: "string" } }, worker: { type: "integer" }, tlsConfig: { type: "object" }, quicConfig: { type: "object" } } },
               },
               extraPoll: { type: "integer", minimum: 0, maximum: 3 },
             },
@@ -170,11 +198,11 @@ export function finalmaskSchema(d: TLike): object {
     properties: {
       tcp: {
         type: "array",
-        items: maskItem(d, ["header-custom", "fragment", "sudoku", "xmc"]),
+        items: maskItem(d, ["filter", "header-custom", "fragment", "sudoku", "xmc"]),
       },
       udp: {
         type: "array",
-        items: maskItem(d, ["header-custom", "mkcp-legacy", "noise", "salamander", "sudoku", "xdns", "xicmp", "realm", "udphop"]),
+        items: maskItem(d, ["filter", "header-custom", "mkcp-legacy", "noise", "salamander", "sudoku", "xdns", "xicmp", "realm", "udphop"]),
       },
       quicParams: { type: "object", additionalProperties: true },
     },

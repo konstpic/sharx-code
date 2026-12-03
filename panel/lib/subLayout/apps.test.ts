@@ -3,6 +3,14 @@ import { resolveAddToAppButtons } from "../addToAppButtons";
 import { buildAppsBlock, defaultAppsProps, readApps } from "./apps";
 import { newNode } from "./tree";
 
+import { subscriptionUrlForApp } from "../sharxSubpageConfig";
+
+it("requests raw YAML for Clash and keeps the feed path, query and fragment", () => {
+  expect(subscriptionUrlForApp("clash-verge", "/sub/test?lang=ru&format=old#copy")).toBe("/sub/test?lang=ru&format=clash#copy");
+  expect(subscriptionUrlForApp("clash-meta", "sub/test")).toBe("sub/test?format=clash");
+  expect(subscriptionUrlForApp("happ", "/sub/test")).toBe("/sub/test");
+});
+
 describe("apps node", () => {
   it("has usable defaults", () => {
     const n = newNode("apps");

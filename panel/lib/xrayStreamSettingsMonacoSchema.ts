@@ -83,6 +83,7 @@ function tlsSettingsSchema(d: TLike): object {
         ),
       },
       certificates: { type: "array" },
+      useSystemCA: { type: "boolean" },
       disableSystemRoot: { type: "boolean" },
     },
   };
@@ -91,6 +92,17 @@ function tlsSettingsSchema(d: TLike): object {
 /**
  * `streamSettings` value — merge into inbound/outbound `streamSettings` property.
  */
+const h2ParamsSchema = {
+  type: "object",
+  properties: {
+    ...Object.fromEntries(["MaxConcurrentStreams", "MaxDecoderHeaderTableSize", "MaxEncoderHeaderTableSize", "MaxReadFrameSize",
+      "MaxReceiveBufferPerConnection", "MaxReceiveBufferPerStream", "SendPingTimeout", "PingTimeout", "WriteByteTimeout"]
+      .map(key => [key, { type: "integer" }])),
+    StrictMaxConcurrentRequests: { type: "boolean" },
+    PermitProhibitedCipherSuites: { type: "boolean" },
+  },
+};
+
 export function buildXrayStreamSettingsSchema(d: TLike): object {
   return {
     type: "object",
@@ -211,7 +223,7 @@ export function buildXrayStreamSettingsSchema(d: TLike): object {
       {
         if: { properties: { network: { const: "xhttp" } } },
         then: {
-          properties: { xhttpSettings: { type: "object", additionalProperties: true } },
+          properties: { xhttpSettings: { type: "object", additionalProperties: true, properties: { h2Params: h2ParamsSchema } } },
         },
       },
       {

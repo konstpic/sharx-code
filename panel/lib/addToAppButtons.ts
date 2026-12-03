@@ -1,5 +1,6 @@
 import {
   APP_CATALOG,
+  subscriptionUrlForApp,
   filterAppsForSubscriptionProtocol,
   normalizeAddToAppBlock,
   type AppButton,
@@ -59,10 +60,7 @@ function makeSubstitutionVars(opts: {
   app?: AppButton["app"];
   links?: string[];
 }): SubstitutionVars {
-  const catalog = opts.app ? APP_CATALOG[opts.app] : undefined;
-  const preferJson =
-    (opts.preferJsonUrl || catalog?.preferJsonUrl) && opts.subscriptionJsonUrl;
-  const base = preferJson ? opts.subscriptionJsonUrl! : opts.subscriptionUrl;
+  const base = subscriptionUrlForApp(opts.app, opts.subscriptionUrl, opts.subscriptionJsonUrl, opts.preferJsonUrl);
   const firstLink = firstAmneziaVpnImportLink(opts.links ?? []);
   return {
     url: base,

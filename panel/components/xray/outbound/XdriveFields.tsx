@@ -2,7 +2,7 @@
 
 import { CoreVersionHint } from "@/components/xray/outbound/CoreVersionHint";
 import { Field, FieldGrid, JsonArea, NumberField, SelectField, TextField, type Tr } from "@/components/xray/configurator/fields";
-import { getPath, isRec, strAt, type Path, type Rec } from "@/lib/jsonPath";
+import { getPath, setPath, strAt, type Path, type Rec } from "@/lib/jsonPath";
 import {
   XDRIVE_NUMERIC_FIELDS,
   XDRIVE_SERVICES,
@@ -17,58 +17,58 @@ const DRIVE_SECRET_LABELS = ["ClientID", "ClientSecret", "RefreshToken"];
 
 /** `streamSettings.xdriveSettings` for network "xdrive" (Xray >= 26.9.30). */
 export function XdriveFields({
-  raw,
+  settings,
   readOnly,
   tr,
-  set,
+  onChange,
 }: {
-  raw: Rec;
+  settings: Rec;
   readOnly: boolean;
   tr: Tr;
-  set: (p: Path, v: unknown) => void;
+  onChange: (value: Rec) => void;
 }) {
-  const base: Path = ["streamSettings", "xdriveSettings"];
-  const at = (k: string): Path => [...base, k];
-  const settings = getPath(raw, base);
-  const service = strAt(raw, at("service"), "Google Drive");
-  const secrets = Array.isArray(getPath(raw, at("secrets"))) ? (getPath(raw, at("secrets")) as unknown[]).map((s) => (typeof s === "string" ? s : "")) : [];
-  const issues = isRec(settings) ? validateXdriveSettings(settings) : [];
+  const set = (path: Path, value: unknown) => onChange(setPath(settings, path, value));
+  const service = strAt(settings, ["service"], "Google Drive");
+  const secrets = Array.isArray(settings.secrets) ? settings.secrets.map((s) => (typeof s === "string" ? s : "")) : [];
+  const secretLabels = service === "s3" ? ["AccessKeyID", "SecretAccessKey", "SessionToken (optional)"] : DRIVE_SECRET_LABELS;
+  const issues = validateXdriveSettings(settings);
 
   const changeService = (next: string) => {
     const d = defaultXdriveSettings(next as XdriveService);
-    const cur = isRec(settings) ? settings : {};
-    set(base, { ...cur, service: next, secrets: d.secrets, template: d.template });
+    const driveAlias = [service, next].every(s => s === "Google Drive" || s === "google-drive");
+    onChange({ ...settings, service: next, secrets: driveAlias ? settings.secrets : d.secrets, template: d.template, s3: d.s3 });
   };
 
   return (
     <div className="space-y-3">
-      <CoreVersionHint feature="xdrive" tr={tr} />
+      <CoreVersionHint feature={service === "s3" ? "xdriveS3" : service === "google-drive" || settings.xmux ? "xdriveXmux" : "xdrive"} tr={tr} />
       <FieldGrid>
         <Field label="service" hint={tr("xdService", "Storage backend that carries the traffic.")}>
           <SelectField
             value={service}
             disabled={readOnly}
             onChange={changeService}
-            options={XDRIVE_SERVICES.filter((s) => s !== "local" || service === "local").map((v) => ({ value: v }))}
+            options={XDRIVE_SERVICES.map((v) => ({ value: v }))}
           />
         </Field>
         <Field label="remoteFolder" hint={tr("xdFolder", "Folder on the storage; client and server must use the same one.")}>
-          <TextField mono value={strAt(raw, at("remoteFolder"))} disabled={readOnly} placeholder="xray" onChange={(v) => set(at("remoteFolder"), v)} />
+          <TextField mono value={strAt(settings, ["remoteFolder"])} disabled={readOnly} placeholder="xray" onChange={(v) => set(["remoteFolder"], v)} />
         </Field>
       </FieldGrid>
 
-      {service === "Google Drive" ? (
+      {service === "Google Drive" || service === "google-drive" || service === "s3" ? (
         <FieldGrid>
-          {DRIVE_SECRET_LABELS.map((label, i) => (
+          {secretLabels.map((label, i) => (
             <Field key={label} label={`secrets[${i}] — ${label}`} wide={i === 2}>
               <TextField
                 mono
                 value={secrets[i] ?? ""}
                 disabled={readOnly}
                 onChange={(v) => {
-                  const next = [secrets[0] ?? "", secrets[1] ?? "", secrets[2] ?? ""];
+                  const next = secretLabels.map((_, n) => secrets[n] ?? "");
                   next[i] = v;
-                  set(at("secrets"), next);
+                  if (service === "s3" && !next[2]) next.pop();
+                  set(["secrets"], next);
                 }}
               />
             </Field>
@@ -76,13 +76,27 @@ export function XdriveFields({
         </FieldGrid>
       ) : null}
 
+      {service === "s3" && (
+        <FieldGrid>
+          {["endpoint", "region", "bucket"].map((key) => (
+            <Field label={key} key={key}>
+              <TextField mono value={strAt(settings, ["s3", key])} disabled={readOnly} onChange={(v) => set(["s3", key], v)} />
+            </Field>
+          ))}
+          <Field label="pathStyle">
+            <SelectField value={String(getPath(settings, ["s3", "pathStyle"]) ?? true)} disabled={readOnly}
+              options={[{ value: "true" }, { value: "false" }]} onChange={(v) => set(["s3", "pathStyle"], v === "true")} />
+          </Field>
+        </FieldGrid>
+      )}
+
       {service === "template" ? (
         <Field
           label="template"
           wide
           hint={tr("xdTemplate", "put / get / delete / list operations plus auth (none, static, basic, oauth2). URLs may use {folder}, {name}, {secret0}…")}
         >
-          <JsonArea value={getPath(raw, at("template")) ?? XDRIVE_TEMPLATE_EXAMPLE} disabled={readOnly} rows={12} onCommit={(v) => set(at("template"), v)} />
+          <JsonArea objectOnly value={getPath(settings, ["template"]) ?? XDRIVE_TEMPLATE_EXAMPLE} disabled={readOnly} rows={12} onCommit={(v) => set(["template"], v)} />
         </Field>
       ) : null}
 
@@ -92,9 +106,12 @@ export function XdriveFields({
           <FieldGrid>
             {XDRIVE_NUMERIC_FIELDS.map(({ key, def }) => (
               <Field key={key} label={key} hint={`${tr("xdDefault", "Default")}: ${def}`}>
-                <NumberField value={getPath(raw, at(key))} min={0} disabled={readOnly} onChange={(v) => set(at(key), v)} />
+                <NumberField value={getPath(settings, [key])} min={0} disabled={readOnly} onChange={(v) => set([key], v)} />
               </Field>
             ))}
+            <Field label="xmux" wide>
+              <JsonArea objectOnly value={settings.xmux} disabled={readOnly} placeholder='{"maxConnections": 4}' onCommit={(v) => set(["xmux"], v)} />
+            </Field>
           </FieldGrid>
         </div>
       </details>

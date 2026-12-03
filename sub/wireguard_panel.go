@@ -269,6 +269,7 @@ func (s *SubService) buildWireguardPanelInfo(inbound *model.Inbound, clientEmail
 }
 
 type wgQuickClientConfOpts struct {
+	amneziaKeepalive     string
 	writeInterfaceExtras func(b *strings.Builder, settings map[string]any)
 }
 
@@ -308,7 +309,9 @@ func appendWgQuickClientConf(b *strings.Builder, settings map[string]any, client
 		if psk, _ := peerMatch["preSharedKey"].(string); strings.TrimSpace(psk) != "" {
 			b.WriteString("PresharedKey = " + strings.TrimSpace(psk) + "\n")
 		}
-		if ka := anyInt64(peerMatch["keepAlive"]); ka > 0 {
+		if opts != nil && opts.amneziaKeepalive != "" {
+			b.WriteString("PersistentKeepalive = " + opts.amneziaKeepalive + "\n")
+		} else if ka := anyInt64(peerMatch["keepAlive"]); ka > 0 {
 			b.WriteString(fmt.Sprintf("PersistentKeepalive = %d\n", ka))
 		}
 	}

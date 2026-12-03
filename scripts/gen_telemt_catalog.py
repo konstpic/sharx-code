@@ -153,6 +153,18 @@ DESC_EXTRA = {
 DESC_OVERRIDE = {"web.vhosts.hosts"}
 CONTAINER_TYPES = {"Table", "Table[]", "Таблица", "таблица", "массив таблиц"}
 
+# These released fields are described outside the configuration reference tables.
+supplemental_keys = set()
+for section, key, typ, default, since, description in [
+    ("web", "carrier_method", '"post" или "put"', '"post"', "3.5.12", "HTTP-метод для новых HTTPS-соединений моста."),
+    ("web", "conveyor", "bool", "true", "3.5.13", "Разрешает конвейерную передачу данных через HTTP-мост."),
+    ("web.vhosts.decoy", "resolve", '"never" или "startup"', '"never"', "3.5.14", "Для http_upstream разрешает имя при подготовке конфигурации и проверяет адреса назначения."),
+]:
+    if not any(row[0] == key for row in rows.get(section, [])):
+        rows.setdefault(section, []).append((key, typ, default, "✔", description))
+        supplemental_keys.add((section, key))
+    SINCE[f"{section}.{key}"] = since
+
 out = []
 for s, rs in rows.items():
     bl = blocks.get(s, [])
@@ -164,7 +176,7 @@ for s, rs in rows.items():
             if hh == key or h == key or h.startswith(key + "-") or h == (s + "." + key):
                 blk = (h, b)
                 break
-        if blk is None and i < len(bl):
+        if blk is None and i < len(bl) and (s, key) not in supplemental_keys:
             blk = bl[i]
         desc = strip_md(inline) if inline else ""
         valid = example = ""

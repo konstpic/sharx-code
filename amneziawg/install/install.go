@@ -54,7 +54,7 @@ func BuildAwgFromSource(destPath, gitRef string) error {
 		destPath = ResolveAwgBinaryPath()
 	}
 	if gitRef == "" {
-		gitRef = "master"
+		gitRef = "v3.1.20260812"
 	}
 	tmp := filepath.Join(os.TempDir(), "amneziawg-tools-build")
 	_ = os.RemoveAll(tmp)
@@ -85,7 +85,7 @@ func BuildFromSource(destPath, gitRef string) error {
 		destPath = ResolveBinaryPath()
 	}
 	if gitRef == "" {
-		gitRef = "master"
+		gitRef = "v3.1.20261116"
 	}
 	tmp := filepath.Join(os.TempDir(), "amneziawg-go-build")
 	_ = os.RemoveAll(tmp)

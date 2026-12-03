@@ -6,9 +6,9 @@
 //   - subscription emitters, which serialize the client-side view into the
 //     `fm=<compact JSON>` share-link parameter (3x-ui compatible).
 //
-// Facts about the kernel behaviour this file relies on (Xray-core 26.10.31):
-//   - TCP types: header-custom, fragment, sudoku, xmc
-//   - UDP types: header-custom, mkcp-legacy, noise, salamander, sudoku, xdns,
+// Facts about the kernel behaviour this file relies on (Xray-core 26.11.9):
+//   - TCP types: filter, header-custom, fragment, sudoku, xmc
+//   - UDP types: filter, header-custom, mkcp-legacy, noise, salamander, sudoku, xdns,
 //     xicmp, realm, udphop
 //   - unknown type => "unknown config id: <type>" (config rejected)
 //   - `type` is case-insensitive; settings keys unknown to the kernel are ignored
@@ -48,6 +48,7 @@ func (i Issue) String() string {
 }
 
 var tcpTypes = map[string]struct{}{
+	"filter":        {},
 	"header-custom": {},
 	"fragment":      {},
 	"sudoku":        {},
@@ -55,6 +56,7 @@ var tcpTypes = map[string]struct{}{
 }
 
 var udpTypes = map[string]struct{}{
+	"filter":        {},
 	"header-custom": {},
 	"mkcp-legacy":   {},
 	"noise":         {},
@@ -90,9 +92,8 @@ var socketReplacingMasks = map[string]struct{}{
 }
 
 // serverOnlyMasks lists masks that exist on the server side only and must not
-// be emitted to clients. Xray-core 2026-10-31 does not ship any such mask yet
-// (`filter` is not part of the upstream pinned core, see package docs).
-var serverOnlyMasks = map[string]struct{}{}
+// be emitted to clients.
+var serverOnlyMasks = map[string]struct{}{"filter": {}}
 
 // quicBoolKeys are the boolean quicParams fields known to the kernel. Any other
 // boolean value is dropped during sanitizing.
@@ -678,6 +679,12 @@ func validateMKCPLegacy(path string, el, st map[string]any) []Issue {
 func validateNoise(path string, el, st map[string]any) []Issue {
 	raw := firstNonNil(st["noise"], el["noise"])
 	list, ok := raw.([]any)
+	if script, _ := st["script"].(string); script != "" {
+		if len(list) > 0 {
+			return []Issue{issue("noise_script_conflict", path, SeverityError, "script and noise cannot be used together")}
+		}
+		return nil
+	}
 	if !ok || len(list) == 0 {
 		return []Issue{issue("noise_list_required", path+".settings.noise", SeverityError,
 			"noise requires a non-empty noise[] list")}
@@ -1108,8 +1115,6 @@ func isQuicBandwidthKey(k string) bool {
 }
 
 // DropServerOnly removes masks listed in serverOnlyMasks from both transports.
-// The list is currently empty (no server-only type in the pinned kernel), so it
-// is a no-op kept for the 3x-ui compatibility chain.
 // It mutates and returns fm (callers pass a copy).
 func DropServerOnly(fm map[string]any) map[string]any {
 	if fm == nil {

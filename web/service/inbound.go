@@ -364,7 +364,7 @@ func (s *InboundService) BuildSettingsFromClientEntities(inbound *model.Inbound,
 		if err := json.Unmarshal([]byte(base), &wgSettings); err != nil {
 			return "", err
 		}
-		if err := mergeWireGuardSettingsWithClients(wgSettings, clientEntities); err != nil {
+		if err := mergeWireGuardSettingsWithClients(wgSettings, clientEntities, proto); err != nil {
 			return "", err
 		}
 		settingsJSON, err := json.MarshalIndent(wgSettings, "", "  ")
