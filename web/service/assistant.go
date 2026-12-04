@@ -20,6 +20,8 @@ import (
 
 type AssistantStep struct {
 	incidentRepairRequested bool
+	activeTransfer          bool
+	mssSetting              *assistantMSSCandidate
 	idleFeed                *idleFeedRoute
 	idlePolicy              *assistantIdlePolicyCandidate
 	incidentRemedies        []incidentRemedy

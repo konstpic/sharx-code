@@ -17,13 +17,15 @@ var (
 	incidentFollowup = regexp.MustCompile(`(?i)^(?:тогда |да[, ]+|теперь )?(?:почини|исправь|устрани)(?: это| проблему| сбой| разрывы)?[.! ]*$|^(?:fix|repair) (?:it|this)[.! ]*$`)
 	incidentNoTests  = regexp.MustCompile(`(?i)не (?:надо |нужно )?(?:проверя|запуск|измеря)|do not (?:probe|measure|test)|without probes`)
 	incidentSubject  = regexp.MustCompile(`(?i)клиент|пользовател|подключени|соединени|связь|интернет|пользоват|юзер|customers?|clients?|connections?|users?`)
-	incidentSymptom  = regexp.MustCompile(`(?i)разр(?:ы|оы?)в|обрыв|отвал|обрыва|разрыва|рв[её]т|вылета|отключают|дисконнект|нестабильн|disconnect|drop(?:s|ped|ping)?|unstable`)
+	incidentSymptom  = regexp.MustCompile(`(?i)разр(?:ы|оы?)в|обрыв|отвал|обрыва|разрыва|рв[её]т|не докач|зависа|stall|interrupt|вылета|отключают|дисконнект|нестабильн|disconnect|drop(?:s|ped|ping)?|unstable`)
 	incidentWrite    = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:исправь(?:те)?|почини(?:те)?|устрани(?:те)?|переключи(?:те)?|fix|repair|remediate)(?:$|[^\pL])`)
 	incidentReadOnly = regexp.MustCompile(`(?i)как (?:мне |нам )?(?:исправ|почин)|остав[а-я]* (?:настройки |вс[её] )?как есть|ничего не|не (?:надо|нужно|исправ|почин|меня|измен|переключ|трог|делай|примен)|без изменени|только (?:анализ|диагностик|проверь)|do not|don.t|leave (?:the )?settings|how (?:can|do|to)|read.only|without chang`)
+	incidentTransfer = regexp.MustCompile(`(?i)(?:во время|в процессе|при|посреди|середине)\s+(?:активн[а-я]+\s+|больш[а-я]+\s+)?(?:передач|загруз|скачив|закач|отправк)|(?:скачив|загруз)[а-я]*\s+(?:файл[а-я]*\s+)?(?:не заверша|обрыва|зависа)|файл[а-я]*\s+(?:не докач|обрыва|зависа)|(?:during|while|mid)[ -](?:a |the )?(?:file |data |large )?(?:transfer|download|upload)|download stalls`)
 	incidentPacket   = regexp.MustCompile(`(?i)джиттер|джитер|jitter|потер[а-я]* (?:udp[- ]?)?пакет|packet loss`)
 )
 
 type incidentObservation struct {
+	transfer              *assistantTransferMeasurement
 	idle                  *incidentIdleEvidence
 	findings              []string
 	node, inbound, client int
@@ -49,7 +51,7 @@ func (a *Assistant) incidentRequest(ctx context.Context, actor, owner int, state
 		var detail string
 		if p != nil && p.actor == actor && p.owner == owner && time.Now().Before(p.expires) && len(p.Results) > 0 {
 			last := p.Results[len(p.Results)-1]
-			if last.Tool == "repair_idle_policy" || last.Tool == "repair_measured_route" || last.Tool == "summarize_disconnects" {
+			if last.Tool == "repair_transfer" || last.Tool == "repair_idle_policy" || last.Tool == "repair_measured_route" || last.Tool == "summarize_disconnects" {
 				detail = last.Detail
 			}
 		}
@@ -73,7 +75,7 @@ func (a *Assistant) incidentRequest(ctx context.Context, actor, owner int, state
 			return a.incidentPlan(ctx, actor, owner, inspected, true, true, lang)
 		}
 	}
-	complaint := incidentSubject.MatchString(g) && incidentSymptom.MatchString(g)
+	complaint := (incidentSubject.MatchString(g) || incidentTransfer.MatchString(g)) && incidentSymptom.MatchString(g)
 	packets := incidentPacket.MatchString(g) && diagnosticWorker.MatchString(g) && !regexpMeasurementResource.MatchString(g)
 	if !complaint && !packets {
 		return AssistantReply{}, false, nil
@@ -183,7 +185,7 @@ func (a *Assistant) planConnectionInvestigation(ctx context.Context, actor, owne
 			return askAssistant("incidentScope", assistantText(lang, "Каким подключением пользуются те, у кого обрывается связь? Например: ", "Which connection do the affected users use? For example: ")+strings.Join(names, ", ")), true, nil
 		}
 		for _, r := range routes {
-			steps = append(steps, AssistantStep{Tool: "inspect_connection_path", InboundID: r.InboundID, NodeID: r.NodeID, ClientID: r.ClientID, measurementLang: lang})
+			steps = append(steps, AssistantStep{Tool: "inspect_connection_path", activeTransfer: incidentTransfer.MatchString(g), InboundID: r.InboundID, NodeID: r.NodeID, ClientID: r.ClientID, measurementLang: lang})
 		}
 	}
 	if len(steps) == 0 {
@@ -205,10 +207,28 @@ func (a *Assistant) incidentPlan(ctx context.Context, actor, owner int, steps []
 				final.incidentRemedies = remedies
 			}
 		}
-		if len(final.incidentRemedies) == 0 {
+		if len(steps) == 1 && steps[0].activeTransfer && len(final.incidentRemedies) == 0 {
+			sole, err := onlyIdlePlacement(ctx, steps[0])
+			if err != nil {
+				return AssistantReply{}, true, err
+			}
+			if sole && repair {
+				candidate, err := discoverMSSSetting(ctx, owner, steps[0])
+				if err != nil {
+					return AssistantReply{}, true, err
+				}
+				if candidate != nil {
+					final.Tool = "repair_transfer"
+					final.mssSetting = candidate
+				}
+			}
+		} else if len(final.incidentRemedies) == 0 {
 			var candidate *assistantIdlePolicyCandidate
 			ambiguous := false
 			for i := range steps {
+				if steps[i].activeTransfer {
+					continue
+				}
 				if e := attachIdlePolicy(ctx, owner, &steps[i]); e != nil {
 					return AssistantReply{}, true, e
 				}
@@ -235,6 +255,9 @@ func (a *Assistant) incidentPlan(ctx context.Context, actor, owner int, steps []
 	if last := steps[len(steps)-1]; last.Tool == "repair_idle_policy" {
 		p := last.idlePolicy
 		r.Text += fmt.Sprintf(assistantText(lang, "\nЕсли две сессии из обычной подписки оборвутся после простоя, изменю connIdle профиля #%d на ноде #%d с %d до %d с для всех соединений уровня 0. Применение профиля может прервать текущие соединения. Повторю проверку по той же подписке; если улучшение не подтвердится, верну прежнее значение.", "\nIf two ordinary-subscription connections close after sitting idle, change connIdle in profile #%d on worker #%d from %d to %d s for all level-0 connections. Applying the profile can interrupt active connections. Verify the same subscription and revert if the improvement is not confirmed."), p.ProfileID, p.NodeID, p.Before, p.After)
+	}
+	if last := steps[len(steps)-1]; last.Tool == "repair_transfer" {
+		r.Text += fmt.Sprintf(assistantText(lang, "\nЧерез обычную подписку проверю маленький и большой файлы. Если повторные загрузки подтвердят зависимость от размера TCP-сегмента, изменю TCP MSS подключения #%d на ноде #%d. Применение может прервать текущие соединения. Проверю большой файл целиком с исходными настройками клиента. При неудаче верну прежнюю настройку.", "\nI’ll fetch a small and a large file through the ordinary subscription. If repeated transfers confirm TCP segment size matters, I’ll change TCP MSS on inbound #%d, worker #%d. Applying it can interrupt connections. I’ll verify the full file with the original client settings and revert on failure."), last.mssSetting.InboundID, last.mssSetting.NodeID)
 	}
 	if !complaint {
 		r.Text = assistantText(lang, "Проверю доставку восьми UDP-пакетов между панелью и каждой выбранной нодой.", "I’ll measure delivery of eight UDP packets between the panel and each selected worker.")
@@ -360,6 +383,9 @@ func inspectIncidentPath(ctx context.Context, owner int, s AssistantStep) (*inci
 		if strings.HasPrefix(e.Error(), "probe_assignment:") {
 			o.findings = append(o.findings, assistantText(l, "У назначенного клиента не подтверждён действующий доступ. Проверьте включение, срок и остаток трафика.", "The assigned client has no verified active access. Check enablement, expiration and remaining quota."))
 		}
+	}
+	if s.activeTransfer {
+		lines = append(lines, inspectActiveTransfer(ctx, owner, s, o))
 	}
 	if s.idlePolicy != nil {
 		lines = append(lines, inspectIdlePolicy(ctx, owner, s, o))

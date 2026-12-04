@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,20 +21,25 @@ import (
 // InboundListenerStatus is local evidence only. No addresses, tags or other
 // configuration values cross the node API.
 type InboundListenerStatus struct {
-	ConfigStatus string `json:"configStatus"`
-	SocketStatus string `json:"socketStatus"`
-	Transport    string `json:"transport,omitempty"`
+	ConfigStatus        string `json:"configStatus"`
+	SocketStatus        string `json:"socketStatus"`
+	Transport           string `json:"transport,omitempty"`
+	ConfiguredTCPMaxSeg *int   `json:"configuredTcpMaxSeg,omitempty"`
 }
 
 func (m *Manager) InboundListener(tag string) InboundListenerStatus {
 	m.lock.Lock()
 	defer m.lock.Unlock()
-	unknown := InboundListenerStatus{"unknown", "unknown", ""}
+	unknown := InboundListenerStatus{ConfigStatus: "unknown", SocketStatus: "unknown"}
 	pid := m.process.RunningPID()
-	if pid == 0 || m.config == nil {
+	if pid == 0 || m.process.GetConfig() == nil {
 		return unknown
 	}
-	state := inboundListenerStatus(m.config, tag, filepath.Join("/proc", strconv.Itoa(pid)))
+	cfg := m.process.GetConfig()
+	state := inboundListenerStatus(cfg, tag, filepath.Join("/proc", strconv.Itoa(pid)))
+	if runtime.GOOS == "linux" && state.ConfigStatus == "present" && state.Transport == "tcp" {
+		state.ConfiguredTCPMaxSeg = runningListenerTCPMaxSeg(cfg, tag)
+	}
 	if m.process.RunningPID() != pid {
 		return unknown
 	}
@@ -70,7 +76,7 @@ func serviceListener(cfg *core.Config, tag string) bool {
 }
 
 func inboundListenerStatus(cfg *core.Config, tag, procDir string) InboundListenerStatus {
-	state := InboundListenerStatus{"absent", "unknown", ""}
+	state := InboundListenerStatus{ConfigStatus: "absent", SocketStatus: "unknown"}
 	if serviceListener(cfg, tag) {
 		return state
 	}

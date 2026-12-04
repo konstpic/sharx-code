@@ -174,6 +174,7 @@ const stepPages: Record<string, string> = {
   inspect_connection_path: "inbounds",
   measure_node_packets: "nodes",
   repair_measured_route: "bundles",
+  repair_transfer: "inbounds",
   repair_idle_policy: "xray-core-config-profiles",
 };
 

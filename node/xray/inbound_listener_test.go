@@ -30,7 +30,7 @@ func TestInboundListenerNeedsOwnedInode(t *testing.T) {
 	}
 	check := func(tag, config, socket, transport string) {
 		t.Helper()
-		want := InboundListenerStatus{config, socket, transport}
+		want := InboundListenerStatus{ConfigStatus: config, SocketStatus: socket, Transport: transport}
 		if got := inboundListenerStatus(&cfg, tag, root); got != want {
 			t.Fatalf("%s: got %+v want %+v", tag, got, want)
 		}

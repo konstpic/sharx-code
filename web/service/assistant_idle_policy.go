@@ -275,6 +275,10 @@ func verifyIdleWorkerPolicy(ctx context.Context, worker *model.Node, seconds int
 // Use only the registered worker's native status and apply routes. The POST
 // contains the full Xray configuration and must never follow an HTTP redirect.
 func idleWorkerRequest(ctx context.Context, node *model.Node, envelope []byte) ([]byte, error) {
+	return assistantWorkerConfigRequest(ctx, node, envelope, false)
+}
+
+func assistantWorkerConfigRequest(ctx context.Context, node *model.Node, envelope []byte, updateInbound bool) ([]byte, error) {
 	base := nodeRequestBaseURL(node)
 	if udpRegistrationFingerprint(base) == "" {
 		return nil, errIdleChanged
@@ -301,6 +305,9 @@ func idleWorkerRequest(ctx context.Context, node *model.Node, envelope []byte) (
 	method, path := http.MethodGet, "/api/v1/status"
 	if envelope != nil {
 		method, path = http.MethodPost, "/api/v1/apply-config"
+		if updateInbound {
+			path = "/api/v1/update-inbound"
+		}
 	} else {
 		client.Timeout = 4 * time.Second
 	}

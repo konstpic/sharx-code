@@ -318,3 +318,20 @@ func TestAssistantIncidentWorkerClarification(t *testing.T) {
 		t.Fatal("worker selection was not applied", r)
 	}
 }
+
+func TestAssistantActiveTransferSymptom(t *testing.T) {
+	for _, tc := range []struct {
+		goal   string
+		active bool
+	}{
+		{"Клиенты жалуются на обрывы прямо во время передачи данных. Разберись и исправь", true},
+		{"У клиента зависает соединение при скачивании файла", true},
+		{"Файлы не докачиваются", true},
+		{"Connections drop during a file transfer", true},
+		{"Клиента отключает после простоя", false},
+	} {
+		if incidentTransfer.MatchString(tc.goal) != tc.active || (tc.active && !incidentSymptom.MatchString(tc.goal)) {
+			t.Errorf("unexpected transfer classification for %q", tc.goal)
+		}
+	}
+}
