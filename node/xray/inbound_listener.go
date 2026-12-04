@@ -100,28 +100,32 @@ func inboundListenerStatus(cfg *core.Config, tag, procDir string) InboundListene
 			return state
 		}
 	}
-	switch match.Protocol {
-	case "vless", "vmess", "trojan": // These protocols use their stream transport's listener.
-	default:
-		return state
-	}
-	var stream struct {
-		Network   string
-		Finalmask json.RawMessage
-	}
-	if len(match.StreamSettings) > 0 && json.Unmarshal(match.StreamSettings, &stream) != nil {
-		return state
-	}
-	if len(stream.Finalmask) > 0 && string(stream.Finalmask) != "null" {
-		return state
-	}
-	switch stream.Network {
-	case "", "tcp", "raw", "ws", "httpupgrade", "grpc":
-		state.Transport = "tcp"
-	case "kcp", "mkcp", "quic":
+	if match.Protocol == "wireguard" {
 		state.Transport = "udp"
-	default:
-		return state
+	} else {
+		switch match.Protocol {
+		case "vless", "vmess", "trojan": // These protocols use their stream transport's listener.
+		default:
+			return state
+		}
+		var stream struct {
+			Network   string
+			Finalmask json.RawMessage
+		}
+		if len(match.StreamSettings) > 0 && json.Unmarshal(match.StreamSettings, &stream) != nil {
+			return state
+		}
+		if len(stream.Finalmask) > 0 && string(stream.Finalmask) != "null" {
+			return state
+		}
+		switch stream.Network {
+		case "", "tcp", "raw", "ws", "httpupgrade", "grpc":
+			state.Transport = "tcp"
+		case "kcp", "mkcp", "quic":
+			state.Transport = "udp"
+		default:
+			return state
+		}
 	}
 	var address string
 	if len(match.Listen) > 0 && json.Unmarshal(match.Listen, &address) != nil {

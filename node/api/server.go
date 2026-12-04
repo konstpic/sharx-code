@@ -176,6 +176,8 @@ func (s *Server) Start() error {
 		api.GET("/status", s.status)
 		api.POST("/udp-probe", s.startUDPProbe)
 		api.GET("/inbound-listener", s.inboundListener)
+		api.GET("/amneziawg-peer-status", s.awgPeerStatus)
+		api.GET("/wireguard-inbound-counters", s.wgInboundCounters)
 		api.GET("/stats", s.stats)
 		api.GET("/user-online-sessions", s.userOnlineSessions)
 		api.GET("/telemt-dc-status", s.telemtDCStatus)

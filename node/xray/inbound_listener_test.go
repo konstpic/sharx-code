@@ -49,6 +49,11 @@ func TestInboundListenerNeedsOwnedInode(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("user", "present", "observed", "udp")
+	cfg.InboundConfigs[0].Protocol = "wireguard"
+	cfg.InboundConfigs[0].StreamSettings = nil
+	check("user", "present", "observed", "udp")
+	cfg.InboundConfigs[0].Protocol = "vless"
+	cfg.InboundConfigs[0].StreamSettings = []byte(`{"network":"kcp"}`)
 	cfg.InboundConfigs[0].Listen = []byte(`"127.0.0.2"`)
 	check("user", "present", "not_observed", "udp")
 	cfg.InboundConfigs[0].StreamSettings = []byte(`{"network":"new-transport"}`)

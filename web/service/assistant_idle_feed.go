@@ -25,31 +25,33 @@ type idleFeedRoute struct {
 	digest   [32]byte
 }
 
+func (r *idleFeedRoute) network() string {
+	stream, _ := r.outbound["streamSettings"].(map[string]any)
+	network, _ := stream["network"].(string)
+	return network
+}
+
 var errIdleFeed = errors.New("the assigned client’s ordinary subscription did not provide a unique supported VLESS route to this worker")
 
 // Fetch the ordinary subscription from the panel's own listener, with the
 // normal access checks. Use its configured virtual host for Host/TLS, while
 // keeping the TCP connection local. Never log the URL, link or response body.
 func readIdleFeed(ctx context.Context, owner int, s AssistantStep) (*idleFeedRoute, error) {
+	if s.NodeID <= 0 {
+		return nil, errIdleFeed
+	}
+	route, err := readTransferFeed(ctx, owner, s)
+	if err == nil && route.network() == "xhttp" {
+		return nil, errIdleFeed
+	}
+	return route, err
+}
+
+func readTransferFeed(ctx context.Context, owner int, s AssistantStep) (*idleFeedRoute, error) {
 	db := database.GetDB().WithContext(ctx)
 	var c model.ClientEntity
 	if err := db.Table("client_entities c").Joins("JOIN client_inbound_mappings cm ON cm.client_id=c.id").Where("c.id=? AND c.user_id=? AND c.enable AND cm.inbound_id=?", s.ClientID, owner, s.InboundID).Select("c.id,c.uuid,c.sub_id,c.hwid_enabled").Take(&c).Error; err != nil || c.SubID == "" || c.HWIDEnabled || strings.ContainsAny(c.SubID, "/?#\\") || c.SubID == ".." || c.SubID == "." {
 		return nil, errIdleFeed
-	}
-	var target struct {
-		Address, PublishedAddress string
-		Port, PublishedPort       int
-	}
-	if err := db.Table("inbound_node_mappings m").Joins("JOIN nodes n ON n.id=m.node_id AND n.enable").Joins("JOIN inbounds i ON i.id=m.inbound_id AND i.enable").Where("i.id=? AND i.user_id=? AND n.id=? AND i.protocol='vless'", s.InboundID, owner, s.NodeID).Select("n.address,i.port,m.published_address,m.published_port").Take(&target).Error; err != nil {
-		return nil, errIdleFeed
-	}
-	addr := hostNodeAddress(target.Address)
-	if target.PublishedAddress != "" {
-		addr = target.PublishedAddress
-	}
-	port := target.Port
-	if target.PublishedPort > 0 {
-		port = target.PublishedPort
 	}
 	settings := SettingService{}
 	on, err := settings.GetSubEnable()
@@ -83,12 +85,22 @@ func readIdleFeed(ctx context.Context, owner int, s AssistantStep) (*idleFeedRou
 		return nil, errIdleFeed
 	}
 	if domain == "" {
-		domain = listen
 		if base, err := settings.GetSubURI(); err == nil && base != "" {
 			if u, e := url.Parse(base); e == nil && u.Hostname() != "" && u.User == nil {
 				domain = u.Hostname()
 			}
 		}
+	}
+	multi, err := settings.GetMultiNodeMode()
+	if err != nil || multi != (s.NodeID > 0) || s.NodeID < 0 {
+		return nil, errIdleFeed
+	}
+	addr, port, err := transferFeedEndpoint(db, owner, s, domain)
+	if err != nil {
+		return nil, err
+	}
+	if domain == "" {
+		domain = listen
 	}
 	cert, err := settings.GetSubCertFile()
 	if err != nil {
@@ -165,22 +177,33 @@ func selectIdleFeedRoute(body, uuid, host string, port int, feed string) (*idleF
 		if err != nil {
 			return nil, errIdleFeed
 		}
-		for k, values := range q {
-			switch k {
-			case "type", "encryption", "security", "headerType", "flow", "sni", "pbk", "sid", "fp", "spx", "pqv":
-			default:
-				return nil, errIdleFeed
-			}
-			if len(values) != 1 {
-				return nil, errIdleFeed
-			}
-		}
 		network := q.Get("type")
 		if network == "" {
 			network = "tcp"
 		}
-		if network != "tcp" && network != "raw" || q.Get("headerType") != "" && q.Get("headerType") != "none" {
-			return nil, errIdleFeed
+		stream := map[string]any{"network": network}
+		if network == "xhttp" || network == "splithttp" {
+			if u.Path != "" || u.User.String() != url.User(uuid).String() {
+				return nil, errXHTTPFeedUnsupported
+			}
+			stream, err = xhttpSubscriptionStream(q)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			if network != "tcp" && network != "raw" || q.Get("headerType") != "" && q.Get("headerType") != "none" {
+				return nil, errIdleFeed
+			}
+			for k, values := range q {
+				switch k {
+				case "type", "encryption", "security", "headerType", "flow", "sni", "pbk", "sid", "fp", "spx", "pqv":
+				default:
+					return nil, errIdleFeed
+				}
+				if len(values) != 1 {
+					return nil, errIdleFeed
+				}
+			}
 		}
 		enc := q.Get("encryption")
 		if enc == "" {
@@ -190,9 +213,12 @@ func selectIdleFeedRoute(body, uuid, host string, port int, feed string) (*idleF
 		if flow := q.Get("flow"); flow != "" {
 			settings["flow"] = flow
 		}
-		stream := map[string]any{"network": network}
 		switch q.Get("security") {
 		case "", "none":
+		case "tls":
+			if stream["network"] != "xhttp" {
+				return nil, errIdleFeed
+			}
 		case "reality":
 			if q.Get("sni") == "" || q.Get("pbk") == "" || q.Get("fp") == "" {
 				return nil, errIdleFeed

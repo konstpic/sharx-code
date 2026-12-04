@@ -38,6 +38,9 @@ func inspectActiveTransfer(ctx context.Context, owner int, s AssistantStep, o *i
 	l := s.measurementLang
 	if err != nil {
 		msg := assistantText(l, "Не удалось завершить проверку файла через обычную подписку. Причина обрыва пока не установлена.", "The file test through the ordinary subscription did not complete. The cause remains unknown.")
+		if errors.Is(err, errXHTTPFeedUnsupported) {
+			msg = assistantText(l, "Проверка XHTTP недоступна с настройками транспорта в этой подписке.", "The XHTTP probe does not support the transport settings in this subscription.")
+		}
 		o.findings = append(o.findings, msg)
 		return msg
 	}
@@ -51,7 +54,13 @@ func inspectActiveTransfer(ctx context.Context, owner int, s AssistantStep, o *i
 		lines = append(lines, fmt.Sprintf(assistantText(l, "%s · малый файл %s · большой %d/%d байт (%s, %.1f с)", "%s · small file %s · large file %d/%d bytes (%s, %.1f s)"), mode, transferOutcome(l, a.Small.Outcome), a.Large.Bytes, transferArtifactBytes, transferOutcome(l, a.Large.Outcome), a.Large.Elapsed.Seconds()))
 	}
 	conclusion := assistantText(l, "Зависимость обрыва от размера TCP-сегмента не подтверждена.", "The tests did not confirm a dependency on TCP segment size.")
-	if m.supportsMSSRepair() {
+	if m.Transport == "xhttp" && len(m.Attempts) > 0 {
+		a := m.Attempts[0]
+		conclusion = fmt.Sprintf(assistantText(l, "VLESS/XHTTP через подписку: малый файл — %s, большой — %d из %d байт (%s).", "VLESS/XHTTP through the subscription: small file — %s, large file — %d of %d bytes (%s)."), transferOutcome(l, a.Small.Outcome), a.Large.Bytes, transferArtifactBytes, transferOutcome(l, a.Large.Outcome))
+		if a.Large.Outcome != "ok" {
+			conclusion += " " + assistantText(l, "Этап прерывания: ", "Interruption stage: ") + a.Large.Phase
+		}
+	} else if m.supportsMSSRepair() {
 		conclusion = assistantText(l, "Две штатные загрузки прервались после начала передачи. При уменьшении TCP MSS обе загрузки совпали с контрольной суммой. Это указывает на проблему прохождения крупных TCP-сегментов.", "Both stock downloads stopped after receiving data. Both smaller-MSS downloads matched the reference hash. This points to a path issue with larger TCP segments.")
 	}
 	o.findings = append(o.findings, conclusion)

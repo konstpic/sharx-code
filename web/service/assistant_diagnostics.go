@@ -175,6 +175,8 @@ const (
 	workerDiagnosticStatus
 	workerDiagnosticTelemtDC
 	workerDiagnosticListener
+	workerDiagnosticAWGPeer
+	workerDiagnosticWGCounters
 )
 
 // Only the listed native read-only routes may be called on a stored worker.
@@ -183,6 +185,10 @@ func readDiagnosticWorker(ctx context.Context, node *model.Node, resource diagno
 }
 
 func readDiagnosticWorkerResource(ctx context.Context, node *model.Node, resource diagnosticWorkerResource, inboundTag string) ([]byte, error) {
+	return readDiagnosticPeerResource(ctx, node, resource, inboundTag, "")
+}
+
+func readDiagnosticPeerResource(ctx context.Context, node *model.Node, resource diagnosticWorkerResource, inboundTag, peer string) ([]byte, error) {
 	var path string
 	switch resource {
 	case workerDiagnosticLogs:
@@ -191,6 +197,16 @@ func readDiagnosticWorkerResource(ctx context.Context, node *model.Node, resourc
 		path = "/api/v1/status"
 	case workerDiagnosticTelemtDC:
 		path = "/api/v1/telemt-dc-status"
+	case workerDiagnosticAWGPeer:
+		if inboundTag == "" || len(inboundTag) > 256 || len(peer) != 64 {
+			return nil, errors.New("invalid peer query")
+		}
+		path = "/api/v1/amneziawg-peer-status?" + url.Values{"tag": {inboundTag}, "peer": {peer}}.Encode()
+	case workerDiagnosticWGCounters:
+		if inboundTag == "" || len(inboundTag) > 256 {
+			return nil, errors.New("invalid listener tag")
+		}
+		path = "/api/v1/wireguard-inbound-counters?" + url.Values{"tag": {inboundTag}}.Encode()
 	case workerDiagnosticListener:
 		if inboundTag == "" || len(inboundTag) > 256 {
 			return nil, errors.New("invalid listener tag")

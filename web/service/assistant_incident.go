@@ -75,7 +75,9 @@ func (a *Assistant) incidentRequest(ctx context.Context, actor, owner int, state
 			return a.incidentPlan(ctx, actor, owner, inspected, true, true, lang)
 		}
 	}
-	complaint := (incidentSubject.MatchString(g) || incidentTransfer.MatchString(g)) && incidentSymptom.MatchString(g)
+	scope := incidentProtocolScope(g)
+	named := len(scope.protocols) > 0 || scope.xhttp
+	complaint := (named && (incidentProtocolCheck.MatchString(g) || scope.asksForPeerStats(g)) && !incidentCreate.MatchString(g)) || (named || incidentSubject.MatchString(g) || incidentTransfer.MatchString(g)) && incidentSymptom.MatchString(g)
 	packets := incidentPacket.MatchString(g) && diagnosticWorker.MatchString(g) && !regexpMeasurementResource.MatchString(g)
 	if !complaint && !packets {
 		return AssistantReply{}, false, nil
@@ -135,7 +137,7 @@ func (a *Assistant) planConnectionInvestigation(ctx context.Context, actor, owne
 			steps = append(steps, AssistantStep{Tool: "measure_node_packets", NodeID: n.Id, measurementLang: lang})
 		}
 	} else {
-		q := db.Table("inbounds i").Where("i.user_id=?", owner)
+		q := incidentProtocolScope(g).restrict(db.Table("inbounds i").Where("i.user_id=?", owner))
 		nodeColumn := "0 AS node_id, '' AS node_name"
 		if multi {
 			nodeColumn = "coalesce(m.node_id,0) AS node_id, coalesce(n.name,'') AS node_name"
@@ -248,7 +250,7 @@ func (a *Assistant) incidentPlan(ctx context.Context, actor, owner int, steps []
 		steps = append(steps, final)
 	}
 	r, e := a.proposal(ctx, actor, owner, lang, steps)
-	r.Text = assistantText(lang, "Проверю фактические назначения, доступ клиента, статус ядра и ошибки. На включённых нодах измерю доставку UDP и разброс времени ответа; для совместимых подключений проверю HTTPS через туннель.", "I’ll check assignments, client access, core status and errors. I’ll measure UDP delivery and round-trip variation on enabled workers and test HTTPS through compatible connections.")
+	r.Text = assistantText(lang, "Проверю фактические назначения, доступ клиента, статус ядра и ошибки. На включённых нодах измерю доставку UDP и разброс времени ответа; затем проверю туннель средствами его протокола.", "I’ll check assignments, client access, core status and errors. I’ll measure UDP delivery and round-trip variation on enabled workers and run the checks available for the tunnel protocol.")
 	for _, v := range steps[len(steps)-1].incidentRemedies {
 		r.Text += fmt.Sprintf(assistantText(lang, "\nЕсли проверка подтвердит сбой и исправный резерв, могу сменить хост #%d на #%d в пакете #%d. Это изменит подписки участников пакета после обновления.", "\nIf testing confirms impairment and a working alternative, I may replace host #%d with #%d in bundle #%d. This changes member subscriptions on refresh."), v.OldHost, v.NewHost, v.BundleID)
 	}
@@ -354,11 +356,28 @@ func inspectIncidentPath(ctx context.Context, owner int, s AssistantStep) (*inci
 	} else {
 		lines = append(lines, tunnelLocalStatus(core).describe(core, l))
 	}
+	if ib.Enable {
+		var native string
+		switch ib.Protocol {
+		case model.WireGuard, model.AmneziaWG:
+			native = inspectWGIncident(ctx, owner, s, &ib)
+		case model.Telemt:
+			native = inspectTelemtIncident(ctx, owner, s, &ib)
+		}
+		if native != "" {
+			o.findings = append(o.findings, native)
+			return o, strings.Join(append(lines, native), "\n"), nil
+		}
+	}
 	if s.ClientID == 0 {
 		o.findings = append(o.findings, assistantText(l, "Для проверки трафика нет назначенного клиента.", "No assigned client is available for a traffic check."))
 	}
 	if !ib.Enable || s.ClientID == 0 {
 		return o, strings.Join(append(lines, assistantText(l, "Для проверки трафика нужно включённое подключение с назначенным клиентом.", "A traffic check requires an enabled connection and an assigned client.")), "\n"), nil
+	}
+	if ib.Protocol == model.VLESS && xhttpStream(ib.StreamSettings) {
+		lines = append(lines, inspectActiveTransfer(ctx, owner, s, o))
+		return o, strings.Join(lines, "\n"), nil
 	}
 	points, e := assistantProbeSeries(ctx, owner, s, 3, 200*time.Millisecond)
 	var times []int64
@@ -384,7 +403,7 @@ func inspectIncidentPath(ctx context.Context, owner int, s AssistantStep) (*inci
 			o.findings = append(o.findings, assistantText(l, "У назначенного клиента не подтверждён действующий доступ. Проверьте включение, срок и остаток трафика.", "The assigned client has no verified active access. Check enablement, expiration and remaining quota."))
 		}
 	}
-	if s.activeTransfer {
+	if s.activeTransfer && ib.Protocol == model.VLESS {
 		lines = append(lines, inspectActiveTransfer(ctx, owner, s, o))
 	}
 	if s.idlePolicy != nil {

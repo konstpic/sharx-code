@@ -75,6 +75,9 @@ func withAssistantProbeClient(ctx context.Context, owner int, s AssistantStep, l
 	if e != nil {
 		return errors.New("probe_node: could not read panel deployment mode")
 	}
+	if s.idleFeed != nil && multi != (s.NodeID > 0) {
+		return errIdleFeed
+	}
 	if multi {
 		nodes, e := (&NodeService{}).GetNodesForInbound(ib.Id)
 		if e != nil {
@@ -100,13 +103,9 @@ func withAssistantProbeClient(ctx context.Context, owner int, s AssistantStep, l
 	} else if ib.Listen != "" && ib.Listen != "0.0.0.0" && ib.Listen != "::" {
 		target = ib.Listen
 	}
-	outbound, e := assistantProbeOutbound(ib, cl, target)
+	outbound, e := probeOutboundForRoute(ib, cl, target, s.idleFeed)
 	if e != nil {
 		return fmt.Errorf("probe_config: %w", e)
-	}
-
-	if s.idleFeed != nil {
-		outbound = s.idleFeed.outbound
 	}
 
 	local, e := net.Listen("tcp4", "127.0.0.1:0")
@@ -300,6 +299,31 @@ func collectAssistantProbeSamples(ctx context.Context, client *http.Client, fini
 		}
 	}
 	return samples, nil
+}
+
+func probeOutboundForRoute(ib *model.Inbound, cl *model.ClientEntity, target string, route *idleFeedRoute) (map[string]any, error) {
+	if route == nil {
+		return assistantProbeOutbound(ib, cl, target)
+	}
+	// Use the ordinary subscription's complete client configuration. Recheck
+	// the assigned client and inbound transport after retrieving the feed.
+	var saved struct{ Network string }
+	if ib.Protocol != model.VLESS || json.Unmarshal([]byte(ib.StreamSettings), &saved) != nil || !sameFeedTransport(saved.Network, route.network()) {
+		return nil, errIdleFeed
+	}
+	if route.network() == "xhttp" {
+		if !xhttpShareableSettings(ib.StreamSettings) {
+			return nil, errXHTTPFeedUnsupported
+		}
+	} else if _, err := assistantProbeOutbound(ib, cl, target); err != nil {
+		// Preserve the native RAW/REALITY probe's existing prerequisites.
+		return nil, err
+	}
+	credentials, _ := route.outbound["settings"].(map[string]any)
+	if cl.UUID == "" || credentials["id"] != cl.UUID {
+		return nil, errIdleFeed
+	}
+	return route.outbound, nil
 }
 
 func assistantProbeOutbound(ib *model.Inbound, cl *model.ClientEntity, target string) (map[string]any, error) {

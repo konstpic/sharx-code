@@ -277,6 +277,10 @@ func tunnelWorkerStates(ctx context.Context, ib model.Inbound, owner int, core, 
 // client; no client's keys are loaded or used. The selection returns only an ID.
 func tunnelProbeSuggestion(ctx context.Context, owner int, ib model.Inbound, nodeID int, lang string) (string, error) {
 	unsupported := assistantText(lang, "Для проверки трафика нужен клиент этого протокола и транспорта.", "A client supporting this protocol and transport is needed to test traffic.")
+	switch ib.Protocol {
+	case model.WireGuard, model.AmneziaWG, model.Telemt:
+		return fmt.Sprintf(assistantText(lang, "Для проверки этого протокола отправьте «Проверь туннель %s, подключение #%d».", "To run the protocol checks, send “Test the tunnel for %s, inbound #%d”."), ib.Protocol, ib.Id), nil
+	}
 	if ib.Protocol != model.VLESS && ib.Protocol != model.Shadowsocks {
 		return unsupported, nil
 	}
@@ -287,6 +291,9 @@ func tunnelProbeSuggestion(ctx context.Context, owner int, ib model.Inbound, nod
 	var cfg model.Inbound
 	if err := db.Select("id,protocol,port,settings,stream_settings").Where("id=? AND user_id=?", ib.Id, owner).Take(&cfg).Error; err != nil {
 		return "", err
+	}
+	if ib.Protocol == model.VLESS && xhttpStream(cfg.StreamSettings) {
+		return fmt.Sprintf(assistantText(lang, "Для проверки файла по подписке отправьте «Проверь XHTTP, подключение #%d».", "To test a download through the subscription, send “Test the tunnel for XHTTP, inbound #%d”."), ib.Id), nil
 	}
 	if _, err := assistantProbeOutbound(&cfg, &model.ClientEntity{}, ""); err != nil {
 		return unsupported, nil
@@ -352,7 +359,7 @@ func (a *Assistant) tunnelCheckPlan(ctx context.Context, actor, owner int, step 
 	q := db.Table("client_inbound_mappings m").Joins("JOIN inbounds i ON i.id=m.inbound_id").Joins("JOIN client_entities c ON c.id=m.client_id").
 		Where("m.inbound_id=? AND m.client_id=? AND i.user_id=? AND i.enable AND (i.expiry_time<=0 OR i.expiry_time>?) AND (i.total=0 OR i.up::numeric + i.down::numeric < i.total)", ib, cl, owner, time.Now().UnixMilli())
 	var cfg model.Inbound
-	q = eligibleTunnelClient(q, owner).Where("(i.protocol=? AND c.uuid<>'') OR (i.protocol=? AND c.password<>'')", model.VLESS, model.Shadowsocks)
+	q = eligibleTunnelClient(q, owner).Where("(i.protocol=? AND c.uuid<>'') OR (i.protocol=? AND c.password<>'') OR i.protocol IN ?", model.VLESS, model.Shadowsocks, []model.Protocol{model.WireGuard, model.AmneziaWG, model.Telemt})
 	res := q.Select("i.id,i.port,i.protocol,i.settings,i.stream_settings").Limit(1).Scan(&cfg)
 	if res.Error != nil {
 		return AssistantReply{}, true, res.Error
@@ -360,8 +367,11 @@ func (a *Assistant) tunnelCheckPlan(ctx context.Context, actor, owner int, step 
 	if res.RowsAffected != 1 {
 		return AssistantReply{Text: assistantText(lang, missingRU, missingEN)}, true, nil
 	}
-	if _, err := assistantProbeOutbound(&cfg, &model.ClientEntity{}, ""); err != nil {
-		return AssistantReply{Text: assistantText(lang, "Для этого протокола или транспорта нужен соответствующий клиент.", "This protocol or transport needs a compatible client.")}, true, nil
+	native := cfg.Protocol == model.WireGuard || cfg.Protocol == model.AmneziaWG || cfg.Protocol == model.Telemt || cfg.Protocol == model.VLESS && xhttpStream(cfg.StreamSettings)
+	if !native {
+		if _, err := assistantProbeOutbound(&cfg, &model.ClientEntity{}, ""); err != nil {
+			return AssistantReply{Text: assistantText(lang, "Для этого протокола или транспорта нужен соответствующий клиент.", "This protocol or transport needs a compatible client.")}, true, nil
+		}
 	}
 	if multi {
 		placements := db.Table("inbound_node_mappings m").Joins("JOIN nodes n ON n.id=m.node_id AND n.enable").Where("m.inbound_id=?", ib)
@@ -378,6 +388,14 @@ func (a *Assistant) tunnelCheckPlan(ctx context.Context, actor, owner int, step 
 		node = ids[0]
 	}
 	step.NodeID = node
+	if native && step.Tool == "verify_proxy" {
+		step.Tool = "inspect_connection_path"
+		step.measurementLang = lang
+		return a.incidentPlan(ctx, actor, owner, []AssistantStep{step}, true, false, lang)
+	}
+	if native {
+		return AssistantReply{Text: fmt.Sprintf(assistantText(lang, "Для %s доступна разовая протокольная проверка: «Проверь туннель %s, подключение #%d».", "A single protocol check is available for %s: “Test the tunnel for %s, inbound #%d”."), cfg.Protocol, cfg.Protocol, ib)}, true, nil
+	}
 	if step.Tool == "measure_tunnel" {
 		if err := prepareMeasurement(ctx, owner, &step, lang); err != nil {
 			return AssistantReply{}, true, err

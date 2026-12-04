@@ -50,8 +50,9 @@ type assistantTransferAttempt struct {
 	Small, Large assistantTransferFetch
 }
 type assistantTransferMeasurement struct {
-	Route    [32]byte
-	Attempts []assistantTransferAttempt
+	Transport string
+	Route     [32]byte
+	Attempts  []assistantTransferAttempt
 }
 
 func transferComplete(a assistantTransferAttempt) bool {
@@ -63,7 +64,7 @@ func transferBodyInterrupted(a assistantTransferAttempt) bool {
 }
 
 func (m assistantTransferMeasurement) supportsMSSRepair() bool {
-	if len(m.Attempts) != 4 {
+	if m.Transport == "xhttp" || len(m.Attempts) != 4 {
 		return false
 	}
 	a, b, c, d := m.Attempts[0], m.Attempts[1], m.Attempts[2], m.Attempts[3]
@@ -81,16 +82,19 @@ func verifyAssistantTransfer(ctx context.Context, owner int, s AssistantStep, ex
 }
 func transferThroughFeed(ctx context.Context, owner int, s AssistantStep, expected *[32]byte) (assistantTransferMeasurement, error) {
 	var result assistantTransferMeasurement
-	route, err := readIdleFeed(ctx, owner, s)
+	route, err := readTransferFeed(ctx, owner, s)
 	if err != nil {
 		return result, err
 	}
 	result.Route = route.digest
+	result.Transport = route.network()
 	if expected != nil && *expected != route.digest {
 		return result, errors.New("transfer_probe: ordinary subscription route changed")
 	}
 	variants := []int{0, transferProbeMSS, transferProbeMSS, 0}
-	if expected != nil {
+	if result.Transport == "xhttp" {
+		variants = []int{0}
+	} else if expected != nil {
 		variants = []int{0, 0}
 	}
 	for i, mss := range variants {
@@ -114,7 +118,7 @@ func transferThroughFeed(ctx context.Context, owner int, s AssistantStep, expect
 			}
 		}
 	}
-	current, e := readIdleFeed(ctx, owner, s)
+	current, e := readTransferFeed(ctx, owner, s)
 	if e != nil || current.digest != route.digest {
 		return result, errors.New("transfer_probe: could not confirm the same ordinary subscription after sampling")
 	}
