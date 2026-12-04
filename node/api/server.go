@@ -173,6 +173,7 @@ func (s *Server) Start() error {
 		api.POST("/install-xray/:version", s.installXray)
 		api.POST("/install-telemt/:version", s.installTelemt)
 		api.GET("/status", s.status)
+		api.GET("/inbound-listener", s.inboundListener)
 		api.GET("/stats", s.stats)
 		api.GET("/user-online-sessions", s.userOnlineSessions)
 		api.GET("/telemt-dc-status", s.telemtDCStatus)

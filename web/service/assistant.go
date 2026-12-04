@@ -460,6 +460,12 @@ func (a *Assistant) Chat(ctx context.Context, actor, owner int, history []Assist
 		}
 		return v.summary(lang, routingStart(routeGoal)), nil
 	}
+	if r, handled, e := a.tunnelProbeRequest(ctx,actor,owner,state.goal,lang); handled {
+		return r, e
+	}
+	if r, handled, e := assistantTunnelDiagnostics(ctx, owner, state, lang); handled {
+		return r, e
+	}
 	if r, handled, e := assistantNodeDiagnostics(ctx, state, lang); handled {
 		return r, e
 	}

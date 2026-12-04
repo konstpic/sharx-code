@@ -168,7 +168,37 @@ func diagnosticNodeJWT(ctx context.Context) (string, error) {
 	return "", errors.New("auth")
 }
 
-func diagnosticWorkerTail(ctx context.Context, node *model.Node) ([]string, error) {
+type diagnosticWorkerResource uint8
+
+const (
+	workerDiagnosticLogs diagnosticWorkerResource = iota
+	workerDiagnosticStatus
+	workerDiagnosticTelemtDC
+	workerDiagnosticListener
+)
+
+// Only the listed native read-only routes may be called on a stored worker.
+func readDiagnosticWorker(ctx context.Context, node *model.Node, resource diagnosticWorkerResource) ([]byte, error) {
+	return readDiagnosticWorkerResource(ctx, node, resource, "")
+}
+
+func readDiagnosticWorkerResource(ctx context.Context, node *model.Node, resource diagnosticWorkerResource, inboundTag string) ([]byte, error) {
+	var path string
+	switch resource {
+	case workerDiagnosticLogs:
+		path = fmt.Sprintf("/api/v1/service-logs?count=%d&level=debug", diagnosticTail)
+	case workerDiagnosticStatus:
+		path = "/api/v1/status"
+	case workerDiagnosticTelemtDC:
+		path = "/api/v1/telemt-dc-status"
+	case workerDiagnosticListener:
+		if inboundTag == "" || len(inboundTag) > 256 {
+			return nil, errors.New("invalid listener tag")
+		}
+		path = "/api/v1/inbound-listener?" + url.Values{"tag": {inboundTag}}.Encode()
+	default:
+		return nil, errors.New("resource")
+	}
 	s := NodeService{}
 	client, err := s.createHTTPClient(node, 4*time.Second)
 	if err != nil {
@@ -180,7 +210,7 @@ func diagnosticWorkerTail(ctx context.Context, node *model.Node) ([]string, erro
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("invalid worker API address")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/api/v1/service-logs?count=%d&level=debug", base, diagnosticTail), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
 	if err != nil {
 		return nil, errors.New("invalid worker API address")
 	}
@@ -200,6 +230,14 @@ func diagnosticWorkerTail(ctx context.Context, node *model.Node) ([]string, erro
 	limited, err := io.ReadAll(io.LimitReader(resp.Body, diagnosticBytes+1))
 	if err != nil || len(limited) > diagnosticBytes {
 		return nil, errors.New("size")
+	}
+	return limited, nil
+}
+
+func diagnosticWorkerTail(ctx context.Context, node *model.Node) ([]string, error) {
+	limited, err := readDiagnosticWorker(ctx, node, workerDiagnosticLogs)
+	if err != nil {
+		return nil, err
 	}
 	var response struct {
 		Logs json.RawMessage `json:"logs"`

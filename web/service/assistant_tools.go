@@ -813,7 +813,11 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 		data, _ := json.Marshal(v)
 		return id, string(data), nil
 	case "verify_proxy":
-		return s.InboundID, "HTTPS 204 · www.gstatic.com", assistantProbe(ctx, owner, s)
+		elapsed, err := assistantProbe(ctx, owner, s)
+		if err != nil {
+			return s.InboundID, "", err
+		}
+		return s.InboundID, fmt.Sprintf("HTTPS 204 · www.gstatic.com · HTTP round-trip %d ms", elapsed.Milliseconds()), nil
 	}
 	return 0, "", errors.New("Unsupported action")
 }

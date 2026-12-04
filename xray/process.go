@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -134,7 +135,8 @@ func NewProcess(xrayConfig *Config) *Process {
 }
 
 type process struct {
-	cmd *exec.Cmd
+	cmd        *exec.Cmd
+	runningPID atomic.Int64
 
 	version string
 	apiPort int
@@ -166,6 +168,14 @@ func (p *process) IsRunning() bool {
 		return true
 	}
 	return false
+}
+
+// RunningPID identifies the supervised child for passive process inspection.
+func (p *Process) RunningPID() int {
+	if p == nil || p.process == nil {
+		return 0
+	}
+	return int(p.runningPID.Load())
 }
 
 // GetErr returns the last error encountered by the Xray process.
@@ -287,9 +297,12 @@ func (p *process) Start() (err error) {
 		return fmt.Errorf("failed to start xray: %w", err)
 	}
 	p.cmd = cmd
+	pid := int64(cmd.Process.Pid)
+	p.runningPID.Store(pid)
 
 	go func() {
 		werr := cmd.Wait()
+		p.runningPID.CompareAndSwap(pid, 0)
 		if werr == nil {
 			return
 		}
