@@ -13,12 +13,16 @@ func EnsureAPIRoutingOutbound(cfg *Config) {
 	if cfg == nil || len(cfg.OutboundConfigs) == 0 {
 		return
 	}
-	var outbounds []map[string]interface{}
+	var outbounds []json.RawMessage
 	if err := json.Unmarshal(cfg.OutboundConfigs, &outbounds); err != nil {
 		return
 	}
 	for _, o := range outbounds {
-		if tag, ok := o["tag"].(string); ok && tag == "api" {
+		var outbound struct{ Tag string }
+		if err := json.Unmarshal(o, &outbound); err != nil {
+			return
+		}
+		if outbound.Tag == "api" {
 			return
 		}
 	}
@@ -31,7 +35,8 @@ func EnsureAPIRoutingOutbound(cfg *Config) {
 			"noises":         []interface{}{},
 		},
 	}
-	outbounds = append(outbounds, apiOb)
+	entry, _ := json.Marshal(apiOb)
+	outbounds = append(outbounds, entry)
 	b, err := json.Marshal(outbounds)
 	if err != nil {
 		return

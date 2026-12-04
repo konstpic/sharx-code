@@ -69,6 +69,8 @@ type Props = {
   onTemplateChange: (next: string) => void;
   /** Increment when loading new data from the server so the view resets. */
   syncKey: string | number;
+  /** Requested by the panel assistant when following a saved routing rule. */
+  routingFocus?: number;
   readOnly?: boolean;
   loading?: boolean;
   /** Called whenever the open section holds JSON that cannot be applied. */
@@ -124,7 +126,7 @@ function worstIssue(issues: ConfigIssue[], section: string): "error" | "warning"
 }
 
 export const XrayConfigurator = forwardRef<XrayConfiguratorHandle, Props>(function XrayConfigurator(
-  { template, onTemplateChange, syncKey, readOnly = false, loading = false, onErrorChange, fillHeight = false },
+  { template, onTemplateChange, syncKey, routingFocus = 0, readOnly = false, loading = false, onErrorChange, fillHeight = false },
   ref,
 ) {
   const { t } = useTranslation();
@@ -159,6 +161,10 @@ export const XrayConfigurator = forwardRef<XrayConfiguratorHandle, Props>(functi
     setSectionParseError(null);
     setDataEpoch((e) => e + 1);
   }, [syncKey]);
+
+  useEffect(() => {
+    if (routingFocus) setNavId("routing");
+  }, [routingFocus]);
 
   useEffect(() => {
     if (loading) return;

@@ -137,6 +137,7 @@ func assistantInspect(owner int, kind string, id int) (any, error) {
 
 // A reference of zero means the last object of that type created by this plan.
 var assistantTools = map[string]struct{ fields, creates string }{
+	"add_routing_rule":    {"routingScope profileId position domains ips protocols outboundTag balancerTag apply", ""},
 	"set_client_enabled":  {"clientId value", ""},
 	"set_client_expiry":   {"clientId value", ""},
 	"rename_bundle":       {"bundleId name", ""},
@@ -148,7 +149,7 @@ var assistantTools = map[string]struct{ fields, creates string }{
 	"clone_profile":       {"profileId name", "profiles"},
 	"assign_profile_node": {"profileId nodeId", ""},
 	"manage_node_core":    {"nodeId core action", ""},
-	"create_inbound":      {"name protocol port nodeId", "inbounds"},
+	"create_inbound":      {"name protocol port nodeId security serverName", "inbounds"},
 	"create_client":       {"name inboundId bundleId", "clients"},
 	"create_host":         {"name address inboundId port", "hosts"},
 	"create_bundle":       {"name hostIds", "bundles"},
@@ -158,6 +159,7 @@ var assistantTools = map[string]struct{ fields, creates string }{
 	"check_node":          {"nodeId", ""},
 	"check_balancer":      {"balancerId", ""},
 	"verify_proxy":        {"inboundId clientId nodeId", ""},
+	"show_subscription":   {"clientId", ""},
 }
 
 var assistantClientName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,62}$`)
@@ -202,7 +204,8 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 		}
 		return assistantExists(owner, kind, id)
 	}
-	for _, s := range steps {
+	routingPreviews := map[int]string{}
+	for i, s := range steps {
 		tool, ok := assistantTools[s.Tool]
 		if !ok {
 			return fmt.Errorf("Unsupported action %q", s.Tool)
@@ -226,6 +229,10 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 		}
 		var err error
 		switch s.Tool {
+		case "show_subscription":
+			err = ref("clients", s.ClientID)
+		case "add_routing_rule":
+			routingPreviews[s.ProfileID], err = previewAssistantRouting(owner, snap.Multi, &steps[i], routingPreviews[s.ProfileID])
 		case "set_client_enabled", "set_client_expiry":
 			if _, err := clientAccessValue(s); err != nil {
 				return err
@@ -266,8 +273,8 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 				return errors.New("Group name exceeds 30 characters")
 			}
 		case "create_inbound":
-			if (s.Protocol != "vless" && s.Protocol != "shadowsocks") || s.Port == 0 {
-				return errors.New("Choose VLESS Encryption or Shadowsocks 2022 and a port")
+			if err := validateAssistantInboundTransport(s); err != nil {
+				return err
 			}
 			if snap.Multi {
 				err = ref("nodes", s.NodeID)
@@ -278,8 +285,8 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 				err = assistantPort(s)
 			}
 		case "create_client":
-			if !assistantClientName.MatchString(s.Name) {
-				return errors.New("Use a client name without spaces")
+			if !assistantClientName.MatchString(SuggestClientName(s.Name)) {
+				return errors.New("Use a client name that can be represented as a panel username")
 			}
 			if s.BundleID != 0 || (created["bundles"] && s.InboundID == 0) {
 				if s.InboundID != 0 || !snap.Bundles {
@@ -340,6 +347,13 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 }
 func assistantPort(s AssistantStep) error {
 	if s.NodeID > 0 {
+		node, err := (&NodeService{}).GetNode(s.NodeID)
+		if err != nil {
+			return err
+		}
+		if !node.Enable {
+			return errors.New("Choose an enabled worker for this inbound")
+		}
 		return (&NodeService{}).CheckInboundPortConflictOnNodes(s.Port, "0.0.0.0", s.Protocol, []int{s.NodeID}, 0)
 	}
 	used, err := (&InboundService{}).checkPortExist("0.0.0.0", s.Port, model.Protocol(s.Protocol), 0)
@@ -433,6 +447,27 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 		}
 	}
 	switch s.Tool {
+	case "show_subscription":
+		enabled, err := (&SettingService{}).GetSubEnable()
+		if err != nil {
+			return 0, "", err
+		}
+		if !enabled {
+			return 0, "", errAssistantSubDisabled
+		}
+		// Only return the client ID. The browser reads the private feed from the native client card.
+		var available int64
+		err = database.GetDB().WithContext(ctx).Model(&model.ClientEntity{}).
+			Where("id = ? AND user_id = ? AND sub_id <> ''", s.ClientID, owner).Count(&available).Error
+		if err != nil {
+			return 0, "", err
+		}
+		if available != 1 {
+			return 0, "", errors.New("Client subscription unavailable")
+		}
+		return s.ClientID, "", nil
+	case "add_routing_rule":
+		return executeAssistantRouting(ctx, owner, s)
 	case "set_client_enabled", "set_client_expiry":
 		return assistantChangeClientAccess(ctx, owner, s)
 	case "rename_bundle", "add_bundle_host", "remove_bundle_host":
@@ -469,25 +504,10 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 		if err := assistantPort(s); err != nil {
 			return 0, "", err
 		}
-		settings := map[string]any{"clients": []any{}}
-		if s.Protocol == "shadowsocks" {
-			key, e := RandomShadowsocksServerPassword(assistantSS)
-			if e != nil {
-				return 0, "", e
-			}
-			settings["method"] = assistantSS
-			settings["password"] = key
-			settings["network"] = "tcp"
-		} else {
-			pairs, e := generateVlessEncNative()
-			if e != nil {
-				return 0, "", e
-			}
-			settings["decryption"] = pairs[1]["decryption"]
-			settings["encryption"] = pairs[1]["encryption"]
+		ib, e := assistantNewInbound(owner, s)
+		if e != nil {
+			return 0, "", e
 		}
-		cfg, _ := json.Marshal(settings)
-		ib := &model.Inbound{UserId: owner, Remark: s.Name, Enable: true, Listen: "0.0.0.0", Port: s.Port, Protocol: model.Protocol(s.Protocol), Settings: string(cfg), StreamSettings: `{"network":"tcp","security":"none"}`, Sniffing: `{"enabled":false}`}
 		ib, restart, e := ibSvc.AddInbound(ib)
 		if e != nil {
 			return 0, "", e
@@ -507,7 +527,10 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 		TriggerHostSync()
 		return ib.Id, "saved", nil
 	case "create_client":
-		c := &model.ClientEntity{Name: s.Name, Enable: true}
+		c := &model.ClientEntity{Name: SuggestClientName(s.Name), Enable: true}
+		if c.Name != s.Name {
+			c.Comment = s.Name
+		}
 		if s.BundleID == 0 {
 			if e := assistantExists(owner, "inbounds", s.InboundID); e != nil {
 				return 0, "", e

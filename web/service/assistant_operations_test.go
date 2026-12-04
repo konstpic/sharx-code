@@ -144,3 +144,44 @@ func TestAssistantOwnedGroupsAndProfiles(t *testing.T) {
 		t.Fatal("Failed replacement lost existing assignments", nodes, err)
 	}
 }
+
+func TestAssistantSpacedClientNameUsesNativeCardAndUsername(t *testing.T) {
+	db := testdb.New(t)
+	ctx := context.Background()
+	// In worker mode an inbound without a node has no local core to restart.
+	if err := (&SettingService{}).SetMultiNodeMode(true); err != nil {
+		t.Fatal(err)
+	}
+	ib := seedInbound(t, db, 44880, model.Shadowsocks)
+	step := AssistantStep{Tool: "create_client", Name: "Andrew Agent", InboundID: ib.Id}
+	if err := validateAssistantPlan(1, assistantInventory{Multi: true}, []AssistantStep{step}); err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := assistantExecute(ctx, 1, step)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := (&ClientService{}).GetClient(id)
+	if err != nil || c.Name != "andrew_agent" || c.Comment != "Andrew Agent" || !slices.Contains(c.InboundIds, ib.Id) {
+		t.Fatalf("incorrect native card or assignment for #%d: %v", id, err)
+	}
+	if err := (&SettingService{}).setBool("subEnable", true); err != nil {
+		t.Fatal(err)
+	}
+	link := AssistantStep{Tool: "show_subscription", ClientID: id}
+	if got, detail, err := assistantExecute(ctx, 1, link); got != id || err != nil || detail != "" {
+		t.Fatal("The subscription action must return only the native client identifier")
+	}
+	if _, _, err := assistantExecute(ctx, 2, link); err == nil {
+		t.Fatal("A subscription must belong to the requesting administrator")
+	}
+	request := assistantConversation{goal: "Дай ссылку подписки для клиента Andrew Agent"}
+	reply, handled, err := directAssistantSubscription(ctx, 1, request, "ru")
+	if err != nil || !handled || reply.SubscriptionClientID != id || strings.Contains(reply.Text, c.SubID) {
+		t.Fatal("The direct request should resolve the card and keep its private feed out of the conversation")
+	}
+	reply, _, err = directAssistantSubscription(ctx, 2, request, "ru")
+	if err != nil || reply.SubscriptionClientID != 0 {
+		t.Fatal("A different administrator must not receive this subscription")
+	}
+}

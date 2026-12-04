@@ -3019,7 +3019,13 @@ func NewApplyWorkerConfigMeta(workerJSON []byte, coreProfileHashHex string) *App
 	if len(workerJSON) == 0 {
 		return nil
 	}
-	sum := sha256.Sum256(workerJSON)
+	// The envelope marshals "config" as a RawMessage. JSON encoding compacts
+	// whitespace and escapes HTML characters before the worker hashes the bytes.
+	wireJSON, err := json.Marshal(json.RawMessage(workerJSON))
+	if err != nil {
+		return nil
+	}
+	sum := sha256.Sum256(wireJSON)
 	return &ApplyWorkerConfigMeta{
 		CoreProfileHash:       coreProfileHashHex,
 		ExpectedPayloadSha256: hex.EncodeToString(sum[:]),
@@ -3029,7 +3035,9 @@ func NewApplyWorkerConfigMeta(workerJSON []byte, coreProfileHashHex string) *App
 // applyConfigNodeResult is the part of the node's apply-config answer the panel
 // caches locally. nil means the body did not parse, so state has to be probed.
 type applyConfigNodeResult struct {
-	XrayRunning bool
+	XrayRunning       bool
+	CoreProfileHash   string
+	ConfigHashMatched bool
 }
 
 // applyNodeStateAfterApplyConfig caches the state the node reported, or probes the
@@ -3179,7 +3187,9 @@ func (s *NodeService) sendApplyConfigToNode(node *model.Node, xrayConfig []byte,
 			node.Name, applyResp.AppliedAt, applyResp.ConfigSha256, applyResp.CoreProfileHash, matchStr, applyResp.XrayVersion, applyResp.XrayRunning)
 	}
 	if parseOK {
-		result = &applyConfigNodeResult{XrayRunning: applyResp.XrayRunning}
+		result = &applyConfigNodeResult{XrayRunning: applyResp.XrayRunning, CoreProfileHash: applyResp.CoreProfileHash,
+			ConfigHashMatched: meta != nil && strings.EqualFold(applyResp.ConfigSha256, meta.ExpectedPayloadSha256) &&
+				applyResp.ConfigSha256Match != nil && *applyResp.ConfigSha256Match}
 	}
 	return result, nil
 }

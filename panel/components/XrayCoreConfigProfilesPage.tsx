@@ -7,6 +7,7 @@ import { getJson, postJson } from "@/lib/api";
 import { panel } from "@/lib/paths";
 import { ReadOnlyScope, useCan } from "@/lib/rbac";
 import { PageScaffold, PageHeader, Surface } from "@/components/panel";
+import { routingEditorEvent, type RoutingEditorEvent } from "@/lib/assistantRouting";
 import {
   XrayConfigTemplateEditor,
   type XrayConfigTemplateEditorHandle,
@@ -80,6 +81,9 @@ export function XrayCoreConfigProfilesPage() {
   const canAssign = useCan(["xray:update", "nodes:update"]);
   const toast = useToast();
   const editorRef = useRef<XrayConfigTemplateEditorHandle>(null);
+  const pendingEdit = useRef(0);
+  const [routingFocus, setRoutingFocus] = useState(0);
+  const [sectionInvalid, setSectionInvalid] = useState(false);
 
   const [multiNode, setMultiNode] = useState<boolean | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
@@ -154,11 +158,14 @@ export function XrayCoreConfigProfilesPage() {
     else setNodes([]);
   }, [multiNode, loadNodes]);
 
-  const openEdit = async (id: number) => {
+  const openEdit = useCallback(async (id: number, routing = false) => {
+    const request = ++pendingEdit.current;
     setEditId(id);
+    setSectionInvalid(false);
     setEditOpen(true);
     setEditLoading(true);
     const r = await getJson<Profile>(panel(`xray-core-config-profile/get/${id}`));
+    if (request !== pendingEdit.current) return;
     setEditLoading(false);
     if (!r.success || !r.obj) {
       toast.error(r.msg || t("fail"));
@@ -171,10 +178,13 @@ export function XrayCoreConfigProfilesPage() {
     const pretty = prettyJson(pObj.configJson || "{}");
     setConfigJson(pretty);
     setBaselineConfig(pretty);
+    setRoutingFocus(routing ? request : 0);
     setEditorSyncKey((k) => k + 1);
-  };
+  }, [t, toast]);
 
   const closeEdit = () => {
+    pendingEdit.current++;
+    setRoutingFocus(0);
     setEditOpen(false);
     setEditId(null);
   };
@@ -186,6 +196,18 @@ export function XrayCoreConfigProfilesPage() {
     (editName !== (profiles.find((x) => x.id === editId)?.name ?? "") ||
       editDescription !== (profiles.find((x) => x.id === editId)?.description ?? ""));
   const editDirty = configDirty || metaDirty;
+
+  useEffect(() => {
+    const followRouting = (event: Event) => {
+      const { scope, profileId, refresh } = (event as RoutingEditorEvent).detail;
+      const editingDraft = editOpen && !editLoading && (editDirty || sectionInvalid);
+      if (scope !== "profile" || !profileId || editingDraft || addOpen || assignOpen || deleteId != null) return;
+      if (!editOpen || editId !== profileId || refresh) void openEdit(profileId, true);
+      else setRoutingFocus(n => n + 1);
+    };
+    window.addEventListener(routingEditorEvent, followRouting);
+    return () => window.removeEventListener(routingEditorEvent, followRouting);
+  }, [editDirty, sectionInvalid, editLoading, addOpen, assignOpen, deleteId, editOpen, editId, openEdit]);
 
   const saveEdit = async () => {
     if (editId == null) return;
@@ -476,6 +498,8 @@ export function XrayCoreConfigProfilesPage() {
               template={configJson}
               onTemplateChange={setConfigJson}
               syncKey={editorSyncKey}
+              routingFocus={routingFocus}
+              onErrorChange={setSectionInvalid}
               loading={false}
               fillHeight
             />

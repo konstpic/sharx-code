@@ -30,6 +30,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     return (
       <button
         ref={ref}
+        data-assistant-manual={variant === "danger" || undefined}
         type={type ?? "button"}
         className={`${base} ${v} ${className}`}
         disabled={disabled || loading}

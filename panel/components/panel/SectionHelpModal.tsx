@@ -64,6 +64,7 @@ export function SectionHelpModal({
         <HelpCircle size={20} strokeWidth={2} />
       </IconButton>
       <Modal
+        sectionIntro
         open={open}
         onClose={() => setOpen(false)}
         title={t(titleKey)}

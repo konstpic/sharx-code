@@ -34,6 +34,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const push = useCallback(
     (type: ToastItem["type"], message: string, note?: string) => {
       const id = Date.now() + Math.random();
+      window.dispatchEvent(new CustomEvent("sharx:ui-notice", {detail: {type, message}}));
       setItems((prev) => [...prev, { id, type, message, note }]);
       window.setTimeout(() => {
         setItems((prev) => prev.filter((x) => x.id !== id));

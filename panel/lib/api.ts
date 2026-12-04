@@ -63,9 +63,11 @@ export async function getJson<T = unknown>(url: string) {
 export async function postJson<T = unknown>(
   url: string,
   body?: unknown,
-  contentTypeJson?: boolean
+  contentTypeJson?: boolean,
+  signal?: AbortSignal,
 ) {
   const { data } = await api.post<Msg<T>>(url, body ?? {}, {
+    signal,
     headers: contentTypeJson
       ? { "Content-Type": "application/json" }
       : undefined,

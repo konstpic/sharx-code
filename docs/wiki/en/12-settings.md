@@ -219,8 +219,12 @@ An administrator can enable the assistant in General settings and select the bun
 
 Ask “Enable multi-node mode.” The preview shows the current and requested values and the number of enabled inbounds without a worker assignment. After confirmation the panel saves the change and reads the setting back. In standalone mode the nodes page takes administrators to settings and the API refuses registration. Existing worker records become visible again when multi-node mode is enabled.
 
-The chat can change client expiry and access, assign groups, manage bundle membership, copy Xray profiles and operate cores on registered workers. The assistant can also guide a native form. Review each proposed action. “Show in form” focuses controls that need direct operator input.
+The chat can change client expiry and access, assign groups, manage bundle membership, copy Xray profiles and operate cores on registered workers. “Show in form” focuses controls that need direct operator input.
 
 Ask “What are the current logging settings?” to inspect the panel log level, rotation, Loki export and Xray logging. The report identifies the saved settings and the values it could read from running processes.
 
 “Change the theme” shows the current theme and opens the theme picker. You can also ask for a specific preset, such as “Use the Midnight theme.” The choice applies to all panel users. After applying it, the assistant checks both the saved setting and the palette on the page.
+
+**Agent mode** is on by default once the assistant is enabled. For example, ask “Open the new group form, enter ‘Office’ as the name and leave the draft without saving.” The assistant opens the relevant section, finds its labelled controls and checks the value in the form after entering it. When submitting a form, it reports the panel’s response. Use **Stop task** to stop further steps, or turn off Agent mode to review ordinary actions individually. Enter credentials and handle native confirmations directly in the panel.
+
+For Xray routing, specify a profile or the panel template, the condition, destination and rule position. The assistant inspects the current rules and available targets before preparing a change. Saving a profile and applying it to a running core are distinct operations.

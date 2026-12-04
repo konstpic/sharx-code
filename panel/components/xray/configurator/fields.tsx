@@ -80,7 +80,7 @@ export function Field({
   wide?: boolean;
 }) {
   return (
-    <div className={wide ? "sm:col-span-2" : ""}>
+    <div data-assistant-label={typeof label === "string" ? label : undefined} className={wide ? "sm:col-span-2" : ""}>
       <label className="mb-1 block text-xs font-medium text-[var(--fg-muted)]">{label}</label>
       {children}
       {hint ? <div className="mt-1 text-[11px] leading-snug text-[var(--fg-subtle)]">{hint}</div> : null}

@@ -12,21 +12,19 @@ func EnsureAPIServicesRoutingService(cfg *Config) {
 	if cfg == nil || len(cfg.API) == 0 {
 		return
 	}
-	var api map[string]interface{}
-	if err := json.Unmarshal(cfg.API, &api); err != nil {
+	var api map[string]json.RawMessage
+	if err := json.Unmarshal(cfg.API, &api); err != nil || api == nil {
 		return
 	}
-	services, ok := api["services"].([]interface{})
-	if !ok || services == nil {
-		services = []interface{}{}
-	}
+	var services []string
+	_ = json.Unmarshal(api["services"], &services)
 	for _, s := range services {
-		if str, ok := s.(string); ok && str == "RoutingService" {
+		if s == "RoutingService" {
 			return
 		}
 	}
 	services = append(services, "RoutingService")
-	api["services"] = services
+	api["services"], _ = json.Marshal(services)
 	b, err := json.Marshal(api)
 	if err != nil {
 		return

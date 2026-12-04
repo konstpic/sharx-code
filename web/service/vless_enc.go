@@ -1,9 +1,7 @@
 package service
 
 import (
-	"crypto/ecdh"
 	"crypto/mlkem"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -164,7 +162,7 @@ func parseVlessEncOutput(out string) []map[string]string {
 // (used only when the binary is not present on the panel host).
 func generateVlessEncNative() ([]map[string]string, error) {
 	b64 := base64.RawURLEncoding
-	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	x25519Dec, x25519Enc, err := newX25519Keys()
 	if err != nil {
 		return nil, err
 	}
@@ -172,8 +170,6 @@ func generateVlessEncNative() ([]map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	x25519Dec := b64.EncodeToString(priv.Bytes())
-	x25519Enc := b64.EncodeToString(priv.PublicKey().Bytes())
 	mlDec := b64.EncodeToString(dk.Bytes())
 	mlEnc := b64.EncodeToString(dk.EncapsulationKey().Bytes())
 	mk := func(label, d, e string) map[string]string {

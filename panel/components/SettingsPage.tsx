@@ -157,7 +157,7 @@ function Row({
   children: ReactNode;
 }) {
   return (
-    <div className="grid gap-2 px-4 py-3 sm:grid-cols-[minmax(160px,280px)_1fr] sm:items-start">
+    <div data-assistant-label={label} className="grid gap-2 px-4 py-3 sm:grid-cols-[minmax(160px,280px)_1fr] sm:items-start">
       <div className="min-w-0">
         <div className="flex items-center gap-1 text-sm font-medium text-[var(--fg-muted)]">
           {label}

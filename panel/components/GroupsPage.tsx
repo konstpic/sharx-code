@@ -770,7 +770,7 @@ export function GroupsPage() {
         actions={
           <>
             {canCreate ? (
-              <Button variant="secondary" onClick={openAdd} className="!gap-2">
+              <Button variant="secondary" data-assistant-editor="open-create" onClick={openAdd} className="!gap-2">
                 <Plus size={16} />
                 {t("pages.groups.addGroup")}
               </Button>
@@ -978,9 +978,7 @@ export function GroupsPage() {
                           className="mb-1.5 block text-xs font-medium text-[var(--fg-muted)]"
                           htmlFor="grp-edit-name"
                         >
-                          {t("pages.groups.groupName", {
-                            defaultValue: "Group name",
-                          })}{" "}
+                          {t("pages.groups.name")}{" "}
                           *
                         </label>
                         <Input
@@ -1399,7 +1397,7 @@ export function GroupsPage() {
               className="mb-1.5 block text-xs font-medium text-[var(--fg-muted)]"
               htmlFor="grp-name"
             >
-              {t("pages.groups.groupName", { defaultValue: "Group name" })} *
+              {t("pages.groups.name")} *
             </label>
             <Input
               id="grp-name"

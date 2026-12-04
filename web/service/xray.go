@@ -503,7 +503,16 @@ func (s *XrayService) RestartXray(isForce bool) error {
 	if err != nil {
 		return err
 	}
+	if err = s.startStandaloneConfigLocked(xrayConfig, isForce); err != nil {
+		return err
+	}
+	TryApplyLocalTelemtStandalone(s)
+	TryApplyLocalAmneziaWgStandalone(s)
+	return nil
+}
 
+// startStandaloneConfigLocked starts this exact local config under the core lifecycle lock.
+func (s *XrayService) startStandaloneConfigLocked(xrayConfig *xray.Config, isForce bool) error {
 	needRestart := isForce || isNeedXrayRestart.Load()
 	if s.IsXrayRunning() {
 		needRestart = needRestart || !p.GetConfig().Equals(xrayConfig)
@@ -520,16 +529,13 @@ func (s *XrayService) RestartXray(isForce bool) error {
 	if needRestart {
 		p = xray.NewProcess(xrayConfig)
 		result = ""
-		err = p.Start()
-		if err != nil {
+		if err := p.Start(); err != nil {
 			return err
 		}
 	} else {
 		logger.Debug("It does not need to restart Xray")
 	}
 
-	TryApplyLocalTelemtStandalone(s)
-	TryApplyLocalAmneziaWgStandalone(s)
 	return nil
 }
 

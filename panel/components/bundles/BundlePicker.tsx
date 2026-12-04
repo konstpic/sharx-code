@@ -34,6 +34,7 @@ export function BundlePicker({
             key={o.id}
             type="button"
             role="option"
+            data-assistant-option-name={o.name}
             aria-selected={on}
             onClick={() => onToggle(o.id)}
             className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm transition-colors ${

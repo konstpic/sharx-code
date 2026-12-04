@@ -502,7 +502,7 @@ function MiniBtn({
 
 function Field({ label, hint, children, wide }: { label: string; hint?: ReactNode; children: ReactNode; wide?: boolean }) {
   return (
-    <div className={wide ? "sm:col-span-2" : ""}>
+    <div data-assistant-label={label} className={wide ? "sm:col-span-2" : ""}>
       <label className="mb-1 block text-xs font-medium text-[var(--fg-muted)]">{label}</label>
       {children}
       {hint ? <div className="mt-1 text-[11px] text-[var(--fg-subtle)]">{hint}</div> : null}

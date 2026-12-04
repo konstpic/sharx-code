@@ -22,7 +22,9 @@ var assistantExpiryClock = regexp.MustCompile(`(?i)(?:[0-2]?[0-9]:[0-5][0-9]|в 
 var assistantOpenForm = regexp.MustCompile(`(?i)(?:открой(?:те)?|покажи(?:те)?|открыть|open|show)\s+[^.!?\n]{0,100}(?:форм[уаеы]|окно|мастер|form|dialog|editor|wizard)`)
 var assistantCreateForm = regexp.MustCompile(`(?i)добавлен|создани|нов(?:ой|ого|ую)|creat|\badd\b|\bnew\b`)
 var assistantEditForm = regexp.MustCompile(`(?i)редактир|изменени|\bedit(?:ing)?\b`)
-var assistantMoreFormActions = regexp.MustCompile(`(?i)(?:и|затем|потом|and|then)[ ,]+(?:заполни|сохрани|создай|отправь|выбери|введи|fill|save|submit|enter|select|type|create)`)
+var assistantMoreFormActions = regexp.MustCompile(`(?i)(?:и|затем|потом|and|then|[.!;])[ ,]+(?:заполни|сохрани|создай|отправь|выбери|введи|впиши|задай|укажи|выставь|вставь|поменяй|добавь|fill|save|submit|enter|select|type|create|set|choose)`)
+var assistantStateQuestion = regexp.MustCompile(`(?i)^\s*(?:каки[еемх]|како[йею]|какая|сколько|где|почему|зачем|как(?:ие)?|what|where|which|why|how)\s`)
+var assistantDraftOnly = regexp.MustCompile(`(?i)(?:без (?:сохранения|отправки|применения)|не (?:сохраняй|отправляй|применяй)|do not (?:save|submit|apply)|don['’]t (?:save|submit|apply)|without (?:saving|submitting|applying))`)
 
 func requestedFormOpener(goal string, screen AssistantScreen, shown map[int]bool) int {
 	prefix := "open-create · "
@@ -52,7 +54,7 @@ func reachedAssistantForm(message, dialog string) bool {
 	_, rest, ok := strings.Cut(message, "\nOriginal request: ")
 	goal, trace, complete := strings.Cut(rest, "\nBrowser steps: ")
 	return ok && complete && assistantOpenForm.MatchString(goal) && !assistantMoreFormActions.MatchString(goal) &&
-		(trace == dialog || strings.HasSuffix(trace, " → "+dialog))
+		(trace == dialog || strings.HasSuffix(trace, " → "+dialog) || strings.HasSuffix(trace, " / "+dialog))
 }
 
 var otherAssistantCore = regexp.MustCompile(`(?i)\b(?:amneziawg|awg|telemt|mtproto)\b|(?:амнезия|телемт)`)
@@ -68,6 +70,9 @@ var assistantReferenceNames = func() map[string]*regexp.Regexp {
 // A port supplied during provisioning must be represented before offering the operator the plan.
 // Missing requirements go back to the model for another decision; they never execute.
 func assistantPlanIntent(message string, steps []AssistantStep, snap assistantInventory) error {
+	if err := assistantInboundSupportsRequest(message, steps); err != nil {
+		return err
+	}
 	mentions := assistantPortNumber.FindAllStringSubmatch(message, -1)
 	if len(mentions) != 1 || regexp.MustCompile(`(?i)не (?:трог|меня|использ|заним)|кроме|do not|don't|except`).MatchString(message) {
 		return nil

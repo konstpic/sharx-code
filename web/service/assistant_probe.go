@@ -62,26 +62,9 @@ func assistantProbe(ctx context.Context, owner int, s AssistantStep) error {
 	} else if ib.Listen != "" && ib.Listen != "0.0.0.0" && ib.Listen != "::" {
 		target = ib.Listen
 	}
-	var stream struct{ Network, Security string }
-	var cfg struct{ Method, Password, Encryption string }
-	if json.Unmarshal([]byte(ib.Settings), &cfg) != nil || json.Unmarshal([]byte(ib.StreamSettings), &stream) != nil {
-		return errors.New("Invalid saved transport settings")
-	}
-	if (stream.Network != "tcp" && stream.Network != "raw") || (stream.Security != "" && stream.Security != "none") {
-		return errors.New("This transport requires a different client probe")
-	}
-	settings := map[string]any{"address": target, "port": ib.Port}
-	switch ib.Protocol {
-	case model.VLESS:
-		settings["id"] = cl.UUID
-		settings["encryption"] = cfg.Encryption
-	case model.Shadowsocks:
-		if cfg.Method != assistantSS {
-			return errors.New("This cipher requires a different client probe")
-		}
-		settings = map[string]any{"servers": []any{map[string]any{"address": target, "port": ib.Port, "method": cfg.Method, "password": cfg.Password + ":" + cl.Password}}}
-	default:
-		return errors.New("This protocol requires a different client probe")
+	outbound, e := assistantProbeOutbound(ib, cl, target)
+	if e != nil {
+		return e
 	}
 
 	local, e := net.Listen("tcp4", "127.0.0.1:0")
@@ -91,7 +74,7 @@ func assistantProbe(ctx context.Context, owner int, s AssistantStep) error {
 	port := local.Addr().(*net.TCPAddr).Port
 	_ = local.Close()
 	pw := uuid.NewString()
-	config := map[string]any{"log": map[string]string{"loglevel": "none"}, "inbounds": []any{map[string]any{"listen": "127.0.0.1", "port": port, "protocol": "socks", "settings": map[string]any{"auth": "password", "accounts": []any{map[string]string{"user": "probe", "pass": pw}}}}}, "outbounds": []any{map[string]any{"protocol": ib.Protocol, "settings": settings}}}
+	config := map[string]any{"log": map[string]string{"loglevel": "none"}, "inbounds": []any{map[string]any{"listen": "127.0.0.1", "port": port, "protocol": "socks", "settings": map[string]any{"auth": "password", "accounts": []any{map[string]string{"user": "probe", "pass": pw}}}}}, "outbounds": []any{outbound}}
 	f, e := os.CreateTemp("", "sharx-probe-*.json")
 	if e != nil {
 		return e
@@ -137,4 +120,53 @@ func assistantProbe(ctx context.Context, owner int, s AssistantStep) error {
 			return nil
 		}
 	}
+}
+
+func assistantProbeOutbound(ib *model.Inbound, cl *model.ClientEntity, target string) (map[string]any, error) {
+	var stream struct {
+		Network, Security string
+		RealitySettings   struct {
+			ServerNames, ShortIDs []string
+			Settings              struct{ PublicKey, Fingerprint, SpiderX, Mldsa65Verify string }
+		}
+	}
+	var cfg struct{ Method, Password, Encryption string }
+	if json.Unmarshal([]byte(ib.Settings), &cfg) != nil || json.Unmarshal([]byte(ib.StreamSettings), &stream) != nil {
+		return nil, errors.New("Invalid saved transport settings")
+	}
+	if stream.Network != "tcp" && stream.Network != "raw" {
+		return nil, errors.New("This transport requires a different client probe")
+	}
+	settings := map[string]any{"address": target, "port": ib.Port}
+	outbound := map[string]any{"protocol": ib.Protocol, "settings": settings}
+	switch stream.Security {
+	case "", "none":
+	case "reality":
+		r := stream.RealitySettings
+		if ib.Protocol != model.VLESS || len(r.ServerNames) == 0 || r.ServerNames[0] == "" || len(r.ShortIDs) == 0 || r.Settings.PublicKey == "" || r.Settings.Fingerprint == "" {
+			return nil, errors.New("Incomplete saved VLESS REALITY client settings")
+		}
+		reality := map[string]any{"serverName": r.ServerNames[0], "password": r.Settings.PublicKey, "shortId": r.ShortIDs[0], "fingerprint": r.Settings.Fingerprint, "spiderX": r.Settings.SpiderX}
+		if r.Settings.Mldsa65Verify != "" {
+			reality["mldsa65Verify"] = r.Settings.Mldsa65Verify
+		}
+		outbound["streamSettings"] = map[string]any{"network": stream.Network, "security": stream.Security, "realitySettings": reality}
+	default:
+		return nil, errors.New("This transport requires a different client probe")
+	}
+	switch ib.Protocol {
+	case model.VLESS:
+		settings["id"], settings["encryption"] = cl.UUID, cfg.Encryption
+		if flow := VLESSEffectiveFlow(ib.Settings, ib.StreamSettings, ib.Protocol); flow != "" {
+			settings["flow"] = flow
+		}
+	case model.Shadowsocks:
+		if cfg.Method != assistantSS {
+			return nil, errors.New("This cipher requires a different client probe")
+		}
+		outbound["settings"] = map[string]any{"servers": []any{map[string]any{"address": target, "port": ib.Port, "method": cfg.Method, "password": cfg.Password + ":" + cl.Password}}}
+	default:
+		return nil, errors.New("This protocol requires a different client probe")
+	}
+	return outbound, nil
 }

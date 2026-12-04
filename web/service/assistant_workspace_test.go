@@ -142,3 +142,25 @@ func TestAssistantRecognizesVisibleFormAndStopsAtOperatorHandoff(t *testing.T) {
 		t.Fatal("stopped while requested form changes remained")
 	}
 }
+
+func TestAssistantReadsObservedControlsAndExcludesSensitiveValues(t *testing.T) {
+	off, zero, private := false, "0", "private-test-value"
+	screen := AssistantScreen{Page: "settings/general", Controls: []string{"toggle · Включено", "field · Количество", "manual · Пароль"}, Observations: []assistantControlState{{Control: 1, Checked: &off}, {Control: 2, Value: &zero}, {Control: 3, Value: &private}}}
+	shown := map[int]bool{1: true, 2: true, 3: true}
+	reply, ok := screen.readControls("ru", []int{1, 2, 3}, shown)
+	if !ok || !screen.valid() || !strings.Contains(reply.Text, "выключено") || !strings.Contains(reply.Text, "Количество · 0") || strings.Contains(reply.Text, private) {
+		t.Fatal(reply)
+	}
+	for _, item := range assistantContextItems(assistantInventory{}, screen, "Пароль") {
+		if strings.Contains(item.text, private) {
+			t.Fatal("sensitive value reached model context")
+		}
+	}
+	if _, ok := screen.readControls("ru", []int{7}, shown); ok {
+		t.Fatal("unseen control accepted")
+	}
+	screen.Observations[1].Control = 93
+	if screen.valid() {
+		t.Fatal("invalid observation accepted")
+	}
+}

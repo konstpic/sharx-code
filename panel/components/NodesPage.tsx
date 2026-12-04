@@ -36,7 +36,8 @@ import { NodeRegisterStep } from "@/components/NodeRegisterStep";
 import { NodeSSHProvisionSteps, type SSHProvisionStep } from "@/components/NodeSSHProvisionSteps";
 import { TrafficHistoryModal, type TrafficTarget } from "@/components/TrafficHistoryModal";
 import { NodeResourceDrawer } from "@/components/NodeResourceDrawer";
-import { ReadOnlyScope, useCan } from "@/lib/rbac";
+import { nodeEnrollmentEvent, nodeEnrollmentFields, takeNodeEnrollment } from "@/lib/assistantEnrollment";
+import { ReadOnlyScope, useCan, useRbac } from "@/lib/rbac";
 import { EntityLogsModal } from "@/components/EntityLogsModal";
 import {
   NodeListView,
@@ -208,6 +209,7 @@ volumes:
 export function NodesPage() {
   const { t } = useTranslation();
   const canCreate = useCan("nodes:create");
+  const { me } = useRbac();
   const canUpdate = useCan("nodes:update");
   const canDelete = useCan("nodes:delete");
   const canOperate = useCan("nodes:operate");
@@ -515,6 +517,22 @@ export function NodesPage() {
     void loadPanelSecret();
     void loadMultiNode();
   };
+
+  useEffect(() => {
+    const userId = me?.userId;
+    if (!userId || !canCreate || !multiNode) return;
+    const receive = () => {
+      const draft = takeNodeEnrollment(userId);
+      if (!draft || Array.from(document.querySelectorAll('[role="dialog"]')).some((modal) => !modal.closest("[data-assistant-dock]"))) return;
+      resetAddModal();
+      setForm((current) => ({ ...current, ...nodeEnrollmentFields(draft) }));
+      setAddOpen(true);
+      void loadPanelSecret();
+    };
+    receive();
+    window.addEventListener(nodeEnrollmentEvent, receive);
+    return () => window.removeEventListener(nodeEnrollmentEvent, receive);
+  }, [canCreate, multiNode, me?.userId, resetAddModal, loadPanelSecret]);
 
   const closeAdd = () => {
     if (isRegistering || profileAssignSubmitting) return;
@@ -1973,6 +1991,7 @@ export function NodesPage() {
         }}
         closable={!isRegistering && !profileAssignSubmitting}
         title={addModalTitle}
+        assistantManual
         width={
           addWizardStep === 2 && createdSecretKey
             ? 640

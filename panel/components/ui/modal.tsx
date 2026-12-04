@@ -24,6 +24,10 @@ type ModalProps = {
   lockBodyScroll?: boolean;
   /** show X in header */
   closable?: boolean;
+  /** A read-only section introduction can be dismissed while following an assistant task. */
+  sectionIntro?: boolean;
+  /** Keep credentials and operator-owned workflows outside assistant controls. */
+  assistantManual?: boolean;
 };
 
 export function Modal({
@@ -39,6 +43,8 @@ export function Modal({
   closeOnEscape = true,
   lockBodyScroll = true,
   closable = true,
+  sectionIntro = false,
+  assistantManual = false,
 }: ModalProps) {
   const { t } = useTranslation();
   const reduceMotion = useReducedMotion();
@@ -83,6 +89,8 @@ export function Modal({
           />
           <motion.div
             role="dialog"
+            data-assistant-manual={assistantManual || undefined}
+            data-assistant-intro={sectionIntro || undefined}
             aria-labelledby={title != null ? titleId : undefined}
             onClick={(e) => e.stopPropagation()}
             className={`relative z-10 flex max-h-[min(90vh,900px)] w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-2xl ${dialogClassName ?? ""}`}
@@ -98,6 +106,7 @@ export function Modal({
                 {closable ? (
                   <Button
                     variant="ghost"
+                    data-assistant-dismiss-intro={sectionIntro || undefined}
                     className="!p-2"
                     onClick={onClose}
                     aria-label={t("close")}

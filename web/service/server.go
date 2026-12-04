@@ -2730,29 +2730,11 @@ func (s *ServerService) UpdateGeofile(fileName string) error {
 }
 
 func (s *ServerService) GetNewX25519Cert() (any, error) {
-	// Run the command
-	cmd := exec.Command(xray.GetBinaryPath(), "x25519")
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	err := cmd.Run()
+	private, public, err := newX25519Keys()
 	if err != nil {
 		return nil, err
 	}
-
-	lines := strings.Split(out.String(), "\n")
-
-	privateKeyLine := strings.Split(lines[0], ":")
-	publicKeyLine := strings.Split(lines[1], ":")
-
-	privateKey := strings.TrimSpace(privateKeyLine[1])
-	publicKey := strings.TrimSpace(publicKeyLine[1])
-
-	keyPair := map[string]any{
-		"privateKey": privateKey,
-		"publicKey":  publicKey,
-	}
-
-	return keyPair, nil
+	return map[string]any{"privateKey": private, "publicKey": public}, nil
 }
 
 func (s *ServerService) GetNewmldsa65() (any, error) {

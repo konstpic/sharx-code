@@ -42,7 +42,8 @@ export function ConfirmDialog({
             {cancelLabel}
           </Button>
           <Button
-            variant={danger ? "primary" : "primary"}
+            data-assistant-manual
+            variant="primary"
             className={danger ? "!bg-red-600 hover:!bg-red-500" : ""}
             loading={loading}
             onClick={() => void onConfirm()}

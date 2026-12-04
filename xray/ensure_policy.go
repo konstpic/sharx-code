@@ -1,6 +1,7 @@
 package xray
 
 import (
+	"bytes"
 	"encoding/json"
 
 	"github.com/konstpic/sharx-code/v2/util/json_util"
@@ -12,7 +13,7 @@ func EnsurePolicyStatsUserOnline(cfg *Config) {
 	if cfg == nil {
 		return
 	}
-	if len(cfg.Policy) == 0 {
+	if len(cfg.Policy) == 0 || bytes.Equal(bytes.TrimSpace(cfg.Policy), []byte("null")) {
 		cfg.Policy = json_util.RawMessage([]byte(`{
   "levels": {
     "0": {

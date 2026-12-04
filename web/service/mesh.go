@@ -307,22 +307,6 @@ func resolveMeshPanelNode(en enrolledEntry, nodes []model.Node) *model.Node {
 	return match
 }
 
-// randomShortIds generates a few reality short ids for a new inbound.
-func randomShortIds() []string {
-	out := make([]string, 0, 4)
-	for i := 0; i < 4; i++ {
-		b := make([]byte, 4)
-		if _, e := rand.Read(b); e != nil {
-			continue
-		}
-		out = append(out, hex.EncodeToString(b))
-	}
-	if len(out) == 0 {
-		out = append(out, "00000000")
-	}
-	return out
-}
-
 // MeshCreateInbound creates one inbound and publishes it on the selected
 // mesh nodes in a single step: the inbound is bound to every node, the
 // placement hosts appear automatically, and (optionally) a TLS probe target
@@ -395,27 +379,11 @@ func MeshCreateInbound(_ context.Context, req MeshInboundRequest) (_ *MeshInboun
 	}
 	switch security {
 	case "reality":
-		kp, ke := (&ServerService{}).GetNewX25519Cert()
-		if ke != nil {
-			return nil, errors.New("не удалось сгенерировать ключ reality: " + ke.Error())
+		reality, err := newRealitySettings(sni)
+		if err != nil {
+			return nil, err
 		}
-		km, _ := kp.(map[string]any)
-		priv, _ := km["privateKey"].(string)
-		pub, _ := km["publicKey"].(string)
-		stream["realitySettings"] = map[string]any{
-			"show":        false,
-			"xver":        0,
-			"target":      sni + ":443",
-			"serverNames": []string{sni},
-			"privateKey":  priv,
-			"shortIds":    randomShortIds(),
-			"settings": map[string]any{
-				"publicKey":   pub,
-				"fingerprint": "chrome",
-				"serverName":  sni,
-				"spiderX":     "/",
-			},
-		}
+		stream["realitySettings"] = reality
 	case "tls":
 		cert, ce := GenerateSelfSignedServerTLS(SelfSignedTLSParams{
 			CommonName: sni, DNSNames: []string{sni}, ValidityDays: 365,

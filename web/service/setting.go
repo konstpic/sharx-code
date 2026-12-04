@@ -273,13 +273,25 @@ func (s *SettingService) EnsureXrayTemplateConfigValid() error {
 		if needsSave {
 			xray.EnsureAPIServicesRoutingService(cfg)
 			xray.EnsureAPIRoutingOutbound(cfg)
-			updated, mErr := json.Marshal(cfg)
+			// A management API upgrade must preserve extension sections and exact JSON
+			// numbers in the operator's template, including concurrent routing workflows.
+			var sections map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(value), &sections); err != nil {
+				return err
+			}
+			if !hasRoutingSvc && len(cfg.API) > 0 {
+				sections["api"] = json.RawMessage(cfg.API)
+			}
+			if !hasAPIOutbound && len(cfg.OutboundConfigs) > 0 {
+				sections["outbounds"] = json.RawMessage(cfg.OutboundConfigs)
+			}
+			updated, mErr := json.Marshal(sections)
 			if mErr != nil {
 				logger.Warningf("xrayTemplateConfig: marshal after template patches: %v", mErr)
 				return nil
 			}
 			logger.Info("xrayTemplateConfig: saved API template patches (RoutingService and/or outbound api)")
-			return s.saveSetting("xrayTemplateConfig", string(updated))
+			return db.Model(&model.Setting{}).Where("id = ? AND value = ?", current.Id, current.Value).Update("value", string(updated)).Error
 		}
 	}
 

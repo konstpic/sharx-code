@@ -3,6 +3,7 @@ package controller
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/konstpic/sharx-code/v2/web/service"
@@ -17,7 +18,11 @@ func registerAssistant(api *gin.RouterGroup) {
 			return
 		}
 		c.Header("Cache-Control", "no-store")
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
+		var limit int64 = 32 << 10
+		if strings.HasSuffix(c.FullPath(), "/assistant/chat") {
+			limit = 128 << 10
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 		c.Next()
 	})
 	g.GET("/status", func(c *gin.Context) {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import { useTranslation } from "react-i18next";
 import {
   Bot,
@@ -11,19 +12,33 @@ import {
   Send,
   X,
 } from "lucide-react";
+import {
+  assistantRoutingTarget,
+  routingPage,
+  routingPreview,
+  routingResult,
+  showRoutingEditor,
+} from "@/lib/assistantRouting";
+import { assistantQuestion, pendingAssistantQuestion, type AssistantQuestion } from "@/lib/assistantQuestion";
+import { openNodeEnrollment, type NodeEnrollmentDraft } from "@/lib/assistantEnrollment";
 import { followAssistantPage } from "@/lib/assistantNavigation";
 import {
   applyAssistantControl,
   assistantFieldValue,
+  assistantReviewableFieldValue,
   assistantLabels,
   assistantPage,
   assistantPages,
   assistantPath,
   captureAssistantScreen,
   sameAssistantControl,
+  verifiedAssistantControlNumber,
+  verifyAssistantControl,
   type AssistantCapture,
+  type AssistantFieldReceipt,
 } from "@/lib/assistantScreen";
 import { ThemeGallery } from "@/components/settings/ThemeGallery";
+import { AssistantSubscription } from "./AssistantSubscription";
 import { PANEL_THEME_IDS, type PanelThemeId } from "@/lib/panelTheme";
 import {
   applyAssistantTheme,
@@ -59,18 +74,25 @@ type Evidence = {
   details?: { id: number; observed: Record<string, unknown> }[];
 };
 type Line = {
+  subscriptionClientId?: number;
   role: "user" | "assistant";
   content: string;
   inventory?: Evidence[];
+  nodeEnrollment?: NodeEnrollmentDraft;
+  question?: AssistantQuestion;
   page?: string;
 };
 type Journey = {
   goal: string;
   trace: string[];
+  performed?: string[];
   page: string;
   auto: boolean;
   expires: number;
   verify?: boolean;
+  agent?: boolean;
+  query?: string;
+  receipt?: "success" | "error";
 };
 type ControlProposal = {
   snapshot: AssistantCapture;
@@ -81,6 +103,7 @@ type ControlProposal = {
   manual: boolean;
 };
 type Session = {
+  agent?: boolean;
   theme?: ThemeProposal;
   resume?: Journey;
   open: boolean;
@@ -88,12 +111,14 @@ type Session = {
   running: boolean;
   pauseAfter?: boolean;
   lines: Line[];
+  answerDraft?: string;
   plan?: Plan;
   previous?: string;
 };
 const initial = (): Session => ({
   open: false,
   follow: true,
+  agent: true,
   running: false,
   lines: [],
 });
@@ -111,6 +136,7 @@ const stepPages: Record<string, string> = {
   manage_node_core: "nodes",
   create_inbound: "inbounds",
   create_client: "clients",
+  show_subscription: "clients",
   create_host: "hosts",
   create_bundle: "bundles",
   assign_bundle: "clients",
@@ -212,8 +238,8 @@ function EvidenceCards({ data }: { data: Evidence[] }) {
 }
 
 const emptyPages: string[] = [];
-const journeyTTL = 5 * 60 * 1000;
-const journeyLimit = 8;
+const journeyTTL = 30 * 60 * 1000;
+const journeyLimit = 32;
 
 export function AssistantDock({
   userId,
@@ -223,6 +249,7 @@ export function AssistantDock({
   pages?: string[];
 }) {
   const { t, i18n } = useTranslation();
+  const pathname = usePathname();
   const key = "sharx-assistant:" + getBasePath() + ":" + userId;
   const [enabled, setEnabled] = useState(false);
   const [session, setSession] = useState<Session>(initial);
@@ -233,7 +260,9 @@ export function AssistantDock({
   const bottom = useRef<HTMLDivElement>(null);
   const stepInFlight = useRef(false);
   const sending = useRef(false);
+  const chatRequest = useRef<AbortController | null>(null);
   const nativeActivity = useRef(0);
+  const editedFields = useRef(new Map<Element, AssistantFieldReceipt>());
   const revision = useRef(0);
   const [proposal, setProposal] = useState<ControlProposal | null>(null);
   const pageKey = pages.join(" ");
@@ -242,6 +271,9 @@ export function AssistantDock({
     [pageKey],
   );
   const language = i18n.language;
+  const question = !session.plan && !session.resume && !proposal && !session.theme
+    ? pendingAssistantQuestion(session.lines) : undefined;
+  const composeValue = question ? session.answerDraft ?? input : input;
   const labels = useMemo(
     () =>
       assistantLabels(
@@ -253,6 +285,11 @@ export function AssistantDock({
   );
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!session.open || !question || !document.activeElement?.closest("[data-assistant-dock]")) return;
+    inputRef.current?.focus({ preventScroll: true });
+  }, [session.open, question?.id, question?.label]);
 
   const update = useCallback(
     (edit: (s: Session) => Session) => {
@@ -282,6 +319,7 @@ export function AssistantDock({
         if (!on) {
           restored = false;
           revision.current++;
+          chatRequest.current?.abort();
           setProposal(null);
           sessionStorage.removeItem(key);
           live.current = initial();
@@ -294,6 +332,7 @@ export function AssistantDock({
         if (stored) {
           const s = JSON.parse(stored) as Session;
           if (Array.isArray(s.lines) && typeof s.open === "boolean") {
+            s.agent ??= true;
             live.current = s;
             setSession(s);
           }
@@ -336,8 +375,10 @@ export function AssistantDock({
     if (!enabled || !plan || !session.running || index >= plan.steps.length)
       return;
     const step = plan.steps[index];
-    const target =
-      step.tool === "set_setting"
+    const routing = assistantRoutingTarget(step);
+    const target = routing
+      ? routingPage(routing)
+      : step.tool === "set_setting"
         ? String(step.setting).startsWith("sub")
           ? "settings/subscription"
           : "settings/general"
@@ -351,6 +392,9 @@ export function AssistantDock({
       followAssistantPage(dest);
       return;
     }
+    const followRouting =
+      routing && session.follow && dest ? routing : undefined;
+    if (followRouting) showRoutingEditor(followRouting);
     let mounted = true;
     const run = async () => {
       stepInFlight.current = true;
@@ -389,6 +433,7 @@ export function AssistantDock({
             }),
           );
         }
+        if (followRouting) showRoutingEditor(followRouting, true);
         window.dispatchEvent(new Event("sharx:assistant-refresh"));
       } catch (e) {
         if (mounted) {
@@ -430,17 +475,27 @@ export function AssistantDock({
         return;
       }
       const token = ++revision.current;
+      const answering = fresh ? pendingAssistantQuestion(live.current.lines) : undefined;
       sending.current = true;
       setBusy(true);
       setProposal(null);
       setError("");
-      const snapshot = captureAssistantScreen(catalogue, labels);
+      const snapshot = captureAssistantScreen(
+        catalogue,
+        labels,
+        journey.query || journey.goal,
+      );
       const activity = nativeActivity.current;
+      if (fresh) editedFields.current.clear();
+      const checkedFields = Array.from(editedFields.current.values(), (field) =>
+        verifiedAssistantControlNumber(field, snapshot),
+      );
       update((s) => ({
         ...s,
         resume: undefined,
         theme: undefined,
         plan: undefined,
+        answerDraft: undefined,
         previous: s.plan?.id || s.previous,
         lines: fresh
           ? [
@@ -453,9 +508,12 @@ export function AssistantDock({
         const messages = live.current.lines
           .filter((x) => x.content)
           .slice(fresh ? -8 : -7)
-          .map(({ role, content }) => ({
+          .map(({ role, content }, index, turns) => ({
             role,
-            content: Array.from(content).slice(0, 700).join(""),
+            content:
+              fresh && index === turns.length - 1
+                ? content
+                : Array.from(content).slice(0, 700).join(""),
           }));
         if (!fresh) {
           const instruction = journey.verify
@@ -473,28 +531,59 @@ export function AssistantDock({
         }
         const r = await postJson<{
           text: string;
+          find?: string;
           theme?: string;
           inventory?: Evidence[];
           plan?: Plan;
           page?: string;
+          nodeEnrollment?: NodeEnrollmentDraft;
+          question?: AssistantQuestion;
           inspect?: boolean;
           control?: number;
+          subscriptionClientId?: number;
           value?: string;
         }>(
           url("chat"),
           {
             messages,
-            screen: snapshot.screen,
+            screen: {
+              ...snapshot.screen,
+              questionId: answering?.id || undefined,
+              receipt: journey.receipt,
+              verifiedControl: checkedFields.at(-1),
+              verifiedControls: checkedFields.filter((id) => id !== undefined),
+            },
             lang: i18n.language,
             previous: live.current.previous,
           },
           true,
+          (chatRequest.current = new AbortController()).signal,
         );
         if (token !== revision.current) return;
         if (!r.success) throw new Error(r.msg);
         if (assistantPage(window.location.pathname) !== snapshot.page)
           throw new Error(t("assistant.controlStale"));
         const data = r.obj;
+        if (data.find) {
+          const step = "find " + data.find;
+          if (journey.trace.includes(step))
+            throw new Error(t("assistant.limit"));
+          update((s) => ({
+            ...s,
+            resume: {
+              ...journey,
+              page: snapshot.page,
+              query: data.find,
+              trace: [...journey.trace, step],
+              auto: true,
+            },
+            lines: [
+              ...s.lines,
+              { role: "assistant" as const, content: data.text },
+            ].slice(-18),
+          }));
+          return;
+        }
         if (data.theme) {
           const request = assistantThemeRequest(data.theme);
           if (!request) throw new Error(t("assistant.controlStale"));
@@ -545,15 +634,48 @@ export function AssistantDock({
         const entry = data.control
           ? snapshot.entries[data.control - 1]
           : undefined;
+        // The model can send a later field's value alongside the button that
+        // opens its editor. A native navigation button takes no argument.
+        const value =
+          entry?.kind === "button" && entry.auto && !entry.terminal
+            ? ""
+            : (data.value ?? "");
+        if (
+          (entry?.terminal || data.plan) &&
+          /без (?:сохранения|отправки|применения)|не (?:сохраняй|отправляй|применяй)|do not (?:save|submit|apply)|don['’]t (?:save|submit|apply)|without (?:saving|submitting|applying)/i.test(
+            journey.goal,
+          )
+        ) {
+          update((s) => ({
+            ...s,
+            resume: undefined,
+            lines: [
+              ...s.lines,
+              { role: "assistant" as const, content: t("assistant.draftLeft") },
+            ].slice(-18),
+          }));
+          return;
+        }
         const canApply =
           !!entry &&
           (entry.kind === "button"
-            ? !data.value
+            ? !value
             : entry.kind === "select" || entry.kind === "toggle"
-              ? entry.choices.includes(data.value ?? "")
+              ? entry.choices.includes(value)
               : entry.kind === "field" &&
-                assistantFieldValue(data.value ?? "", journey.goal));
-        const repeated = !!entry && journey.trace.includes(entry.label);
+                (assistantFieldValue(value, journey.goal) ||
+                  assistantReviewableFieldValue(entry, value, journey.goal)));
+        const actionKey =
+          entry &&
+          JSON.stringify([
+            snapshot.page,
+            snapshot.screen.dialog,
+            entry.context,
+            entry.label,
+            value,
+          ]);
+        const repeated =
+          !!actionKey && !!journey.performed?.includes(actionKey);
         const proposed = !!data.control && canApply && !repeated && !verifyOnly;
         const message =
           verifyOnly || repeated
@@ -562,7 +684,7 @@ export function AssistantDock({
               ? [data.text, t("assistant.controlManual")]
                   .filter(Boolean)
                   .join("\n")
-              : data.text || t("assistant.observed");
+              : data.text || data.question?.label || t("assistant.observed");
         const next = data.page && (resourcePages[data.page] ?? data.page);
         const dest = next && catalogue.includes(next) && assistantPath(next);
         let resume: Journey | undefined;
@@ -593,7 +715,10 @@ export function AssistantDock({
               role: "assistant" as const,
               content: message,
               inventory: data.inventory,
-              page: dest && !live.current.follow && !resume ? next : undefined,
+              subscriptionClientId: data.subscriptionClientId,
+              question: !verifyOnly ? assistantQuestion(data) : undefined,
+              nodeEnrollment: !verifyOnly && next === "nodes" ? data.nodeEnrollment : undefined,
+              page: dest && (!live.current.follow || data.nodeEnrollment) && !resume ? next : undefined,
             },
           ].slice(-18),
         }));
@@ -601,12 +726,14 @@ export function AssistantDock({
           setProposal({
             snapshot,
             index: data.control!,
-            value: data.value ?? "",
+            value,
             journey,
             activity,
             manual: !proposed,
           });
-        if (
+        if (dest && next === "nodes" && data.nodeEnrollment && live.current.follow && !verifyOnly) {
+          openNodeEnrollment(userId, data.nodeEnrollment);
+        } else if (
           dest &&
           live.current.follow &&
           next !== snapshot.page &&
@@ -614,14 +741,24 @@ export function AssistantDock({
         )
           followAssistantPage(dest);
       } catch (e) {
-        if (token === revision.current)
+        if (token === revision.current) {
+          if (answering) {
+            // Keep the original question and the typed answer together for a retry.
+            update((s) => ({
+              ...s,
+              lines: s.lines.slice(0, -1),
+              answerDraft: journey.goal,
+            }));
+          }
           setError(e instanceof Error ? e.message : t("assistant.unavailable"));
+        }
       } finally {
+        chatRequest.current = null;
         sending.current = false;
         setBusy(false);
       }
     },
-    [catalogue, labels, t, i18n.language, update],
+    [catalogue, labels, t, i18n.language, update, userId],
   );
 
   useEffect(() => {
@@ -637,10 +774,10 @@ export function AssistantDock({
       void ask(resume, false);
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [enabled, session.resume, session.open, busy, catalogue, ask]);
+  }, [enabled, session.resume, session.open, busy, catalogue, pathname, ask]);
 
   function send() {
-    const goal = input.trim();
+    const goal = composeValue.trim();
     if (!goal || sending.current || live.current.running) return;
     setInput("");
     void ask(
@@ -650,6 +787,7 @@ export function AssistantDock({
         expires: Date.now() + journeyTTL,
         trace: [],
         auto: false,
+        agent: !!live.current.agent,
       },
       true,
     );
@@ -700,10 +838,10 @@ export function AssistantDock({
     }
   }
 
-  function runControl() {
+  async function runControl(reviewed = false) {
     if (!proposal || busy || !enabled) return;
     const { snapshot, index, value, journey } = proposal;
-    const current = captureAssistantScreen(catalogue, labels);
+    const current = captureAssistantScreen(catalogue, labels, snapshot.query);
     setProposal(null);
     if (
       proposal.activity !== nativeActivity.current ||
@@ -727,27 +865,157 @@ export function AssistantDock({
       close();
       return;
     }
-    if (!applyAssistantControl(entry, value, journey.goal)) {
-      setError(t("assistant.controlManual"));
-      return;
+    const generation = revision.current;
+    const targetPage =
+      entry.type === "link" && entry.element instanceof HTMLAnchorElement
+        ? assistantPage(entry.element.pathname)
+        : "";
+    const waitForNotice = entry.terminal && entry.kind === "button";
+    const receiptController = new AbortController();
+    const notice = waitForNotice
+      ? new Promise<"success" | "error" | undefined>((resolve) => {
+          const timeout = window.setTimeout(() => resolve(undefined), 6000);
+          receiptController.signal.addEventListener(
+            "abort",
+            () => {
+              window.clearTimeout(timeout);
+              resolve(undefined);
+            },
+            { once: true },
+          );
+          window.addEventListener(
+            "sharx:ui-notice",
+            (event) => {
+              const type = (event as CustomEvent<{ type: string }>).detail
+                ?.type;
+              if (type === "success" || type === "error") resolve(type);
+            },
+            { signal: receiptController.signal },
+          );
+        })
+      : undefined;
+    setBusy(true);
+    sending.current = true;
+    let receipt: "success" | "error" | undefined;
+    try {
+      if (!applyAssistantControl(entry, value, journey.goal, reviewed)) {
+        setError(t("assistant.controlManual"));
+        return;
+      }
+      if (entry.kind !== "button") {
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        );
+        if (
+          !verifyAssistantControl(
+            entry,
+            value,
+            captureAssistantScreen(catalogue, labels, snapshot.query),
+          )
+        ) {
+          setError(t("assistant.fieldNotVerified"));
+          return;
+        }
+        editedFields.current.delete(entry.element);
+        editedFields.current.set(entry.element, {
+          page: snapshot.page,
+          root: snapshot.root,
+          entry,
+          value,
+        });
+      }
+      receipt = await notice;
+      if (
+        generation !== revision.current ||
+        proposal.activity !== nativeActivity.current
+      )
+        return;
+      if (receipt === "error") {
+        setError(t("assistant.formFailed"));
+        return;
+      }
+    } finally {
+      receiptController.abort();
+      sending.current = false;
+      setBusy(false);
     }
-    const trace = [...journey.trace, entry.label];
+    const targetLabel = [entry.context, entry.label]
+      .filter(Boolean)
+      .join(" / ");
+    const trace = [...journey.trace, targetLabel];
     update((s) => ({
       ...s,
       lines: [
         ...s.lines,
         {
           role: "assistant" as const,
-          content: t("assistant.controlDone") + " · " + entry.label,
+          content:
+            t(
+              receipt === "success"
+                ? "assistant.formConfirmed"
+                : entry.kind === "button"
+                  ? "assistant.controlDone"
+                  : "assistant.fieldVerified",
+            ) +
+            " · " +
+            targetLabel,
         },
       ].slice(-18),
       resume: {
         ...journey,
-        page: current.page,
+        page: catalogue.includes(targetPage) ? targetPage : current.page,
         trace,
+        performed: [
+          ...(journey.performed ?? []),
+          JSON.stringify([
+            snapshot.page,
+            snapshot.screen.dialog,
+            entry.context,
+            entry.label,
+            value,
+          ]),
+        ],
         auto: true,
-        verify: entry.terminal,
+        query: undefined,
+        receipt,
+        verify: entry.terminal && (!journey.agent || receipt !== "success"),
       },
+    }));
+  }
+  const executeCurrent = useRef(runControl);
+  useEffect(() => {
+    executeCurrent.current = runControl;
+  });
+  useEffect(() => {
+    if (
+      !enabled ||
+      !session.open ||
+      !session.agent ||
+      !proposal?.journey.agent ||
+      proposal.manual ||
+      busy
+    )
+      return;
+    const entry = proposal.snapshot.entries[proposal.index - 1];
+    if (!entry?.auto) return;
+    if (
+      entry.kind === "field" &&
+      !assistantFieldValue(proposal.value, proposal.journey.goal)
+    )
+      return;
+    const timer = window.setTimeout(() => void executeCurrent.current(), 650);
+    return () => window.clearTimeout(timer);
+  }, [enabled, session.open, session.agent, proposal, busy]);
+
+  function stopTask() {
+    revision.current++;
+    chatRequest.current?.abort();
+    setProposal(null);
+    update((s) => ({
+      ...s,
+      resume: undefined,
+      running: stepInFlight.current && s.running,
+      pauseAfter: stepInFlight.current,
     }));
   }
   if (!enabled) return null;
@@ -755,8 +1023,7 @@ export function AssistantDock({
     plan && index === plan.steps.length && !plan.results.some((x) => x.error),
   );
   function close() {
-    revision.current++;
-    setProposal(null);
+    stopTask();
     update((s) => ({
       ...s,
       open: false,
@@ -797,13 +1064,17 @@ export function AssistantDock({
             </button>
           </header>
           <div
-            className="min-h-28 overflow-y-auto p-4 text-sm"
+            className={question ? "min-h-0 overflow-y-auto p-4 text-sm" : "min-h-28 overflow-y-auto p-4 text-sm"}
             aria-live="polite"
           >
             {!session.lines.length && (
               <p className="opacity-75">{t("assistant.intro")}</p>
             )}
-            {session.lines.map((l, i) => (
+            {session.lines.map((l, i) => {
+              const movedQuestion = i === session.lines.length - 1 && question && l.content.endsWith(question.label);
+              const content = movedQuestion ? l.content.slice(0, -question.label.length).trimEnd() : l.content;
+              if (!content && !l.page && !l.inventory && !l.subscriptionClientId) return null;
+              return (
               <div
                 key={i}
                 className={
@@ -813,22 +1084,31 @@ export function AssistantDock({
                 }
               >
                 <span className="sr-only">{l.role}</span>
-                {l.content}
+                {content}
                 {l.page &&
                   catalogue.includes(l.page) &&
                   assistantPath(l.page) && (
                     <a
                       className="mt-1 block text-[var(--accent)] underline"
                       href={linkP(assistantPath(l.page)!)}
+                      onClick={(event) => {
+                        if (l.page !== "nodes" || !l.nodeEnrollment || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                        event.preventDefault();
+                        openNodeEnrollment(userId, l.nodeEnrollment);
+                      }}
                     >
-                      {l.page}
+                      {l.nodeEnrollment ? t("pages.nodes.addNode") : l.page}
                     </a>
                   )}
                 {Array.isArray(l.inventory) && (
                   <EvidenceCards data={l.inventory} />
                 )}
+                {l.subscriptionClientId ? (
+                  <AssistantSubscription clientId={l.subscriptionClientId} />
+                ) : null}
               </div>
-            ))}
+              );
+            })}
             {session.theme &&
               (session.theme.target ? (
                 <button
@@ -872,32 +1152,42 @@ export function AssistantDock({
                       <div className="min-w-0">
                         <b>{t("assistant.tools." + s.tool)}</b>
                         <div className="break-words text-xs">
-                          {Object.entries(s)
-                            .filter(([k]) => k !== "tool")
-                            .map(
-                              ([k, v]) =>
-                                t("assistant.fields." + k, {
-                                  defaultValue: k,
-                                }) +
-                                " " +
-                                (v === 0 || (Array.isArray(v) && v.includes(0))
-                                  ? t("assistant.previousStep")
-                                  : Array.isArray(v)
-                                    ? v.map((x) => "#" + x).join(", ")
-                                    : String(v)),
-                            )
-                            .join(" · ")}
+                          {s.tool === "add_routing_rule"
+                            ? routingPreview(s, t).map((line) => (
+                                <div key={line}>{line}</div>
+                              ))
+                            : Object.entries(s)
+                                .filter(([k]) => k !== "tool")
+                                .map(
+                                  ([k, v]) =>
+                                    t("assistant.fields." + k, {
+                                      defaultValue: k,
+                                    }) +
+                                    " " +
+                                    (v === 0 ||
+                                    (Array.isArray(v) && v.includes(0))
+                                      ? t("assistant.previousStep")
+                                      : Array.isArray(v)
+                                        ? v.map((x) => "#" + x).join(", ")
+                                        : String(v)),
+                                )
+                                .join(" · ")}
                         </div>
                         {r && (
                           <p className="break-words">
                             {r.id ? "#" + r.id + " · " : ""}
-                            {r.detail === "saved"
-                              ? t("assistant.saved")
-                              : r.detail === "applied"
-                                ? t("assistant.applied")
-                                : r.detail}
+                            {s.tool === "add_routing_rule"
+                              ? routingResult(r.detail, t)
+                              : r.detail === "saved"
+                                ? t("assistant.saved")
+                                : r.detail === "applied"
+                                  ? t("assistant.applied")
+                                  : r.detail}
                           </p>
                         )}
+                        {s.tool === "show_subscription" && r?.id && !r.error ? (
+                          <AssistantSubscription key={r.id} clientId={r.id} />
+                        ) : null}
                       </div>
                     </li>
                   );
@@ -915,7 +1205,7 @@ export function AssistantDock({
             )}
             <div ref={bottom} />
           </div>
-          {
+          {(!question || busy || session.running) && (
             <div className="border-t px-4 py-2">
               <label className="flex items-center gap-2 text-sm">
                 <input
@@ -928,19 +1218,49 @@ export function AssistantDock({
                 />
                 {t("assistant.follow")}
               </label>
+              <label
+                className="flex items-center gap-2 text-sm"
+                title={t("assistant.agentHint")}
+              >
+                <input
+                  type="checkbox"
+                  checked={!!session.agent}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    if (!checked) stopTask();
+                    update((s) => ({ ...s, agent: checked }));
+                  }}
+                />
+                {t("assistant.agentMode")}
+              </label>
+              {(busy || session.resume || proposal || session.running) && (
+                <button
+                  type="button"
+                  className="min-h-10 text-sm underline"
+                  onClick={stopTask}
+                >
+                  {t("assistant.stopTask")}
+                </button>
+              )}
               {proposal && (
                 <button
                   type="button"
                   className="mt-2 min-h-11 w-full rounded-lg bg-[var(--accent)] px-3 font-medium text-white"
                   disabled={busy}
-                  onClick={runControl}
+                  onClick={() => void runControl(true)}
                 >
                   {t(
                     proposal.manual
                       ? "assistant.showField"
                       : "assistant.controlApply",
                   )}{" "}
-                  · {proposal.snapshot.entries[proposal.index - 1].label}
+                  ·{" "}
+                  {[
+                    proposal.snapshot.entries[proposal.index - 1].context,
+                    proposal.snapshot.entries[proposal.index - 1].label,
+                  ]
+                    .filter(Boolean)
+                    .join(" / ")}
                   {proposal.value && !proposal.manual
                     ? " → " + proposal.value
                     : ""}
@@ -993,23 +1313,36 @@ export function AssistantDock({
                 </button>
               )}
             </div>
-          }
+          )}
           <form
-            className="flex items-end gap-1 border-t border-[var(--border)] p-2"
+            className="shrink-0 border-t border-[var(--border)] p-2"
             onSubmit={(e) => {
               e.preventDefault();
               void send();
             }}
           >
+            {question && (
+              <label htmlFor="sharx-assistant-message" className="mb-2 block max-h-[min(20dvh,8rem)] overflow-y-auto whitespace-pre-wrap break-words px-1 text-sm font-medium" aria-live="polite">
+                {question.label}
+              </label>
+            )}
+            <div className="flex items-end gap-1">
             <textarea
+              id="sharx-assistant-message"
               ref={inputRef}
-              aria-label={t("assistant.message")}
-              placeholder={t("assistant.message")}
-              maxLength={700}
-              rows={2}
-              className="min-w-0 flex-1 resize-none rounded-lg bg-transparent p-2 text-sm"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
+              aria-label={question ? undefined : t("assistant.message")}
+              placeholder={t(question ? "assistant.yourAnswer" : "assistant.message")}
+              maxLength={2400}
+              rows={question ? 1 : 2}
+              className={question
+                ? "min-h-11 min-w-0 flex-1 resize-none rounded-lg border border-[var(--border-strong)] bg-[var(--bg)] px-3 py-2 text-base outline-none placeholder:text-[var(--fg-muted)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]"
+                : "min-w-0 flex-1 resize-none rounded-lg bg-transparent p-2 text-sm"}
+              value={composeValue}
+              onChange={(e) => {
+                const value = e.target.value;
+                if (question) update((s) => ({ ...s, answerDraft: value }));
+                else setInput(value);
+              }}
               onKeyDown={(e) => {
                 if (
                   e.key === "Enter" &&
@@ -1023,11 +1356,13 @@ export function AssistantDock({
             />
             <button
               type="submit"
-              className="grid size-11 place-items-center disabled:opacity-40"
-              aria-label={t("assistant.send")}
-              disabled={!input.trim() || busy || session.running}
+              className={question
+                ? "min-h-11 rounded-lg bg-[var(--accent)] px-3 text-sm font-medium text-white disabled:opacity-40"
+                : "grid size-11 place-items-center disabled:opacity-40"}
+              aria-label={t(question ? "assistant.reply" : "assistant.send")}
+              disabled={!composeValue.trim() || busy || session.running}
             >
-              <Send size={18} />
+              {question ? t("assistant.reply") : <Send size={18} />}
             </button>
             {session.lines.length > 0 && (
               <button
@@ -1037,18 +1372,21 @@ export function AssistantDock({
                 disabled={busy || session.running}
                 onClick={() => {
                   setError("");
+                  setInput("");
                   revision.current++;
                   setProposal(null);
                   update((s) => ({
                     ...initial(),
                     open: true,
                     follow: s.follow,
+                    agent: s.agent,
                   }));
                 }}
               >
                 <X size={15} />
               </button>
             )}
+            </div>
           </form>
         </section>
       ) : (

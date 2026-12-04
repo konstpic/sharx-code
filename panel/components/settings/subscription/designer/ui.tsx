@@ -114,7 +114,7 @@ export function Section({ title, children, defaultOpen = true, right }: { title:
 
 export function Row({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   return (
-    <div className="grid grid-cols-[84px_minmax(0,1fr)] items-center gap-2" title={hint}>
+    <div data-assistant-label={label} className="grid grid-cols-[84px_minmax(0,1fr)] items-center gap-2" title={hint}>
       <span className="truncate text-[11.5px] text-[var(--fg-muted)]">{label}</span>
       <div className="min-w-0">{children}</div>
     </div>

@@ -159,10 +159,76 @@ func assistantModeImpact(ctx context.Context, owner int, lang string) (string, e
 }
 
 type AssistantScreen struct {
-	Page     string   `json:"page"`
-	Dialog   string   `json:"dialog,omitempty"`
-	Pages    []string `json:"pages,omitempty"`
-	Controls []string `json:"controls,omitempty"`
+	QuestionID       string                  `json:"questionId,omitempty"`
+	VerifiedControls []int                   `json:"verifiedControls,omitempty"`
+	VerifiedControl  int                     `json:"verifiedControl,omitempty"`
+	Page             string                  `json:"page"`
+	Dialog           string                  `json:"dialog,omitempty"`
+	Receipt          string                  `json:"receipt,omitempty"`
+	Pages            []string                `json:"pages,omitempty"`
+	Controls         []string                `json:"controls,omitempty"`
+	TotalControls    int                     `json:"totalControls,omitempty"`
+	Observations     []assistantControlState `json:"observations,omitempty"`
+}
+
+type assistantControlState struct {
+	Control int      `json:"control"`
+	Type    string   `json:"type"`
+	Label   string   `json:"label"`
+	Context string   `json:"context,omitempty"`
+	Value   *string  `json:"value,omitempty"`
+	Checked *bool    `json:"checked,omitempty"`
+	Options []string `json:"options,omitempty"`
+	Auto    bool     `json:"auto,omitempty"`
+}
+
+func (s AssistantScreen) observed(id int) (assistantControlState, bool) {
+	if id < 1 || id > len(s.Controls) {
+		return assistantControlState{}, false
+	}
+	for _, state := range s.Observations {
+		if id == state.Control && !strings.HasPrefix(s.Controls[id-1], "manual · ") {
+			return state, true
+		}
+	}
+	return assistantControlState{}, false
+}
+
+func (state assistantControlState) detail(lang string) string {
+	switch {
+	case state.Checked != nil:
+		return settingDisplay(lang, strconv.FormatBool(*state.Checked))
+	case state.Value != nil && *state.Value == "":
+		return assistantText(lang, "пусто", "empty")
+	case state.Value != nil:
+		return *state.Value
+	}
+	return ""
+}
+
+func (s AssistantScreen) readControls(lang string, ids []int, shown map[int]bool) (AssistantReply, bool) {
+	if len(ids) == 0 || len(ids) > 12 {
+		return AssistantReply{}, false
+	}
+	var lines []string
+	for i, id := range ids {
+		if id < 1 || id > len(s.Controls) || !shown[id] {
+			return AssistantReply{}, false
+		}
+		if slices.Contains(ids[:i], id) {
+			continue
+		}
+		label := assistantControlLabel(s.Controls[id-1])
+		value := ""
+		if state, ok := s.observed(id); ok {
+			value = state.detail(lang)
+		}
+		if value == "" {
+			value = assistantText(lang, "значение недоступно для чтения", "value unavailable")
+		}
+		lines = append(lines, label+" · "+value)
+	}
+	return AssistantReply{Text: strings.Join(lines, "\n"), Page: s.Page}, true
 }
 
 var panelPageNames = map[string][2]string{
@@ -198,6 +264,31 @@ func assistantControlLabel(control string) string {
 }
 
 func (s AssistantScreen) valid() bool {
+	if len(s.QuestionID) > 64 {
+		return false
+	}
+	verified := s.VerifiedControls
+	if len(verified) > 90 {
+		return false
+	}
+	if s.VerifiedControl != 0 {
+		verified = append(slices.Clone(verified), s.VerifiedControl)
+	}
+	for _, id := range verified {
+		if id < 1 || id > len(s.Controls) || s.Dialog == "" {
+			return false
+		}
+		kind, _, _ := strings.Cut(s.Controls[id-1], " · ")
+		if kind != "field" && kind != "select" && kind != "toggle" {
+			return false
+		}
+	}
+	if s.Receipt != "" && s.Receipt != "success" && s.Receipt != "error" {
+		return false
+	}
+	if s.TotalControls < 0 || len(s.Observations) > len(s.Controls) {
+		return false
+	}
 	if s.Page != "" && !slices.Contains(panelPages, s.Page) || len(s.Dialog) > 240 || strings.ContainsAny(s.Dialog, "\r\n") || len(s.Pages) > 40 || len(s.Controls) > 90 {
 		return false
 	}
@@ -207,9 +298,21 @@ func (s AssistantScreen) valid() bool {
 		}
 	}
 	for _, label := range s.Controls {
-		if label == "" || len(label) > 240 || strings.ContainsAny(label, "\r\n") {
+		if label == "" || len(label) > 512 || strings.ContainsAny(label, "\r\n") {
 			return false
 		}
+	}
+	seen := map[int]bool{}
+	for _, state := range s.Observations {
+		if state.Control < 1 || state.Control > len(s.Controls) || seen[state.Control] || len(state.Label) > 512 || len(state.Context) > 512 || len(state.Type) > 32 || len(state.Options) > 48 || (state.Value != nil && len(*state.Value) > 1024) {
+			return false
+		}
+		for _, option := range state.Options {
+			if len(option) > 512 {
+				return false
+			}
+		}
+		seen[state.Control] = true
 	}
 	return true
 }

@@ -10,6 +10,7 @@ import { ReadOnlyScope, useCan } from "@/lib/rbac";
 import { normalizeAllSetting } from "@/lib/allSetting";
 import { PageScaffold, PageHeader, Surface } from "@/components/panel";
 import { ShareTemplateModal, TemplateGalleryModal } from "@/components/templates/TemplateHub";
+import { routingEditorEvent, type RoutingEditorEvent } from "@/lib/assistantRouting";
 import { XrayConfigurator, type XrayConfiguratorHandle } from "@/components/xray/configurator/XrayConfigurator";
 import { Button, ConfirmDialog, Spinner, useToast, Input, Modal, Switch } from "@/components/ui";
 
@@ -71,6 +72,8 @@ export function XrayPage({ initialView = "template" }: { initialView?: XrayView 
   const [dataEpoch, setDataEpoch] = useState(0);
   const [hasSectionError, setHasSectionError] = useState(false);
   const editorRef = useRef<XrayConfiguratorHandle>(null);
+  const templateRequest = useRef(0);
+  const [routingFocus, setRoutingFocus] = useState(0);
   const [template, setTemplate] = useState("{}");
   const [baseline, setBaseline] = useState("{}");
   const [runtime, setRuntime] = useState("{}");
@@ -143,8 +146,10 @@ export function XrayPage({ initialView = "template" }: { initialView?: XrayView 
   );
 
   const loadTemplate = useCallback(async () => {
+    const request = ++templateRequest.current;
     setLoading(true);
     const r = await postJson<unknown>(panel("xray/"), {});
+    if (request !== templateRequest.current) return;
     setLoading(false);
     if (!r.success) {
       toast.error(r.msg || t("pages.settings.toasts.getSettings"));
@@ -236,6 +241,19 @@ export function XrayPage({ initialView = "template" }: { initialView?: XrayView 
     [view, template, baseline, hasSectionError],
   );
 
+  useEffect(() => {
+    const followRouting = (event: Event) => {
+      const { scope, refresh } = (event as RoutingEditorEvent).detail;
+      // Preserve drafts even if the user was viewing the generated runtime snapshot.
+      if (scope !== "template" || template !== baseline || hasSectionError) return;
+      setView("template");
+      if (refresh) void loadTemplate().then(() => setRoutingFocus((n) => n + 1));
+      else setRoutingFocus((n) => n + 1);
+    };
+    window.addEventListener(routingEditorEvent, followRouting);
+    return () => window.removeEventListener(routingEditorEvent, followRouting);
+  }, [template, baseline, hasSectionError, loadTemplate]);
+
   const save = async () => {
     if (view !== "template") return;
     const toSave = editorRef.current?.getJsonForSave() ?? null;
@@ -286,6 +304,7 @@ export function XrayPage({ initialView = "template" }: { initialView?: XrayView 
         toast.error(t("pages.xrayCoreConfigProfiles.invalidJson"));
         return;
       }
+      setRoutingFocus(0);
       setView(next);
     },
     [hasSectionError, t, toast],
@@ -755,6 +774,7 @@ export function XrayPage({ initialView = "template" }: { initialView?: XrayView 
               template={view === "runtime" ? runtime : template}
               onTemplateChange={setTemplate}
               syncKey={`${view}:${dataEpoch}`}
+              routingFocus={routingFocus}
               readOnly={view === "runtime" || !canUpdate}
               loading={view === "runtime" ? loadingRuntime : loading}
               onErrorChange={setHasSectionError}
