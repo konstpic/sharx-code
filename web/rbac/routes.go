@@ -19,11 +19,13 @@ var routes = map[string][]string{
 	"GET /panel/api/assistant/status":    {SettingsSecurity},
 	"POST /panel/api/assistant/enable":   {SettingsSecurity},
 	"POST /panel/api/assistant/chat":     {SettingsSecurity},
+	"POST /panel/api/assistant/theme":    {SettingsSecurity},
 	"POST /panel/api/assistant/step":     {SettingsSecurity},
 
 	// ----- shell, account, utilities (any signed-in user) -----
 	"GET /panel/":                               Auth,
 	"GET /panel/api/api-docs/markdown":          Auth,
+	"GET /panel/setting/deploymentMode":         Auth,
 	"POST /panel/setting/all":                   Auth, // sensitive fields are removed in the handler unless settings:read
 	"POST /panel/setting/defaultSettings":       Auth,
 	"POST /panel/setting/updateUser":            Auth, // own login and password, old credentials required

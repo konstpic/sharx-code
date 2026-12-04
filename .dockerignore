@@ -6,7 +6,14 @@
 # Documentation
 *.md
 !README.md
-docs/
+docs/*
+!docs/wiki/
+docs/wiki/*
+!docs/wiki/assistant.go
+!docs/wiki/en/
+!docs/wiki/ru/
+!docs/wiki/en/[0-9][0-9]-*.md
+!docs/wiki/ru/[0-9][0-9]-*.md
 CONTRIBUTING.md
 ENV_VARIABLES.md
 

@@ -64,6 +64,10 @@ func NewSettingController(g *gin.RouterGroup) *SettingController {
 func (a *SettingController) initRouter(g *gin.RouterGroup) {
 	g = g.Group("/setting")
 
+	g.GET("/deploymentMode", func(c *gin.Context) {
+		on, err := a.settingService.GetMultiNodeMode()
+		jsonObj(c, gin.H{"multiNodeMode": on}, err)
+	})
 	g.POST("/all", a.getAllSetting)
 	g.POST("/defaultSettings", a.getDefaultSettings)
 	g.POST("/update", a.updateSetting)

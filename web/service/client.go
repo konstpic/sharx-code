@@ -1166,43 +1166,40 @@ func (s *ClientService) syncSingleModeConfigJSON(multiMode bool, oldName string,
 
 }
 
+// rebuildInboundClients applies the current client table through the native inbound updater.
+// The caller handles the requested core or sidecar reload.
+func (s *ClientService) rebuildInboundClients(id int) (*model.Inbound, bool, error) {
+	// Two client edits can affect the same listener. Acquire its lock before reading
+	// clients so an earlier snapshot cannot overwrite the later edit.
+	mutex := getInboundMutex(id)
+	mutex.Lock()
+	defer mutex.Unlock()
+	svc := InboundService{}
+	ib, err := svc.GetInbound(id)
+	if err != nil {
+		return nil, false, err
+	}
+	clients, err := s.GetClientsForInbound(id)
+	if err != nil {
+		return nil, false, err
+	}
+	settings, err := svc.BuildSettingsFromClientEntities(ib, clients)
+	if err != nil {
+		return nil, false, err
+	}
+	ib.Settings = settings
+	return svc.updateInboundWithRetryLocked(ib)
+}
+
 // rebuildInboundsAndSync rebuilds the client list in the settings of every affected inbound from the client table and pushes
 // the result to the core, sidecars and worker nodes. It is the tail of a client change and is shared with bundle-driven
 // access changes.
 func (s *ClientService) rebuildInboundsAndSync(affectedInboundIds map[int]bool) {
 	needXrayRestart := false
 	needSidecarSync := false
-	inboundService := InboundService{}
 	xrayService := XrayService{}
-	// Update Settings for affected inbounds (needed to keep DB in sync)
 	for inboundId := range affectedInboundIds {
-		inbound, err := inboundService.GetInbound(inboundId)
-		if err != nil {
-			logger.Warningf("Failed to get inbound %d for settings update: %v", inboundId, err)
-			continue
-		}
-
-		// Get all clients for this inbound (from ClientEntity)
-		clientEntities, err := s.GetClientsForInbound(inboundId)
-		if err != nil {
-			logger.Warningf("Failed to get clients for inbound %d: %v", inboundId, err)
-			continue
-		}
-
-		// Rebuild Settings from ClientEntity
-		newSettings, err := inboundService.BuildSettingsFromClientEntities(inbound, clientEntities)
-		if err != nil {
-			logger.Warningf("Failed to build settings for inbound %d: %v", inboundId, err)
-			continue
-		}
-
-		logger.Debugf("UpdateClient: rebuilding settings for inbound %d (%s), clientCount=%d",
-			inboundId, inbound.Protocol, len(clientEntities))
-
-		// Update inbound Settings in DB (to keep database in sync)
-		// Use retry logic to handle database lock errors
-		inbound.Settings = newSettings
-		_, inboundNeedRestart, err := inboundService.updateInboundWithRetry(inbound)
+		inbound, inboundNeedRestart, err := s.rebuildInboundClients(inboundId)
 		if err != nil {
 			logger.Warningf("Failed to update inbound %d settings: %v", inboundId, err)
 			// Continue with other inbounds

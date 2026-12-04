@@ -9,11 +9,21 @@ import (
 
 var assistantPortNumber = regexp.MustCompile(`(?i)(?:порт(?:у|ом|а)?|port)\s*[:=]?\s*(\d{1,5})\b`)
 var assistantLocalTarget = regexp.MustCompile(`(?i)(?:на (?:этой |самой |текущей |локальной )?панели|локально|on (?:this|the) panel|locally)`)
+var assistantReadOnly = regexp.MustCompile(`(?i)(?:ничего не (?:меня|изменя|включа|отключа|дела)|не (?:меняй|изменяй|включай|отключай)|(?:только|просто) (?:покажи|посмотри|объясни|скажи)|^(?:почему|зачем|why)\s|что (?:будет|произойд[её]т|случится)[^.!?]{0,60}если|do(?: not|n't) (?:change|enable|disable|modify)|read.only|what (?:happens|would happen) if)`)
+
+// These are evidence cues for an ambiguous model decision, never authorization to run a tool.
+var assistantModeTopic = regexp.MustCompile(`(?i)(?:через (?:рабочие )?нод|на (?:рабочие )?воркер|режим[^.?!]{0,20}(?:нод|узл|воркер)|мульти[- ]?нод|multi[- ]?node|standalone|распредел[её]нн[^ ]* режим)`)
+var assistantModeImpactQuestion = regexp.MustCompile(`(?i)(?:что (?:будет|произойд[её]т|случится)|повлия|что (?:станет|изменится)|последстви|чем (?:грозит|чреват)|what (?:happens|would happen)|impact|affect)`)
+var assistantInventoryList = regexp.MustCompile(`(?i)(?:какие (?:у (?:меня|нас) )?(?:есть|сейчас)|сколько (?:у (?:меня|нас) |всего )?|(?:покажи|выведи) (?:все |весь )?список|перечисли все|list all|how many|which .+ do (?:we|I) have)`)
+var assistantExplicitPage = regexp.MustCompile(`(?i)(?:открой|перейди|вкладк|страниц|раздел|open |go to |page |tab )`)
+var assistantNodeMenuWhy = regexp.MustCompile(`(?i)(?:почему|куда (?:дел|проп)|why|where).*(?:нод|worker|nodes)|(?:нод|workers?|nodes)\W.*(?:не видно|пропал|missing)`)
+var assistantMenuVisibility = regexp.MustCompile(`(?i)(?:меню|раздел|страниц|вкладк|видн|пропал|исчез|скрыт|menu|page|tab|missing|visible)`)
+var assistantExpiryClock = regexp.MustCompile(`(?i)(?:[0-2]?[0-9]:[0-5][0-9]|в (?:полночь|полдень|[0-2]?[0-9] (?:утра|вечера|час))|noon|midnight|[0-9] ?(?:am|pm)|(?:с (?:этого|текущего) момента|from now))`)
 var otherAssistantCore = regexp.MustCompile(`(?i)\b(?:amneziawg|awg|telemt|mtproto)\b|(?:амнезия|телемт)`)
 
 var assistantReferenceNames = func() map[string]*regexp.Regexp {
 	out := map[string]*regexp.Regexp{}
-	for kind, names := range map[string]string{"nodes": "нод[а-я]*|уз(?:ел|ла|лу|ле)|nodes?", "balancers": "балансировщик[а-я]*|balancers?", "pools": "пул[а-я]*|pools?", "hosts": "хост[а-я]*|hosts?", "inbounds": "подключени[а-я]*|inbounds?|listeners?", "bundles": "пакет[а-я]*|bundles?", "clients": "клиент[а-я]*|clients?"} {
+	for kind, names := range map[string]string{"groups": "групп[а-я]*|groups?", "profiles": "профил[а-я]*|profiles?", "nodes": "нод[а-я]*|уз(?:ел|ла|лу|ле)|nodes?", "balancers": "балансировщик[а-я]*|balancers?", "pools": "пул[а-я]*|pools?", "hosts": "хост[а-я]*|hosts?", "inbounds": "подключени[а-я]*|inbounds?|listeners?", "bundles": "пакет[а-я]*|bundles?", "clients": "клиент[а-я]*|clients?"} {
 		out[kind] = regexp.MustCompile(`(?i)(?:` + names + `)\s*(?:[#№]|id|номер(?:ом)?)?\s*([0-9]+)\b`)
 	}
 	return out
@@ -93,11 +103,20 @@ func assistantNewReferences(message string, snap assistantInventory, steps []Ass
 			s.InboundID = ref("inbounds", s.InboundID)
 		}
 		switch s.Tool {
-		case "assign_bundle", "verify_proxy":
+		case "assign_bundle", "assign_group", "verify_proxy", "set_client_enabled", "set_client_expiry":
 			s.ClientID = ref("clients", s.ClientID)
 		}
-		if s.Tool == "assign_bundle" || s.Tool == "create_client" {
+		if s.Tool == "add_bundle_host" || s.Tool == "remove_bundle_host" {
+			s.HostID = ref("hosts", s.HostID)
+		}
+		if s.Tool == "assign_bundle" || s.Tool == "create_client" || s.Tool == "add_bundle_host" || s.Tool == "remove_bundle_host" || s.Tool == "rename_bundle" {
 			s.BundleID = ref("bundles", s.BundleID)
+		}
+		if s.Tool == "assign_group" {
+			s.GroupID = ref("groups", s.GroupID)
+		}
+		if s.Tool == "assign_profile_node" || s.Tool == "clone_profile" {
+			s.ProfileID = ref("profiles", s.ProfileID)
 		}
 		if s.Tool == "create_bundle" {
 			for j, h := range s.HostIDs {

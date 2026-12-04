@@ -71,7 +71,7 @@ func ownRoute(method, path string) bool {
 		return true
 	}
 	switch method + " " + path {
-	case "POST /panel/setting/updateUser", "POST /panel/setting/sessions/list", "POST /panel/setting/sessions/revoke", "POST /panel/setting/sessions/revokeOthers",
+	case "GET /panel/setting/deploymentMode", "POST /panel/setting/updateUser", "POST /panel/setting/sessions/list", "POST /panel/setting/sessions/revoke", "POST /panel/setting/sessions/revokeOthers",
 		"GET /panel/api/tokens/list", "POST /panel/api/tokens/create", "POST /panel/api/tokens/revoke", "GET /panel/", "POST /panel/setting/twoFactor/disable",
 		"GET /panel/auth/my-identities", "POST /panel/auth/my-identities/:id/unlink", "GET /panel/auth/link/:key/start", "GET /panel/api/api-docs/markdown":
 		return true

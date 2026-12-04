@@ -50,6 +50,7 @@ import {
   applyPanelTheme,
   PANEL_THEME_DEFAULT,
   parsePanelTheme,
+  readAppliedPanelTheme,
   type PanelThemeId,
 } from "@/lib/panelTheme";
 import { parseSettingsTab, type SettingsTabId } from "@/lib/settingsTabs";
@@ -274,6 +275,12 @@ export function SettingsPage() {
   const [twoFactorDisableCode, setTwoFactorDisableCode] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [panelTheme, setPanelTheme] = useState<PanelThemeId>(PANEL_THEME_DEFAULT);
+  useEffect(() => {
+    const sync = () => setPanelTheme(readAppliedPanelTheme());
+    window.addEventListener("sharx-panel-theme", sync);
+    return () => window.removeEventListener("sharx-panel-theme", sync);
+  }, []);
+
   const [account, setAccount] = useState({
     oldUsername: "",
     oldPassword: "",
@@ -320,6 +327,21 @@ export function SettingsPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    function changed(event: Event) {
+      const {key, value} = (event as CustomEvent<{key: string; value: string}>).detail;
+      if (!baseline || !Object.hasOwn(baseline, key)) return;
+      const field = key as keyof AllSetting;
+      const previous = baseline[field];
+      const next = typeof previous === "boolean" ? value === "true" : typeof previous === "number" ? Number(value) : value;
+      // Preserve unrelated unsaved edits as well as a competing draft of this field.
+      setBaseline(b => b && ({...b, [field]: next}));
+      setForm(f => f && f[field] === previous ? {...f, [field]: next} : f);
+    }
+    window.addEventListener("sharx:assistant-setting", changed);
+    return () => window.removeEventListener("sharx:assistant-setting", changed);
+  }, [baseline]);
 
   const loadApiTokens = useCallback(async () => {
     setApiTokensLoading(true);
@@ -464,6 +486,8 @@ export function SettingsPage() {
     setSaving(false);
     if (r.success) {
       toast.success(r.msg || t("success"));
+      if (baseline?.multiNodeMode !== form.multiNodeMode)
+        window.dispatchEvent(new Event("sharx:deployment-mode"));
       await load();
     } else {
       toast.error(r.msg || t("pages.settings.toasts.modifySettings"));
@@ -909,7 +933,7 @@ export function SettingsPage() {
             icon={Network}
             iconTone="accent"
           >
-            <Row label={t("pages.settings.multiNodeMode")} hint={t("pages.settings.multiNodeModeDesc")}>
+            <div id="multi-node-mode"><Row label={t("pages.settings.multiNodeMode")} hint={t("pages.settings.multiNodeModeDesc")}>
               <Switch
                 checked={form.multiNodeMode}
                 onChange={(on) => {
@@ -921,7 +945,7 @@ export function SettingsPage() {
                 }}
                 ariaLabel={t("pages.settings.enableMultiNodeMode")}
               />
-            </Row>
+            </Row></div>
             <Row
               label={t("pages.settings.enableIPv6")}
               hint={t("pages.settings.enableIPv6Desc")}

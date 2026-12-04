@@ -86,7 +86,10 @@ func (s *InboundService) updateInboundWithRetry(inbound *model.Inbound) (*model.
 	mutex := getInboundMutex(inbound.Id)
 	mutex.Lock()
 	defer mutex.Unlock()
+	return s.updateInboundWithRetryLocked(inbound)
+}
 
+func (s *InboundService) updateInboundWithRetryLocked(inbound *model.Inbound) (*model.Inbound, bool, error) {
 	maxRetries := 3
 	baseDelay := 50 * time.Millisecond
 

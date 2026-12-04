@@ -89,7 +89,42 @@ func assistantInspect(owner int, kind string, id int) (any, error) {
 		return map[string]any{"nodeIds": ids}, e
 	case "clients":
 		ids, e := (&ClientService{}).GetInboundIdsForClient(id)
-		return map[string]any{"inboundIds": ids}, e
+		if e != nil {
+			return nil, e
+		}
+		var client model.ClientEntity
+		if err := database.GetDB().Select("group_id", "enable", "expiry_time").Where("user_id = ? AND id = ?", owner, id).Take(&client).Error; err != nil {
+			return nil, err
+		}
+		return map[string]any{"inboundIds": ids, "groupId": client.GroupId, "enabled": client.Enable, "expiry": formatClientExpiration(client.ExpiryTime)}, nil
+	case "groups":
+		g, err := (&ClientGroupService{}).GetGroup(id, owner)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"clientCount": g.ClientCount}, nil
+	case "profiles":
+		p, err := (&XrayCoreConfigProfileService{}).GetProfile(id)
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{"default": p.IsDefault}
+		on, err := (&SettingService{}).GetMultiNodeMode()
+		if err != nil {
+			return nil, err
+		}
+		if on {
+			out["nodeIds"] = p.NodeIds
+		}
+		return out, nil
+	case "geofiles":
+		var file model.GeofileAsset
+		err := database.GetDB().Select("size_bytes", "is_active").Where("user_id = ? AND id = ?", owner, id).Take(&file).Error
+		return map[string]any{"sizeBytes": file.SizeBytes, "active": file.IsActive}, err
+	case "outbounds":
+		var out model.Outbound
+		err := database.GetDB().Select("enable", "core_config_profile_id").Where("user_id = ? AND id = ?", owner, id).Take(&out).Error
+		return map[string]any{"enabled": out.Enable, "profileId": out.CoreConfigProfileId}, err
 	case "pools":
 		var p model.BalancerPool
 		if e := database.GetDB().First(&p, id).Error; e != nil {
@@ -102,16 +137,27 @@ func assistantInspect(owner int, kind string, id int) (any, error) {
 
 // A reference of zero means the last object of that type created by this plan.
 var assistantTools = map[string]struct{ fields, creates string }{
-	"create_inbound": {"name protocol port nodeId", "inbounds"},
-	"create_client":  {"name inboundId bundleId", "clients"},
-	"create_host":    {"name address inboundId port", "hosts"},
-	"create_bundle":  {"name hostIds", "bundles"},
-	"assign_bundle":  {"bundleId clientId", ""},
-	"create_pool":    {"balancerId inboundId port", "pools"},
-	"apply_balancer": {"balancerId", ""},
-	"check_node":     {"nodeId", ""},
-	"check_balancer": {"balancerId", ""},
-	"verify_proxy":   {"inboundId clientId nodeId", ""},
+	"set_client_enabled":  {"clientId value", ""},
+	"set_client_expiry":   {"clientId value", ""},
+	"rename_bundle":       {"bundleId name", ""},
+	"add_bundle_host":     {"bundleId hostId", ""},
+	"remove_bundle_host":  {"bundleId hostId", ""},
+	"set_setting":         {"setting value before", ""},
+	"create_group":        {"name", "groups"},
+	"assign_group":        {"clientId groupId", ""},
+	"clone_profile":       {"profileId name", "profiles"},
+	"assign_profile_node": {"profileId nodeId", ""},
+	"manage_node_core":    {"nodeId core action", ""},
+	"create_inbound":      {"name protocol port nodeId", "inbounds"},
+	"create_client":       {"name inboundId bundleId", "clients"},
+	"create_host":         {"name address inboundId port", "hosts"},
+	"create_bundle":       {"name hostIds", "bundles"},
+	"assign_bundle":       {"bundleId clientId", ""},
+	"create_pool":         {"balancerId inboundId port", "pools"},
+	"apply_balancer":      {"balancerId", ""},
+	"check_node":          {"nodeId", ""},
+	"check_balancer":      {"balancerId", ""},
+	"verify_proxy":        {"inboundId clientId nodeId", ""},
 }
 
 var assistantClientName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,62}$`)
@@ -175,8 +221,50 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 		if s.Port < 0 || s.Port > 65535 {
 			return errors.New("Port is outside 1–65535")
 		}
+		if !snap.Multi && assistantNeedsWorkers(s) {
+			return errAssistantNodeMode
+		}
 		var err error
 		switch s.Tool {
+		case "set_client_enabled", "set_client_expiry":
+			if _, err := clientAccessValue(s); err != nil {
+				return err
+			}
+			err = ref("clients", s.ClientID)
+		case "rename_bundle", "add_bundle_host", "remove_bundle_host":
+			if !snap.Bundles {
+				return errors.New("Packages are disabled")
+			}
+			if err = ref("bundles", s.BundleID); err == nil && s.Tool != "rename_bundle" {
+				err = ref("hosts", s.HostID)
+			}
+		case "assign_group":
+			if err = ref("clients", s.ClientID); err == nil {
+				err = ref("groups", s.GroupID)
+			}
+		case "clone_profile":
+			err = ref("profiles", s.ProfileID)
+		case "assign_profile_node":
+			if err = ref("profiles", s.ProfileID); err == nil {
+				err = ref("nodes", s.NodeID)
+			}
+		case "manage_node_core":
+			if _, ok := assistantWorkerCores[s.Core]; !ok || (s.Action != "stop" && s.Action != "restart") {
+				return errors.New("Choose Xray, Telemt or AmneziaWG and a stop or restart action")
+			}
+			err = ref("nodes", s.NodeID)
+		case "set_setting":
+			spec, ok := panelSettings[s.Setting]
+			if !ok || !spec.valid(s.Value) {
+				return errors.New("Invalid setting or value")
+			}
+			if s.Setting == "multiNodeMode" {
+				snap.Multi = s.Value == "true"
+			}
+		case "create_group":
+			if len(s.Name) > 30 {
+				return errors.New("Group name exceeds 30 characters")
+			}
 		case "create_inbound":
 			if (s.Protocol != "vless" && s.Protocol != "shadowsocks") || s.Port == 0 {
 				return errors.New("Choose VLESS Encryption or Shadowsocks 2022 and a port")
@@ -301,13 +389,22 @@ func (a *Assistant) Step(ctx context.Context, actor int, id string, index int) (
 		}
 		return 0
 	}
-	if (s.Tool == "create_client" && s.InboundID == 0) || s.Tool == "assign_bundle" {
+	if (s.Tool == "create_client" && s.InboundID == 0) || s.Tool == "assign_bundle" || s.Tool == "rename_bundle" || s.Tool == "add_bundle_host" || s.Tool == "remove_bundle_host" {
 		s.BundleID = last("bundles", s.BundleID)
 	}
 	if s.BundleID == 0 {
 		s.InboundID = last("inbounds", s.InboundID)
 	}
 	s.ClientID = last("clients", s.ClientID)
+	if s.Tool == "assign_group" {
+		s.GroupID = last("groups", s.GroupID)
+	}
+	if s.Tool == "clone_profile" || s.Tool == "assign_profile_node" {
+		s.ProfileID = last("profiles", s.ProfileID)
+	}
+	if s.Tool == "add_bundle_host" || s.Tool == "remove_bundle_host" {
+		s.HostID = last("hosts", s.HostID)
+	}
 	s.HostIDs = slices.Clone(s.HostIDs)
 	for i, id := range s.HostIDs {
 		s.HostIDs[i] = last("hosts", id)
@@ -326,7 +423,41 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 	ibSvc := InboundService{}
 	cs := ClientService{}
 	xs := XrayService{}
+	if assistantNeedsWorkers(s) {
+		on, err := (&SettingService{}).GetMultiNodeMode()
+		if err != nil {
+			return 0, "", err
+		}
+		if !on {
+			return 0, "", errAssistantNodeMode
+		}
+	}
 	switch s.Tool {
+	case "set_client_enabled", "set_client_expiry":
+		return assistantChangeClientAccess(ctx, owner, s)
+	case "rename_bundle", "add_bundle_host", "remove_bundle_host":
+		return assistantChangeBundle(ctx, owner, s)
+	case "assign_group":
+		return assistantAssignGroup(ctx, owner, s)
+	case "clone_profile":
+		return assistantCloneProfile(owner, s)
+	case "assign_profile_node":
+		return assistantAssignProfile(owner, s)
+	case "manage_node_core":
+		return assistantManageCore(s)
+	case "set_setting":
+		return applyAssistantSetting(ctx, s)
+	case "create_group":
+		group := &model.ClientGroup{Name: s.Name}
+		svc := ClientGroupService{}
+		if err := svc.AddGroup(owner, group); err != nil {
+			return 0, "", err
+		}
+		g, err := svc.GetGroup(group.Id, owner)
+		if err != nil {
+			return group.Id, "", err
+		}
+		return g.Id, g.Name, nil
 	case "create_inbound":
 		mode, e := (&SettingService{}).GetMultiNodeMode()
 		if e != nil {
@@ -463,6 +594,9 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 		}
 		return s.ClientID, "applied", nil
 	case "create_pool":
+		if err := assistantExists(owner, "inbounds", s.InboundID); err != nil {
+			return 0, "", err
+		}
 		nodes, e := xs.NodeIDsForInboundIDs([]int{s.InboundID})
 		if e != nil {
 			return 0, "", e

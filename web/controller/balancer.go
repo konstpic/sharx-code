@@ -21,6 +21,7 @@ type BalancerController struct {
 // NewBalancerController registers the routes.
 func NewBalancerController(g *gin.RouterGroup, nodes *service.NodeService) *BalancerController {
 	a := &BalancerController{nodes: nodes}
+	g.Use(requireMultiNode)
 	g.GET("/list", a.list)
 	g.POST("/add", a.add)
 	g.POST("/update/:id", a.update)

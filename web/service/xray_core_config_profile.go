@@ -325,33 +325,39 @@ func (s *XrayCoreConfigProfileService) EnsureDefaultProfile(userId int) (*model.
 // Nodes that were bound to another profile are unbound first, then this profile's
 // node list is replaced by nodeIds (same as before: clears previous assignments for the profile).
 func (s *XrayCoreConfigProfileService) AssignProfileToNodes(profileId int, nodeIds []int) error {
-	if len(nodeIds) == 0 {
-		// Remove all assignments if no nodes provided
-		db := database.GetDB()
-		return db.Where("profile_id = ?", profileId).Delete(&model.ProfileNodeMapping{}).Error
-	}
+	return s.updateProfileNodes(profileId, nodeIds, true)
+}
 
-	db := database.GetDB()
-	// One node maps to at most one profile: remove these nodes from whichever profile they had.
-	if err := db.Where("node_id IN ?", nodeIds).Delete(&model.ProfileNodeMapping{}).Error; err != nil {
-		return err
-	}
-	// Remove all existing assignments for this profile, then add the new set.
-	if err := db.Where("profile_id = ?", profileId).Delete(&model.ProfileNodeMapping{}).Error; err != nil {
-		return err
-	}
-	// Then, add new assignments
-	mappings := make([]model.ProfileNodeMapping, len(nodeIds))
-	for i, nodeId := range nodeIds {
-		mappings[i] = model.ProfileNodeMapping{
-			ProfileId: profileId,
-			NodeId:    nodeId,
+// AddNodesToProfile reassigns only the specified nodes. Other members of the profile are preserved.
+func (s *XrayCoreConfigProfileService) AddNodesToProfile(profileId int, nodeIds []int) error {
+	return s.updateProfileNodes(profileId, nodeIds, false)
+}
+
+func (s *XrayCoreConfigProfileService) updateProfileNodes(profileId int, nodeIds []int, replace bool) error {
+	nodeIds = MergeUniquePositiveInts(nodeIds)
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		// Different profiles can contend for the same node. Serialize this short mapping change;
+		// config generation and remote pushes stay outside the transaction.
+		if err := tx.Exec("LOCK TABLE profile_node_mappings IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
+			return err
 		}
-	}
-	if err := db.Create(&mappings).Error; err != nil {
-		return err
-	}
-	return nil
+		if replace {
+			if err := tx.Where("profile_id = ?", profileId).Delete(&model.ProfileNodeMapping{}).Error; err != nil {
+				return err
+			}
+		}
+		if len(nodeIds) == 0 {
+			return nil
+		}
+		if err := tx.Where("node_id IN ?", nodeIds).Delete(&model.ProfileNodeMapping{}).Error; err != nil {
+			return err
+		}
+		mappings := make([]model.ProfileNodeMapping, 0, len(nodeIds))
+		for _, nodeId := range nodeIds {
+			mappings = append(mappings, model.ProfileNodeMapping{ProfileId: profileId, NodeId: nodeId})
+		}
+		return tx.Create(&mappings).Error
+	})
 }
 
 // GetNodeIDsWithProfileAssignment returns node IDs that have at least one core config profile mapping.

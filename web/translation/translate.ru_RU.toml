@@ -1369,7 +1369,7 @@ multiNodeModePoint3 = "Необходимо назначить инбаунды 
 multiNodeModePoint4 = "Подписки будут использовать адреса нод"
 goToNodesManagement = "Перейти к управлению нодами"
 enableMultiNodeMode = "Включить режим Multi-Node"
-enableMultiNodeModeConfirm = "Включение режима Multi-Node остановит локальный XRAY Core. Убедитесь, что вы настроили рабочие ноды перед включением этого режима. Продолжить?"
+enableMultiNodeModeConfirm = "Подключения будут обслуживать рабочие ноды. Локальные соединения могут прерваться. После сохранения откройте «Ноды», зарегистрируйте воркер и назначьте ему подключения. Продолжить?"
 notifications = "Уведомления"
 certs = "Сертификаты"
 externalTraffic = "Внешний трафик"
@@ -6795,3 +6795,12 @@ quic_bandwidth_value = "Неверная пропускная способнос
 quic_bandwidth_min = "Слишком мало: 0 или минимум 65536 байт/с."
 quic_brutal_up_required = "Для brutal нужен лимит отдачи."
 quic_brutal_down_required = "Для brutal нужен лимит приёма."
+
+[assistant]
+themeCurrent = "Сейчас выбрана тема «{{.Theme}}»."
+themeChoices = "Доступные темы: {{.Themes}}."
+themeScope = "Тема изменится для всех пользователей панели."
+themeSaved = "Тема «{{.Theme}}» сохранена и применена."
+themeReadError = "Не удалось прочитать сохранённую тему панели."
+themeWriteError = "Панель не подтвердила смену темы. Проверьте текущий выбор."
+themeApply = "Применить тему «{{.Theme}}»"

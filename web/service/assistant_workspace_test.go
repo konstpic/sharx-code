@@ -1,0 +1,125 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/konstpic/sharx-code/v2/database/model"
+	"github.com/konstpic/sharx-code/v2/database/testdb"
+)
+
+func TestAssistantRespectsStandaloneAndModeImpact(t *testing.T) {
+	db := testdb.New(t)
+	ctx := context.Background()
+	owner := 1
+	n := model.Node{Name: "hidden when standalone", Enable: true}
+	if err := db.Create(&n).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Inbound{UserId: owner, Enable: true, Remark: "local", Port: 44188, Protocol: model.VLESS}).Error; err != nil {
+		t.Fatal(err)
+	}
+	snap, err := assistantSnapshot(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, present := snap.Counts["nodes"]; present {
+		t.Fatal("hidden worker count visible")
+	}
+	if len(snap.Rows["nodes"]) != 0 {
+		t.Fatal("hidden worker names visible")
+	}
+	if _, err := assistantReadPanel(ctx, owner, assistantRead{Resource: "nodes", ID: n.Id, Live: true}); !errors.Is(err, errAssistantNodeMode) {
+		t.Fatalf("unguarded node read: %v", err)
+	}
+	report, err := assistantModeImpact(ctx, owner, "en")
+	if err != nil || !strings.Contains(report, "Of 1 enabled inbounds, 1 have no assigned node") {
+		t.Fatal(report, err)
+	}
+	if _, _, err := applyAssistantSetting(ctx, AssistantStep{Setting: "multiNodeMode", Before: "false", Value: "true"}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = assistantSnapshot(ctx, owner)
+	if err != nil || !snap.Multi || len(snap.Rows["nodes"]) != 1 || snap.Rows["nodes"][0].ID != n.Id {
+		t.Fatal("enabled mode did not reveal saved node", err)
+	}
+}
+
+func TestAssistantSettingChangesOnlyReviewedField(t *testing.T) {
+	db := testdb.New(t)
+	ctx := context.Background()
+	values, err := settingValues(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, v := range values {
+		if !panelSettings[key].valid(v) {
+			t.Fatalf("invalid stored/default value for %s: %q", key, v)
+		}
+	}
+	for _, s := range []AssistantStep{{Setting: "secret", Value: "false"}, {Setting: "pageSize", Value: "-1"}, {Setting: "multiNodeMode", Value: "0"}} {
+		if _, _, err := applyAssistantSetting(ctx, s); err == nil {
+			t.Fatal("invalid setting accepted", s.Setting)
+		}
+	}
+	svc := SettingService{}
+	if err := svc.setString("pageSize", "20"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.setString("secret", "test-only-secret"); err != nil {
+		t.Fatal(err)
+	}
+	step := AssistantStep{Setting: "pageSize", Before: "20", Value: "30"}
+	if err := svc.setString("pageSize", "25"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := applyAssistantSetting(ctx, step); err == nil {
+		t.Fatal("outdated proposal changed value")
+	}
+	step.Before = "25"
+	for i := 0; i < 2; i++ {
+		if _, _, err := applyAssistantSetting(ctx, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var secret model.Setting
+	if err := db.Where("key = ?", "secret").First(&secret).Error; err != nil || secret.Value != "test-only-secret" {
+		t.Fatal("unrelated field changed", err)
+	}
+	values, err = settingValues(ctx)
+	if err != nil || values["pageSize"] != "30" {
+		t.Fatal("setting did not persist", err)
+	}
+	if _, ok := values["secret"]; ok {
+		t.Fatal("secret in model context")
+	}
+}
+
+func TestAssistantManualAndAllowedScreens(t *testing.T) {
+	txt, err := assistantManual("ru", "settings/general", "Режим Multi-Node")
+	if err != nil || !strings.Contains(txt, "Multi-Node") {
+		t.Fatal(txt, err)
+	}
+	for _, screen := range []AssistantScreen{{Page: "https://other.invalid"}, {Pages: []string{"../../"}}, {Controls: []string{"a\nb"}}} {
+		if screen.valid() {
+			t.Fatal("invalid screen accepted")
+		}
+	}
+}
+
+func TestAssistantReadsRelatedSettingsWithoutDisclosingOtherValues(t *testing.T) {
+	values := map[string]string{"subEnable": "true", "subJsonEnable": "false", "secret": "hidden", "pageSize": "unvalidated"}
+	got, err := assistantSettingsReport("ru", []string{"subEnable", "subJsonEnable", "subEnable"}, values)
+	if err != nil || got.Page != "settings/subscription" || strings.Count(got.Text, "\n") != 1 || !strings.Contains(got.Text, "JSON-подписка · выключено") {
+		t.Fatal(got, err)
+	}
+	got, err = assistantSettingsReport("ru", []string{"subEnable", "pageSize"}, values)
+	if err != nil || got.Page != "" || strings.Contains(got.Text, "unvalidated") {
+		t.Fatal(got, err)
+	}
+	if _, err := assistantSettingsReport("ru", []string{"secret"}, values); err == nil {
+		t.Fatal("sensitive key exposed")
+	}
+}

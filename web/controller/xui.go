@@ -60,7 +60,7 @@ func (a *XUIController) panelIndex(c *gin.Context) {
 // ServeSPAFallback serves the React shell for client-side routes (GET /panel/... with no API match).
 func (a *XUIController) ServeSPAFallback(c *gin.Context) {
 	a.checkLogin(c)
-	if c.IsAborted() {
+	if c.IsAborted() || redirectStandaloneNodesPage(c) {
 		return
 	}
 	if a.servePanelPage != nil {

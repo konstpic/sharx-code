@@ -335,6 +335,8 @@ export function GroupsPage() {
 
   useEffect(() => {
     void load();
+    window.addEventListener("sharx:assistant-refresh", load);
+    return () => window.removeEventListener("sharx:assistant-refresh", load);
   }, [load]);
 
   const openAdd = () => {

@@ -19,9 +19,11 @@ func assistantSchema() map[string]any {
 		toolNames = append(toolNames, name)
 	}
 	slices.Sort(toolNames)
-	resource := names("nodes", "hosts", "balancers", "pools", "inbounds", "clients", "bundles")
-	columns := map[string]any{"name": str, "protocol": names("vless", "shadowsocks"), "port": num, "address": str, "inboundId": num, "nodeId": num, "hostIds": array(num), "balancerId": num, "clientId": num, "bundleId": num}
+	resource := names("nodes", "hosts", "balancers", "pools", "inbounds", "clients", "bundles", "groups", "geofiles", "profiles", "outbounds")
+	columns := map[string]any{"hostId": num, "groupId": num, "profileId": num, "core": names("xray", "telemt", "amneziawg"), "action": names("stop", "restart"), "setting": str, "value": str, "before": str, "name": str, "protocol": names("vless", "shadowsocks"), "port": num, "address": str, "inboundId": num, "nodeId": num, "hostIds": array(num), "balancerId": num, "clientId": num, "bundleId": num}
 	required := map[string][]string{
+		"set_client_enabled": {"clientId", "value"}, "set_client_expiry": {"clientId", "value"}, "rename_bundle": {"bundleId", "name"}, "add_bundle_host": {"bundleId", "hostId"}, "remove_bundle_host": {"bundleId", "hostId"},
+		"set_setting": {"setting", "value"}, "create_group": {"name"}, "assign_group": {"clientId", "groupId"}, "clone_profile": {"profileId", "name"}, "assign_profile_node": {"nodeId", "profileId"}, "manage_node_core": {"nodeId", "core", "action"},
 		"create_inbound": {"name", "protocol", "port"}, "create_client": {"name"}, "create_host": {"name", "address", "inboundId"}, "create_bundle": {"name", "hostIds"},
 		"assign_bundle": {"clientId", "bundleId"}, "create_pool": {"balancerId", "inboundId"}, "apply_balancer": {"balancerId"}, "check_node": {"nodeId"}, "check_balancer": {"balancerId"}, "verify_proxy": {"inboundId", "clientId"},
 	}
@@ -35,5 +37,5 @@ func assistantSchema() map[string]any {
 	}
 	step := map[string]any{"anyOf": alternatives}
 	read := obj(map[string]any{"resource": resource, "balancerId": num, "id": num, "search": str, "live": map[string]string{"type": "boolean"}}, "resource")
-	return obj(map[string]any{"kind": names("report", "guide", "lookup", "clarify", "plan"), "field": names("target", "address", "name", "protocol", "port", "unsupported", "enrollment"), "steps": array(step), "resource": resource, "id": num, "reads": array(read), "topics": array(resource)}, "kind")
+	return obj(map[string]any{"kind": names("logging", "theme", "report", "guide", "lookup", "clarify", "plan", "settings", "navigate", "manual", "screen", "inspect_page", "control", "impact"), "page": str, "setting": str, "keys": array(str), "control": num, "value": str, "field": names("target", "address", "name", "protocol", "port", "unsupported", "enrollment", "expiry"), "steps": array(step), "resource": resource, "id": num, "reads": array(read), "topics": array(resource)}, "kind")
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Bot,
@@ -12,8 +12,27 @@ import {
   X,
 } from "lucide-react";
 import { followAssistantPage } from "@/lib/assistantNavigation";
+import {
+  applyAssistantControl,
+  assistantFieldValue,
+  assistantLabels,
+  assistantPage,
+  assistantPages,
+  assistantPath,
+  captureAssistantScreen,
+  sameAssistantControl,
+  type AssistantCapture,
+} from "@/lib/assistantScreen";
+import { ThemeGallery } from "@/components/settings/ThemeGallery";
+import { PANEL_THEME_IDS, type PanelThemeId } from "@/lib/panelTheme";
+import {
+  applyAssistantTheme,
+  assistantThemeRequest,
+  savedAssistantTheme,
+  type ThemeProposal,
+} from "@/lib/assistantTheme";
 import { getJson, postJson } from "@/lib/api";
-import { panel, stripBasePath, getBasePath } from "@/lib/paths";
+import { panel, stripBasePath, getBasePath, linkP } from "@/lib/paths";
 
 type Status = { enabled: boolean; configured: boolean; model: string };
 type Step = {
@@ -43,8 +62,27 @@ type Line = {
   role: "user" | "assistant";
   content: string;
   inventory?: Evidence[];
+  page?: string;
+};
+type Journey = {
+  goal: string;
+  trace: string[];
+  page: string;
+  auto: boolean;
+  expires: number;
+  verify?: boolean;
+};
+type ControlProposal = {
+  snapshot: AssistantCapture;
+  index: number;
+  value: string;
+  journey: Journey;
+  activity: number;
+  manual: boolean;
 };
 type Session = {
+  theme?: ThemeProposal;
+  resume?: Journey;
   open: boolean;
   follow: boolean;
   running: boolean;
@@ -60,7 +98,17 @@ const initial = (): Session => ({
   lines: [],
 });
 const url = (s: string) => panel("api/assistant/" + s);
-const pages: Record<string, string> = {
+const stepPages: Record<string, string> = {
+  set_client_enabled: "clients",
+  set_client_expiry: "clients",
+  rename_bundle: "bundles",
+  add_bundle_host: "bundles",
+  remove_bundle_host: "bundles",
+  create_group: "groups",
+  assign_group: "groups",
+  clone_profile: "xray-core-config-profiles",
+  assign_profile_node: "xray-core-config-profiles",
+  manage_node_core: "nodes",
   create_inbound: "inbounds",
   create_client: "clients",
   create_host: "hosts",
@@ -74,6 +122,10 @@ const pages: Record<string, string> = {
 };
 
 const resourcePages: Record<string, string> = {
+  groups: "groups",
+  profiles: "xray-core-config-profiles",
+  geofiles: "xray/geo",
+  outbounds: "outbounds",
   nodes: "nodes",
   hosts: "hosts",
   balancers: "nodes/balancers",
@@ -159,7 +211,17 @@ function EvidenceCards({ data }: { data: Evidence[] }) {
   );
 }
 
-export function AssistantDock({ userId }: { userId: number }) {
+const emptyPages: string[] = [];
+const journeyTTL = 5 * 60 * 1000;
+const journeyLimit = 8;
+
+export function AssistantDock({
+  userId,
+  pages = emptyPages,
+}: {
+  userId: number;
+  pages?: string[];
+}) {
   const { t, i18n } = useTranslation();
   const key = "sharx-assistant:" + getBasePath() + ":" + userId;
   const [enabled, setEnabled] = useState(false);
@@ -170,6 +232,25 @@ export function AssistantDock({ userId }: { userId: number }) {
   const [error, setError] = useState("");
   const bottom = useRef<HTMLDivElement>(null);
   const stepInFlight = useRef(false);
+  const sending = useRef(false);
+  const nativeActivity = useRef(0);
+  const revision = useRef(0);
+  const [proposal, setProposal] = useState<ControlProposal | null>(null);
+  const pageKey = pages.join(" ");
+  const catalogue = useMemo(
+    () => assistantPages(pageKey.split(" ")),
+    [pageKey],
+  );
+  const language = i18n.language;
+  const labels = useMemo(
+    () =>
+      assistantLabels(
+        [...new Set([language, "en"])].map(
+          (lang) => i18n.getResourceBundle(lang, "translation") ?? {},
+        ),
+      ),
+    [i18n, language],
+  );
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
 
@@ -190,16 +271,18 @@ export function AssistantDock({ userId }: { userId: number }) {
   useEffect(() => {
     let mounted = true;
     let restored = false;
-    let revision = 0;
+    let statusRevision = 0;
     const load = async () => {
       try {
-        const id = ++revision;
+        const id = ++statusRevision;
         const r = await getJson<Status>(url("status"));
-        if (!mounted || id !== revision) return;
+        if (!mounted || id !== statusRevision) return;
         const on = r.success && r.obj.enabled;
         setEnabled(on);
         if (!on) {
           restored = false;
+          revision.current++;
+          setProposal(null);
           sessionStorage.removeItem(key);
           live.current = initial();
           setSession(live.current);
@@ -229,15 +312,40 @@ export function AssistantDock({ userId }: { userId: number }) {
     };
   }, [key]);
 
+  useEffect(() => {
+    if (!enabled || !session.open) return;
+    const onFormInteraction = (event: Event) => {
+      if (
+        event.isTrusted &&
+        event.target instanceof Element &&
+        !event.target.closest("[data-assistant-dock]")
+      )
+        nativeActivity.current++;
+    };
+    document.addEventListener("input", onFormInteraction, true);
+    document.addEventListener("click", onFormInteraction, true);
+    return () => {
+      document.removeEventListener("input", onFormInteraction, true);
+      document.removeEventListener("click", onFormInteraction, true);
+    };
+  }, [enabled, session.open]);
+
   const plan = session.plan;
   const index = plan?.results.length ?? 0;
   useEffect(() => {
     if (!enabled || !plan || !session.running || index >= plan.steps.length)
       return;
     const step = plan.steps[index];
-    const dest = "panel/" + pages[step.tool];
+    const target =
+      step.tool === "set_setting"
+        ? String(step.setting).startsWith("sub")
+          ? "settings/subscription"
+          : "settings/general"
+        : stepPages[step.tool];
+    const dest = catalogue.includes(target) ? assistantPath(target) : null;
     if (
       session.follow &&
+      dest &&
       stripBasePath(window.location.pathname) !== "/" + dest
     ) {
       followAssistantPage(dest);
@@ -274,6 +382,13 @@ export function AssistantDock({ userId }: { userId: number }) {
               results.length < s.plan.steps.length,
           };
         });
+        if (step.tool === "set_setting" && !result.error) {
+          window.dispatchEvent(
+            new CustomEvent("sharx:assistant-setting", {
+              detail: { key: step.setting, value: step.value },
+            }),
+          );
+        }
         window.dispatchEvent(new Event("sharx:assistant-refresh"));
       } catch (e) {
         if (mounted) {
@@ -289,90 +404,382 @@ export function AssistantDock({ userId }: { userId: number }) {
       mounted = false;
       window.clearTimeout(timer);
     };
-  }, [enabled, plan, index, session.running, session.follow, t, update]);
+  }, [
+    enabled,
+    plan,
+    index,
+    session.running,
+    session.follow,
+    catalogue,
+    t,
+    update,
+  ]);
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "nearest" });
   }, [session.lines, session.plan?.results.length, session.open]);
-  const send = async () => {
-    const message = input.trim();
-    if (!message || busy || live.current.running) return;
-    const lines: Line[] = [
-      ...live.current.lines,
-      { role: "user", content: message },
-    ];
-    update((s) => ({ ...s, lines: lines.slice(-18) }));
+  const ask = useCallback(
+    async (journey: Journey, fresh: boolean) => {
+      if (sending.current || live.current.running || !live.current.open) return;
+      if (
+        journey.trace.length > journeyLimit ||
+        journey.expires <= Date.now()
+      ) {
+        update((s) => ({ ...s, resume: undefined }));
+        setError(t("assistant.limit"));
+        return;
+      }
+      const token = ++revision.current;
+      sending.current = true;
+      setBusy(true);
+      setProposal(null);
+      setError("");
+      const snapshot = captureAssistantScreen(catalogue, labels);
+      const activity = nativeActivity.current;
+      update((s) => ({
+        ...s,
+        resume: undefined,
+        theme: undefined,
+        plan: undefined,
+        previous: s.plan?.id || s.previous,
+        lines: fresh
+          ? [
+              ...s.lines,
+              { role: "user" as const, content: journey.goal },
+            ].slice(-18)
+          : s.lines,
+      }));
+      try {
+        const messages = live.current.lines
+          .filter((x) => x.content)
+          .slice(fresh ? -8 : -7)
+          .map(({ role, content }) => ({
+            role,
+            content: Array.from(content).slice(0, 700).join(""),
+          }));
+        if (!fresh) {
+          const instruction = journey.verify
+            ? "Only verify from current panel data. Do not propose another action."
+            : "Continue the original request from the current screen. Never repeat a previous form action.";
+          messages.push({
+            role: "user",
+            content:
+              instruction +
+              "\nOriginal request: " +
+              journey.goal +
+              "\nBrowser steps: " +
+              journey.trace.join(" → "),
+          });
+        }
+        const r = await postJson<{
+          text: string;
+          theme?: string;
+          inventory?: Evidence[];
+          plan?: Plan;
+          page?: string;
+          inspect?: boolean;
+          control?: number;
+          value?: string;
+        }>(
+          url("chat"),
+          {
+            messages,
+            screen: snapshot.screen,
+            lang: i18n.language,
+            previous: live.current.previous,
+          },
+          true,
+        );
+        if (token !== revision.current) return;
+        if (!r.success) throw new Error(r.msg);
+        if (assistantPage(window.location.pathname) !== snapshot.page)
+          throw new Error(t("assistant.controlStale"));
+        const data = r.obj;
+        if (data.theme) {
+          const request = assistantThemeRequest(data.theme);
+          if (!request) throw new Error(t("assistant.controlStale"));
+          const before = await savedAssistantTheme();
+          if (token !== revision.current) return;
+          if (!before) throw new Error(t("assistant.themeReadError"));
+          const label = (id: PanelThemeId) =>
+            t("pages.settings.panelThemePreset." + id);
+          const parts = [t("assistant.themeCurrent", { theme: label(before) })];
+          let theme: ThemeProposal | undefined;
+          if (request.kind === "list") {
+            parts.push(
+              t("assistant.themeChoices", {
+                themes: PANEL_THEME_IDS.map(label).join(", "),
+              }),
+            );
+          } else if (
+            !journey.verify &&
+            (request.kind === "choose" ||
+              (request.kind === "set" && request.target !== before))
+          ) {
+            parts.push(t("assistant.themeScope"));
+            theme = {
+              before,
+              target: request.kind === "set" ? request.target : undefined,
+            };
+          }
+          update((s) => ({
+            ...s,
+            theme,
+            lines: [
+              ...s.lines,
+              { role: "assistant" as const, content: parts.join("\n") },
+            ].slice(-18),
+          }));
+          if (
+            theme &&
+            live.current.follow &&
+            catalogue.includes("settings/general") &&
+            snapshot.page !== "settings/general"
+          ) {
+            followAssistantPage("panel/settings/general");
+          }
+          return;
+        }
+        const verifyOnly =
+          !!journey.verify && !!(data.control || data.plan || data.inspect);
+        const entry = data.control
+          ? snapshot.entries[data.control - 1]
+          : undefined;
+        const canApply =
+          !!entry &&
+          (entry.kind === "button"
+            ? !data.value
+            : entry.kind === "select" || entry.kind === "toggle"
+              ? entry.choices.includes(data.value ?? "")
+              : entry.kind === "field" &&
+                assistantFieldValue(data.value ?? "", journey.goal));
+        const repeated = !!entry && journey.trace.includes(entry.label);
+        const proposed = !!data.control && canApply && !repeated && !verifyOnly;
+        const message =
+          verifyOnly || repeated
+            ? t("assistant.checkForm")
+            : data.control && !proposed
+              ? [data.text, t("assistant.controlManual")]
+                  .filter(Boolean)
+                  .join("\n")
+              : data.text || t("assistant.observed");
+        const next = data.page && (resourcePages[data.page] ?? data.page);
+        const dest = next && catalogue.includes(next) && assistantPath(next);
+        let resume: Journey | undefined;
+        if (
+          data.inspect &&
+          next &&
+          dest &&
+          !verifyOnly &&
+          next !== snapshot.page
+        ) {
+          if (journey.trace.includes("open " + next))
+            throw new Error(t("assistant.limit"));
+          resume = {
+            ...journey,
+            page: next,
+            trace: [...journey.trace, "open " + next],
+            auto: live.current.follow,
+          };
+        }
+        update((s) => ({
+          ...s,
+          plan: verifyOnly ? undefined : data.plan,
+          previous: data.plan?.id ?? s.previous,
+          resume,
+          lines: [
+            ...s.lines,
+            {
+              role: "assistant" as const,
+              content: message,
+              inventory: data.inventory,
+              page: dest && !live.current.follow && !resume ? next : undefined,
+            },
+          ].slice(-18),
+        }));
+        if (entry && !repeated && !verifyOnly)
+          setProposal({
+            snapshot,
+            index: data.control!,
+            value: data.value ?? "",
+            journey,
+            activity,
+            manual: !proposed,
+          });
+        if (
+          dest &&
+          live.current.follow &&
+          next !== snapshot.page &&
+          !verifyOnly
+        )
+          followAssistantPage(dest);
+      } catch (e) {
+        if (token === revision.current)
+          setError(e instanceof Error ? e.message : t("assistant.unavailable"));
+      } finally {
+        sending.current = false;
+        setBusy(false);
+      }
+    },
+    [catalogue, labels, t, i18n.language, update],
+  );
+
+  useEffect(() => {
+    const resume = session.resume;
+    if (!enabled || !resume?.auto || !session.open || busy) return;
+    if (
+      resume.page !== assistantPage(window.location.pathname) ||
+      !catalogue.includes(resume.page)
+    )
+      return;
+    // Allow the native form to mount after navigation before observing its controls.
+    const timer = window.setTimeout(() => {
+      void ask(resume, false);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [enabled, session.resume, session.open, busy, catalogue, ask]);
+
+  function send() {
+    const goal = input.trim();
+    if (!goal || sending.current || live.current.running) return;
     setInput("");
+    void ask(
+      {
+        goal,
+        page: assistantPage(window.location.pathname),
+        expires: Date.now() + journeyTTL,
+        trace: [],
+        auto: false,
+      },
+      true,
+    );
+  }
+
+  async function changeTheme(target: PanelThemeId) {
+    const theme = live.current.theme;
+    if (
+      !theme ||
+      sending.current ||
+      live.current.running ||
+      (theme.target && theme.target !== target)
+    )
+      return;
+    sending.current = true;
     setBusy(true);
     setError("");
     try {
-      const messages = lines
-        .filter((x) => x.content)
-        .slice(-8)
-        .map(({ role, content }) => ({ role, content }));
-      const r = await postJson<{
-        text: string;
-        inventory?: Evidence[];
-        plan?: Plan;
-        page?: string;
-      }>(
-        url("chat"),
-        {
-          messages,
-          lang: i18n.language,
-          previous: live.current.plan?.id || live.current.previous,
-        },
-        true,
-      );
-      if (!r.success) throw new Error(r.msg);
-      const data = r.obj;
+      const result = await applyAssistantTheme(theme.before, target);
+      if (result !== "saved") {
+        update((s) => ({ ...s, theme: undefined }));
+        throw new Error(
+          t(
+            result === "stale"
+              ? "assistant.controlStale"
+              : result === "unavailable"
+                ? "assistant.themeReadError"
+                : "assistant.themeWriteError",
+          ),
+        );
+      }
+      const text = t("assistant.themeSaved", {
+        theme: t("pages.settings.panelThemePreset." + target),
+      });
       update((s) => ({
         ...s,
-        plan: data.plan,
-        previous: data.plan?.id || s.plan?.id || s.previous,
+        theme: undefined,
         lines: [
           ...s.lines,
-          {
-            role: "assistant" as const,
-            content: data.text || t("assistant.observed"),
-            inventory: data.inventory,
-          },
+          { role: "assistant" as const, content: text },
         ].slice(-18),
       }));
-      const page = data.page && resourcePages[data.page];
-      if (
-        page &&
-        live.current.follow &&
-        stripBasePath(window.location.pathname) !== "/panel/" + page
-      )
-        followAssistantPage("panel/" + page);
     } catch (e) {
-      setError(e instanceof Error ? e.message : t("assistant.unavailable"));
+      setError(e instanceof Error ? e.message : t("assistant.themeWriteError"));
     } finally {
+      sending.current = false;
       setBusy(false);
     }
-  };
+  }
+
+  function runControl() {
+    if (!proposal || busy || !enabled) return;
+    const { snapshot, index, value, journey } = proposal;
+    const current = captureAssistantScreen(catalogue, labels);
+    setProposal(null);
+    if (
+      proposal.activity !== nativeActivity.current ||
+      journey.expires <= Date.now() ||
+      !sameAssistantControl(snapshot, current, index)
+    ) {
+      setError(t("assistant.controlStale"));
+      return;
+    }
+    const entry = snapshot.entries[index - 1];
+    if (proposal.manual) {
+      entry.element.scrollIntoView({ block: "center", behavior: "instant" });
+      entry.element.focus({ preventScroll: true });
+      entry.element.animate(
+        [
+          { outline: "3px solid var(--accent)" },
+          { outline: "3px solid transparent" },
+        ],
+        2300,
+      );
+      close();
+      return;
+    }
+    if (!applyAssistantControl(entry, value, journey.goal)) {
+      setError(t("assistant.controlManual"));
+      return;
+    }
+    const trace = [...journey.trace, entry.label];
+    update((s) => ({
+      ...s,
+      lines: [
+        ...s.lines,
+        {
+          role: "assistant" as const,
+          content: t("assistant.controlDone") + " · " + entry.label,
+        },
+      ].slice(-18),
+      resume: {
+        ...journey,
+        page: current.page,
+        trace,
+        auto: true,
+        verify: entry.terminal,
+      },
+    }));
+  }
   if (!enabled) return null;
   const completed = Boolean(
     plan && index === plan.steps.length && !plan.results.some((x) => x.error),
   );
   function close() {
+    revision.current++;
+    setProposal(null);
     update((s) => ({
       ...s,
       open: false,
+      resume: undefined,
       running: stepInFlight.current && s.running,
       pauseAfter: stepInFlight.current,
     }));
     requestAnimationFrame(() => launcher.current?.focus());
   }
   return (
-    <div className="fixed bottom-20 right-3 z-50 sm:bottom-5 sm:right-5">
+    <div
+      data-assistant-dock
+      className="fixed bottom-20 right-3 z-[110] sm:bottom-5 sm:right-5"
+    >
       {session.open ? (
         <section
           role="dialog"
           aria-label={t("assistant.title")}
           onKeyDown={(e) => {
-            if (e.key === "Escape") close();
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              close();
+            }
           }}
           className="flex max-h-[min(74dvh,640px)] w-[min(380px,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg-elevated)] text-[var(--fg)] shadow-2xl"
         >
@@ -407,11 +814,43 @@ export function AssistantDock({ userId }: { userId: number }) {
               >
                 <span className="sr-only">{l.role}</span>
                 {l.content}
+                {l.page &&
+                  catalogue.includes(l.page) &&
+                  assistantPath(l.page) && (
+                    <a
+                      className="mt-1 block text-[var(--accent)] underline"
+                      href={linkP(assistantPath(l.page)!)}
+                    >
+                      {l.page}
+                    </a>
+                  )}
                 {Array.isArray(l.inventory) && (
                   <EvidenceCards data={l.inventory} />
                 )}
               </div>
             ))}
+            {session.theme &&
+              (session.theme.target ? (
+                <button
+                  type="button"
+                  className="min-h-11 w-full rounded-lg bg-[var(--accent)] px-3 font-medium text-white"
+                  disabled={busy}
+                  onClick={() => void changeTheme(session.theme!.target!)}
+                >
+                  {t("assistant.themeApply", {
+                    theme: t(
+                      "pages.settings.panelThemePreset." + session.theme.target,
+                    ),
+                  })}
+                </button>
+              ) : (
+                <ThemeGallery
+                  compact
+                  disabled={busy}
+                  value={session.theme.before}
+                  onChange={(id) => void changeTheme(id)}
+                />
+              ))}
             {plan && (
               <ol className="space-y-2 border-t border-[var(--border)] pt-3">
                 {plan.steps.map((s, i) => {
@@ -489,6 +928,53 @@ export function AssistantDock({ userId }: { userId: number }) {
                 />
                 {t("assistant.follow")}
               </label>
+              {proposal && (
+                <button
+                  type="button"
+                  className="mt-2 min-h-11 w-full rounded-lg bg-[var(--accent)] px-3 font-medium text-white"
+                  disabled={busy}
+                  onClick={runControl}
+                >
+                  {t(
+                    proposal.manual
+                      ? "assistant.showField"
+                      : "assistant.controlApply",
+                  )}{" "}
+                  · {proposal.snapshot.entries[proposal.index - 1].label}
+                  {proposal.value && !proposal.manual
+                    ? " → " + proposal.value
+                    : ""}
+                </button>
+              )}
+              {session.resume && !session.resume.auto && (
+                <button
+                  type="button"
+                  className="mt-2 min-h-11 w-full rounded-lg border px-3"
+                  disabled={busy}
+                  onClick={() => {
+                    const resume = live.current.resume;
+                    if (!resume || !catalogue.includes(resume.page)) {
+                      setError(t("assistant.controlStale"));
+                      return;
+                    }
+                    const dest = assistantPath(resume.page);
+                    if (
+                      dest &&
+                      resume.page !== assistantPage(window.location.pathname)
+                    ) {
+                      update((s) => ({
+                        ...s,
+                        resume: { ...resume, auto: true },
+                      }));
+                      followAssistantPage(dest);
+                    } else {
+                      void ask(resume, false);
+                    }
+                  }}
+                >
+                  {t("assistant.inspect")} · {session.resume.page}
+                </button>
+              )}
               {plan && !completed && !plan.results.some((x) => x.error) && (
                 <button
                   type="button"
@@ -551,6 +1037,8 @@ export function AssistantDock({ userId }: { userId: number }) {
                 disabled={busy || session.running}
                 onClick={() => {
                   setError("");
+                  revision.current++;
+                  setProposal(null);
                   update((s) => ({
                     ...initial(),
                     open: true,

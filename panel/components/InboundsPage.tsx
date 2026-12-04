@@ -778,13 +778,9 @@ export function InboundsPage() {
 
   const loadMultiNodeMode = useCallback(async () => {
     const s = await postJson<Record<string, unknown>>(panel("setting/all"));
-    if (s.success && s.obj) {
-      setMultiNodeMode(
-        Boolean((s.obj as { multiNodeMode?: boolean }).multiNodeMode),
-      );
-    } else {
-      setMultiNodeMode(false);
-    }
+    const enabled = s.success && s.obj?.multiNodeMode === true;
+    setMultiNodeMode(enabled);
+    return enabled;
   }, []);
 
   useEffect(() => {
@@ -818,8 +814,10 @@ export function InboundsPage() {
 
   useEffect(() => {
     if (modalOpen) {
-      void loadNodes();
-      void loadMultiNodeMode();
+      void loadMultiNodeMode().then((enabled) => {
+        if (enabled) void loadNodes();
+        else setNodes([]);
+      });
     }
   }, [modalOpen, loadNodes, loadMultiNodeMode]);
 

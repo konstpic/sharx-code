@@ -56,6 +56,7 @@ func registerAssistant(api *gin.RouterGroup) {
 	})
 	g.POST("/chat", func(c *gin.Context) {
 		var body struct {
+			Screen   service.AssistantScreen    `json:"screen"`
 			Lang     string                     `json:"lang"`
 			Previous string                     `json:"previous"`
 			Messages []service.AssistantMessage `json:"messages"`
@@ -64,8 +65,23 @@ func registerAssistant(api *gin.RouterGroup) {
 			jsonObj(c, nil, err)
 			return
 		}
-		r, err := a.Chat(c.Request.Context(), currentPrincipal(c).UserId, dataUser(c).Id, body.Messages, body.Previous, body.Lang)
+		r, err := a.Chat(c.Request.Context(), currentPrincipal(c).UserId, dataUser(c).Id, body.Messages, body.Previous, body.Lang, body.Screen)
 		jsonObj(c, r, err)
+	})
+	g.POST("/theme", func(c *gin.Context) {
+		var body struct {
+			Before string `json:"before" binding:"required"`
+			Value  string `json:"value" binding:"required"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			jsonObj(c, nil, err)
+			return
+		}
+		value, err := a.ApplyTheme(c.Request.Context(), body.Before, body.Value)
+		if err == nil {
+			service.Audit.Record(service.Actor{Principal: currentPrincipal(c), IP: getRemoteIp(c)}, "assistant.theme", "setting", "panelTheme", "", body.Before, value, "success", "")
+		}
+		jsonObj(c, gin.H{"value": value}, err)
 	})
 	g.POST("/step", func(c *gin.Context) {
 		var body struct {

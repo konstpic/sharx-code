@@ -145,8 +145,14 @@ export function XrayCoreConfigProfilesPage() {
 
   useEffect(() => {
     void loadProfiles();
-    void loadNodes();
-  }, [loadProfiles, loadNodes]);
+    window.addEventListener("sharx:assistant-refresh", loadProfiles);
+    return () => window.removeEventListener("sharx:assistant-refresh", loadProfiles);
+  }, [loadProfiles]);
+
+  useEffect(() => {
+    if (multiNode) void loadNodes();
+    else setNodes([]);
+  }, [multiNode, loadNodes]);
 
   const openEdit = async (id: number) => {
     setEditId(id);

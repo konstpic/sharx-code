@@ -49,13 +49,17 @@ function ThemePreview({ id }: { id: PanelThemeId }) {
 export function ThemeGallery({
   value,
   onChange,
+  compact = false,
+  disabled = false,
 }: {
   value: PanelThemeId;
+  compact?: boolean;
+  disabled?: boolean;
   onChange: (id: PanelThemeId) => void;
 }) {
   const { t } = useTranslation();
   return (
-    <div role="radiogroup" aria-label={t("pages.settings.panelTheme")} className="grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-5">
+    <div role="radiogroup" aria-label={t("pages.settings.panelTheme")} className={compact ? "grid grid-cols-2 gap-2 py-2" : "grid grid-cols-2 gap-3 p-4 sm:grid-cols-3 lg:grid-cols-5"}>
       {PANEL_THEME_IDS.map((id) => {
         const selected = id === value;
         const p = THEME_PALETTES[id];
@@ -64,6 +68,7 @@ export function ThemeGallery({
             key={id}
             type="button"
             role="radio"
+            disabled={disabled}
             aria-checked={selected}
             onClick={() => onChange(id)}
             className={`group flex flex-col gap-2 rounded-xl border p-2 text-left transition focus-visible:outline focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
@@ -72,7 +77,7 @@ export function ThemeGallery({
                 : "border-[var(--border)] panel-inset hover:border-[var(--border-strong)]"
             }`}
           >
-            <ThemePreview id={id} />
+            {!compact && <ThemePreview id={id} />}
             <span className="flex items-center justify-between gap-2 px-0.5">
               <span className="flex min-w-0 items-center gap-1.5">
                 <span className="flex shrink-0 -space-x-1">

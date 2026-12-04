@@ -7,12 +7,16 @@ import (
 
 	"github.com/konstpic/sharx-code/v2/database"
 	"github.com/konstpic/sharx-code/v2/database/model"
+	"github.com/konstpic/sharx-code/v2/web/service"
 )
 
 // Adding a node (the node wizard) binds the new node to the profile without unbinding the nodes the profile already has;
 // the default call still replaces the whole list.
 func TestAssignNodesAddModeKeepsExistingNodes(t *testing.T) {
 	e := newHTTPEnv(t)
+	if err := (&service.SettingService{}).SetMultiNodeMode(true); err != nil {
+		t.Fatal(err)
+	}
 	db := database.GetDB()
 	var admin model.User
 	db.Order("id").First(&admin)

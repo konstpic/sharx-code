@@ -32,7 +32,7 @@ func (a *XrayCoreConfigProfileController) initRouter(g *gin.RouterGroup) {
 	g.POST("/del/:id", a.deleteProfile)
 	g.POST("/set-default/:id", a.setAsDefault)
 	g.POST("/reset-to-default/:id", a.resetToDefault)
-	g.POST("/assign-nodes/:id", a.assignNodes)
+	g.POST("/assign-nodes/:id", requireMultiNode, a.assignNodes)
 }
 
 // getProfiles retrieves the list of profiles for the logged-in user.
@@ -220,19 +220,22 @@ func (a *XrayCoreConfigProfileController) assignNodes(c *gin.Context) {
 		}
 	}
 
-	prevNodes, _ := a.profileService.GetNodesForProfile(id)
+	affected := nodeIds
 	if addOnly {
-		// "add" keeps the profile's current nodes (default is to replace the whole list): the node wizard binds only
-		// the node it just created and must not unbind the others.
-		nodeIds = service.MergeUniquePositiveInts(prevNodes, nodeIds)
+		err = a.profileService.AddNodesToProfile(id, nodeIds)
+	} else {
+		prevNodes, readErr := a.profileService.GetNodesForProfile(id)
+		if readErr != nil {
+			jsonMsg(c, "Failed to read current profile nodes", readErr)
+			return
+		}
+		affected = service.MergeUniquePositiveInts(prevNodes, nodeIds)
+		err = a.profileService.AssignProfileToNodes(id, nodeIds)
 	}
-	err = a.profileService.AssignProfileToNodes(id, nodeIds)
 	if err != nil {
 		jsonMsg(c, "Failed to assign nodes to profile", err)
 		return
 	}
-
-	affected := service.MergeUniquePositiveInts(prevNodes, nodeIds)
 
 	if err := a.xrayService.ApplyWorkerConfigToNodeIDs(affected); err != nil {
 		logger.Warningf("Failed to push worker config after profile assignment: %v", err)

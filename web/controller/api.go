@@ -243,6 +243,10 @@ func (a *APIController) pushNodeLogs(c *gin.Context) {
 		return
 	}
 
+	if !multiNodeAvailable(c) {
+		return
+	}
+
 	// Log which node is sending logs (for debugging)
 	logger.Debugf("Received %d logs from node: %s (ID: %d, Address: %s)",
 		len(req.Entries), node.Name, node.Id, node.Address)
@@ -404,6 +408,10 @@ func (a *APIController) pushNodeGeo(c *gin.Context) {
 		return
 	}
 
+	if !multiNodeAvailable(c) {
+		return
+	}
+
 	src := strings.TrimSpace(req.Source)
 	if src == "" {
 		src = "unknown"
@@ -491,6 +499,10 @@ func (a *APIController) pullWorkerXrayConfig(c *gin.Context) {
 	}
 	if !node.Enable {
 		c.JSON(http.StatusForbidden, gin.H{"error": I18nWeb(c, "api.pullXrayConfig.nodeDisabled")})
+		return
+	}
+
+	if !multiNodeAvailable(c) {
 		return
 	}
 

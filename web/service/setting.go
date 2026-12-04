@@ -144,6 +144,7 @@ var defaultValueMap = map[string]string{
 	// Client IP limit (panel job for clients with ip_limit_enabled)
 	"ipLimitGlobalEnable":     "true",
 	"ipLimitCheckIntervalSec": "30",
+	"ipLimitRecencyWindowSec": "600",
 	"ipLimitBanDurationSec":   "3600",
 	"loginProtectEnable":      "true", // sign-in brute-force protection: ban an address after repeated failures
 	"loginMaxFails":           "6",

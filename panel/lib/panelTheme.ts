@@ -42,13 +42,18 @@ const META_THEME: Record<PanelThemeId, string> = {
   barbie: "#1a0a14",
 };
 
-function isPanelThemeId(s: string | null | undefined): s is PanelThemeId {
+export function isPanelThemeId(s: string | null | undefined): s is PanelThemeId {
   return !!s && (PANEL_THEME_IDS as readonly string[]).includes(s);
 }
 
 export function parsePanelTheme(v: string | null | undefined): PanelThemeId {
   if (isPanelThemeId(v)) return v;
   return PANEL_THEME_DEFAULT;
+}
+
+export function readAppliedPanelTheme(): PanelThemeId {
+  if (typeof document === "undefined") return PANEL_THEME_DEFAULT;
+  return parsePanelTheme(document.documentElement.getAttribute(THEME_ATTR) ?? "default");
 }
 
 function setMetaThemeColor(hex: string) {

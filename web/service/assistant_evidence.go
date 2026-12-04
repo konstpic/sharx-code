@@ -45,6 +45,15 @@ var assistantGuide = map[string][2]string{
 
 func assistantReadPanel(ctx context.Context, owner int, read assistantRead) (assistantEvidence, error) {
 	v := assistantEvidence{Resource: read.Resource, ID: read.ID, Search: read.Search, BalancerID: read.BalancerID}
+	if assistantNodeResource(read.Resource) {
+		on, err := (&SettingService{}).GetMultiNodeMode()
+		if err != nil {
+			return v, err
+		}
+		if !on {
+			return v, errAssistantNodeMode
+		}
+	}
 	spec, ok := assistantResources[read.Resource]
 	if !ok || read.ID < 0 || len(read.Search) > 100 {
 		return v, fmt.Errorf("Invalid panel lookup")
@@ -64,7 +73,10 @@ func assistantReadPanel(ctx context.Context, owner int, read assistantRead) (ass
 	}
 	if read.Search != "" {
 		column := "name"
-		if read.Resource == "inbounds" {
+		if read.Resource == "geofiles" {
+			column = "display_name"
+		}
+		if read.Resource == "inbounds" || read.Resource == "outbounds" {
 			column = "remark"
 		}
 		if read.Resource == "pools" {
@@ -146,7 +158,7 @@ func assistantReadTargets(message string, reads []assistantRead) ([]assistantRea
 }
 
 func assistantReportText(lang string, e assistantEvidence) string {
-	names := map[string][2]string{"nodes": {"Ноды", "Nodes"}, "clients": {"Клиенты", "Clients"}, "balancers": {"Балансировщики", "Balancers"}, "inbounds": {"Подключения", "Inbounds"}, "hosts": {"Хосты", "Hosts"}, "bundles": {"Пакеты", "Bundles"}, "pools": {"Пулы", "Pools"}}
+	names := map[string][2]string{"groups": {"Группы", "Groups"}, "profiles": {"Профили Xray", "Xray profiles"}, "geofiles": {"Геофайлы", "Geo files"}, "outbounds": {"Исходящие подключения", "Outbounds"}, "nodes": {"Ноды", "Nodes"}, "clients": {"Клиенты", "Clients"}, "balancers": {"Балансировщики", "Balancers"}, "inbounds": {"Подключения", "Inbounds"}, "hosts": {"Хосты", "Hosts"}, "bundles": {"Пакеты", "Bundles"}, "pools": {"Пулы", "Pools"}}
 	n := names[e.Resource]
 	title := assistantText(lang, n[0], n[1])
 	filter := ""

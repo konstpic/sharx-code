@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useTranslation } from "react-i18next";
-import { postJson } from "@/lib/api";
+import { getJson } from "@/lib/api";
 import { changeLanguage } from "@/lib/i18n";
 import { applyPanelTheme, parsePanelTheme } from "@/lib/panelTheme";
 import { usePanelWebSocket } from "@/lib/panelWebSocket";
@@ -74,14 +74,22 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
   }, []);
 
   const loadMulti = useCallback(async () => {
-    const msg = await postJson<Record<string, unknown>>(panel("setting/all"));
+    const msg = await getJson<{multiNodeMode: boolean}>(panel("setting/deploymentMode"));
     if (msg.success && msg.obj) {
-      setMulti(Boolean((msg.obj as { multiNodeMode?: boolean }).multiNodeMode));
+      setMulti(msg.obj.multiNodeMode);
     }
   }, []);
 
   useEffect(() => {
     void loadMulti();
+    window.addEventListener("sharx:assistant-setting", loadMulti);
+    window.addEventListener("sharx:deployment-mode", loadMulti);
+    window.addEventListener("focus", loadMulti);
+    return () => {
+      window.removeEventListener("sharx:assistant-setting", loadMulti);
+      window.removeEventListener("sharx:deployment-mode", loadMulti);
+      window.removeEventListener("focus", loadMulti);
+    };
   }, [loadMulti]);
 
   useEffect(() => {
@@ -358,6 +366,18 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
 
   const closeMobile = () => setMobileNav(false);
 
+  const assistantPages = useMemo(() => {
+    const routes = new Set<string>();
+    for (const entry of navNodes.flatMap(n => [n, ...(n.children ?? [])])) {
+      const path = stripBasePath(entry.href.split("?")[0]);
+      if (path === "/panel") routes.add("dashboard");
+      else if (path.startsWith("/panel/")) routes.add(path.slice(7));
+    }
+    if (routes.has("xray")) routes.add("outbounds");
+    if (routes.has("clients")) routes.add("clients/statistics");
+    return [...routes];
+  }, [navNodes]);
+
   return (
     <div className="panel-root flex min-h-dvh flex-col text-[var(--fg)] md:h-dvh md:max-h-dvh md:overflow-hidden">
       <div className="panel-cinema-bg" aria-hidden>
@@ -431,7 +451,7 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
         </div>
       </div>
       {menuStyle === "dock" ? <MenuDock nodes={navNodes} /> : null}
-      {me?.super && !me.scoped && <AssistantDock key={me.userId} userId={me.userId} />}
+      {me?.super && !me.scoped && <AssistantDock key={me.userId} userId={me.userId} pages={assistantPages} />}
       <NetTrace open={netTraceOpen} onClose={() => setNetTraceOpen(false)} />
     </div>
   );

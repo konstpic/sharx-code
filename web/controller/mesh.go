@@ -11,12 +11,8 @@ import (
 // Mesh routes inherit session/API-token authentication and RBAC from XUIController.
 // The mode guard is separate: possessing a permission must not enable mesh in standalone mode.
 func NewMeshController(g *gin.RouterGroup) {
+	g.Use(requireMultiNode)
 	g.Use(func(c *gin.Context) {
-		on, e := (&service.SettingService{}).GetMultiNodeMode()
-		if e != nil || !on {
-			c.AbortWithStatusJSON(http.StatusConflict, gin.H{"success": false, "msg": "Mesh доступен только в multi-node режиме"})
-			return
-		}
 		u := dataUser(c)
 		if u == nil || u.OrgId != nil {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"success": false, "msg": "Mesh относится к общей инфраструктуре панели"})

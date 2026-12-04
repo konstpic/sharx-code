@@ -212,3 +212,15 @@ Full reference: `ENV_VARIABLES.md`.
 ---
 
 [← Back to contents](./README.md)
+
+## Panel assistant
+
+An administrator can enable the assistant in General settings and select the bundled on-demand GGUF runtime or a Chat Completions provider. The model receives recent messages, a sample of panel records and the labels of controls on the current screen. Enter installation credentials directly in the native wizard.
+
+Ask “Enable multi-node mode.” The preview shows the current and requested values and the number of enabled inbounds without a worker assignment. After confirmation the panel saves the change and reads the setting back. In standalone mode the nodes page takes administrators to settings and the API refuses registration. Existing worker records become visible again when multi-node mode is enabled.
+
+The chat can change client expiry and access, assign groups, manage bundle membership, copy Xray profiles and operate cores on registered workers. The assistant can also guide a native form. Review each proposed action. “Show in form” focuses controls that need direct operator input.
+
+Ask “What are the current logging settings?” to inspect the panel log level, rotation, Loki export and Xray logging. The report identifies the saved settings and the values it could read from running processes.
+
+“Change the theme” shows the current theme and opens the theme picker. You can also ask for a specific preset, such as “Use the Midnight theme.” The choice applies to all panel users. After applying it, the assistant checks both the saved setting and the palette on the page.

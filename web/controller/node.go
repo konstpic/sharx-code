@@ -39,6 +39,9 @@ func NewNodeController(g *gin.RouterGroup) *NodeController {
 
 // initRouter initializes the routes for node-related operations.
 func (a *NodeController) initRouter(g *gin.RouterGroup) {
+	// Client statistics uses the local column in standalone mode.
+	g.GET("/client-traffic-per-node", a.getClientTrafficPerNode)
+	g.Use(requireMultiNode)
 	g.GET("/traffic-history/:id", a.getTrafficHistory)
 	g.GET("/list", a.getNodes)
 	g.GET("/get/:id", a.getNode)
@@ -62,7 +65,6 @@ func (a *NodeController) initRouter(g *gin.RouterGroup) {
 	g.POST("/restartAmneziaWg/:id", a.restartAmneziaWgOnNode)
 	g.GET("/secret", a.getPairingSecret) // Panel-wide SECRET_KEY for node docker-compose
 	g.GET("/geography", a.getNodesGeography)
-	g.GET("/client-traffic-per-node", a.getClientTrafficPerNode)
 	g.POST("/ssh-hostkey", a.probeSSHHostKey)
 	g.POST("/ssh-provision", a.startNodeSSHProvision)
 	g.GET("/ssh-provision-status/:taskId", a.getNodeSSHProvisionStatus)
@@ -281,22 +283,16 @@ func (a *NodeController) addNode(c *gin.Context) {
 
 	a.broadcastNodesUpdate()
 
-	settingService := service.SettingService{}
-	multiMode, err := settingService.GetMultiNodeMode()
-	if err == nil && multiMode {
-		tgbotService := service.Tgbot{}
-		if tgbotService.IsRunning() {
-			msg := fmt.Sprintf("✅ <b>Node Registered Successfully</b>\n\n"+
-				"<b>Name:</b> %s\n"+
-				"<b>Address:</b> %s\n"+
-				"<b>Status:</b> %s\n"+
-				"<b>Time:</b> %s",
-				node.Name,
-				node.Address,
-				node.Status,
-				time.Now().Format("2006-01-02 15:04:05"))
-			tgbotService.SendMsgToTgbotAdmins(msg)
-		}
+	tgbotService := service.Tgbot{}
+	if tgbotService.IsRunning() {
+		msg := fmt.Sprintf("✅ <b>Node Registered Successfully</b>\n\n"+
+			"<b>Name:</b> %s\n"+
+			"<b>Address:</b> %s\n"+
+			"<b>Status:</b> %s\n"+
+			"<b>Time:</b> %s",
+			node.Name, node.Address, node.Status,
+			time.Now().Format("2006-01-02 15:04:05"))
+		tgbotService.SendMsgToTgbotAdmins(msg)
 	}
 
 	logger.Infof("[Node: %s] Node added successfully", node.Name)

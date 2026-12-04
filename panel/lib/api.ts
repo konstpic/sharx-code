@@ -39,15 +39,15 @@ api.interceptors.response.use(
         window.location.reload();
       }
     }
-    // A refusal by access control (403) carries the usual `{success:false,msg}` body. Resolving it lets every existing
-    // `if (!r.success) toast.error(r.msg)` show the reason instead of ending in an unhandled promise rejection.
-    if (
-      error.response?.status === 403 &&
-      error.response.data &&
-      typeof error.response.data === "object" &&
-      (error.response.data as { success?: unknown }).success === false
-    ) {
-      return Promise.resolve(error.response);
+    // Surface expected API refusals through the same success/msg contract as other panel actions.
+    const response = error.response;
+    const refusal = response?.data as { success?: boolean; code?: string } | null;
+    if (response?.status === 409 && refusal?.code === "multi_node_disabled") {
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("sharx:multi-node-disabled"));
+      return Promise.resolve(response);
+    }
+    if (response?.status === 403 && refusal?.success === false) {
+      return Promise.resolve(response);
     }
     return Promise.reject(error);
   }
