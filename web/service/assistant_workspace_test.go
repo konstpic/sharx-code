@@ -123,3 +123,22 @@ func TestAssistantReadsRelatedSettingsWithoutDisclosingOtherValues(t *testing.T)
 		t.Fatal("sensitive key exposed")
 	}
 }
+
+func TestAssistantRecognizesVisibleFormAndStopsAtOperatorHandoff(t *testing.T) {
+	const goal = "Открой форму добавления группы, чтобы я мог ввести название"
+	screen := AssistantScreen{Page: "groups", Controls: []string{"button · Назад", "open-create · Добавить группу"}}
+	if !assistantOpenForm.MatchString(goal) || requestedFormOpener(goal, screen, map[int]bool{2: true}) != 2 {
+		t.Fatal("available editor was missed")
+	}
+	screen.Controls = append(screen.Controls, "open-create · Другой объект")
+	if requestedFormOpener(goal, screen, map[int]bool{2: true, 3: true}) != 0 {
+		t.Fatal("guessed ambiguous editor")
+	}
+	msg := "Continue the original request from the current screen. Never repeat a previous form action.\nOriginal request: " + goal + "\nBrowser steps: Добавить группу"
+	if !reachedAssistantForm(msg, "Добавить группу") || reachedAssistantForm(msg, "") || reachedAssistantForm(msg, "Другой объект") {
+		t.Fatal("failed to verify the native dialog")
+	}
+	if reachedAssistantForm(strings.Replace(msg, goal, "Открой форму добавления группы и заполни название", 1), "Добавить группу") {
+		t.Fatal("stopped while requested form changes remained")
+	}
+}

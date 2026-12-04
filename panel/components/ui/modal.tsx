@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useId, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -42,6 +42,7 @@ export function Modal({
 }: ModalProps) {
   const { t } = useTranslation();
   const reduceMotion = useReducedMotion();
+  const titleId = useId();
   useEffect(() => {
     if (!open || !closeOnEscape) return;
     const onKey = (e: KeyboardEvent) => {
@@ -82,6 +83,7 @@ export function Modal({
           />
           <motion.div
             role="dialog"
+            aria-labelledby={title != null ? titleId : undefined}
             onClick={(e) => e.stopPropagation()}
             className={`relative z-10 flex max-h-[min(90vh,900px)] w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-2xl ${dialogClassName ?? ""}`}
             style={{ maxWidth: w }}
@@ -92,7 +94,7 @@ export function Modal({
           >
             {(title != null || closable) && (
               <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
-                <div className="min-w-0 text-lg font-semibold text-[var(--fg)]">{title}</div>
+                <div id={titleId} className="min-w-0 text-lg font-semibold text-[var(--fg)]">{title}</div>
                 {closable ? (
                   <Button
                     variant="ghost"

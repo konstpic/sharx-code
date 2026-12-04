@@ -60,29 +60,54 @@ const ordinaryPages = new Set([
 ]);
 const navigationKey =
   /^(?:back|close|cancel|search|filter|expand|collapse|info|pages\.help\.sectionAbout)$/;
-// Each of these actions opens a native editor. Separate controls perform its save or installation.
-const openEditorKeys: Record<string, readonly string[]> = {
-  groups: ["pages.groups.addGroup", "pages.groups.editGroup"],
-  bundles: ["pages.bundles.add", "pages.bundles.editTitle", "edit"],
-  hosts: ["pages.hosts.addHost", "pages.hosts.editHost", "edit"],
-  clients: ["pages.clients.addClient", "pages.clients.editClient"],
-  inbounds: ["pages.inbounds.addInbound", "pages.inbounds.editInbound"],
-  nodes: ["pages.nodes.addNode", "pages.nodes.editNode"],
-  "nodes/balancers": ["pages.balancers.add", "pages.balancers.addPool", "edit"],
-  access: [
-    "rbac.addUser",
-    "rbac.editUser",
-    "rbac.addRole",
-    "rbac.orgs.add",
-    "rbac.orgs.edit",
-  ],
-  "xray-core-config-profiles": [
-    "pages.xrayCoreConfigProfiles.addProfile",
-    "pages.xrayCoreConfigProfiles.editProfile",
-    "edit",
-  ],
-  xray: ["pages.xray.openCoreProfiles", "pages.xray.outbound.add"],
+// These native buttons open editors. The separate Create/Save buttons in their dialogs
+// remain ordinary controls and are never described to the planner as opening a form.
+type EditorAction = "open-create" | "open-edit";
+const editorKeys: Record<string, { create: string[]; edit: string[] }> = {
+  groups: {
+    create: ["pages.groups.addGroup"],
+    edit: ["pages.groups.editGroup"],
+  },
+  bundles: {
+    create: ["pages.bundles.add"],
+    edit: ["pages.bundles.editTitle", "edit"],
+  },
+  hosts: {
+    create: ["pages.hosts.addHost"],
+    edit: ["pages.hosts.editHost", "edit"],
+  },
+  clients: {
+    create: ["pages.clients.addClient"],
+    edit: ["pages.clients.editClient"],
+  },
+  inbounds: {
+    create: ["pages.inbounds.addInbound"],
+    edit: ["pages.inbounds.editInbound"],
+  },
+  nodes: { create: ["pages.nodes.addNode"], edit: ["pages.nodes.editNode"] },
+  "nodes/balancers": {
+    create: ["pages.balancers.add", "pages.balancers.addPool"],
+    edit: ["edit"],
+  },
+  access: {
+    create: ["rbac.addUser", "rbac.addRole", "rbac.orgs.add"],
+    edit: ["rbac.editUser", "rbac.orgs.edit"],
+  },
+  "xray-core-config-profiles": {
+    create: ["pages.xrayCoreConfigProfiles.addProfile"],
+    edit: ["pages.xrayCoreConfigProfiles.editProfile", "edit"],
+  },
 };
+
+export function assistantEditorAction(
+  page: string,
+  keys: string[],
+): EditorAction | undefined {
+  const editors = editorKeys[page];
+  if (!editors) return;
+  if (keys.some((key) => editors.create.includes(key))) return "open-create";
+  if (keys.some((key) => editors.edit.includes(key))) return "open-edit";
+}
 const ordinaryFormTitles = new Set([
   "pages.groups.addGroup",
   "pages.bundles.add",
@@ -110,6 +135,7 @@ type Entry = {
   element: NativeControl;
   label: string;
   kind: Kind;
+  editor?: EditorAction;
   choices: string[];
   terminal: boolean;
 };
@@ -118,7 +144,12 @@ export type AssistantCapture = {
   root: Element | null;
   location: string;
   entries: Entry[];
-  screen: { page: string; pages: string[]; controls: string[] };
+  screen: {
+    page: string;
+    pages: string[];
+    controls: string[];
+    dialog?: string;
+  };
 };
 type Labels = ReturnType<typeof assistantLabels>;
 
@@ -147,7 +178,10 @@ function knownLabel(element: NativeControl, labels: Labels) {
   const labelledBy = element.getAttribute("aria-labelledby");
   if (labelledBy)
     candidates.push(document.getElementById(labelledBy)?.textContent ?? null);
-  if (!(element instanceof HTMLButtonElement) && element.previousElementSibling?.matches("label")) {
+  if (
+    !(element instanceof HTMLButtonElement) &&
+    element.previousElementSibling?.matches("label")
+  ) {
     candidates.push(element.previousElementSibling.textContent);
   }
   const ownLabel = element.labels?.[0];
@@ -200,7 +234,7 @@ function controlDescription(entry: Entry) {
   const options = entry.choices.length
     ? " (" + entry.choices.join(" / ") + ")"
     : "";
-  return entry.kind + " · " + entry.label + options;
+  return (entry.editor ?? entry.kind) + " · " + entry.label + options;
 }
 
 export function captureAssistantScreen(
@@ -211,6 +245,7 @@ export function captureAssistantScreen(
   const root = nativeRoot();
   const available = assistantPages(pages);
   const entries: Entry[] = [];
+  let dialogTitle: string | undefined;
   if (root && page && available.includes(page)) {
     const elements = root.querySelectorAll<NativeControl>(
       "button,input,textarea,select",
@@ -218,9 +253,17 @@ export function captureAssistantScreen(
     const dialog = root.matches('[role="dialog"]');
     // A native modal containing code, credentials or uploads is handed back intact.
     // Generic "Save" buttons have no stable target outside explicitly identified native forms.
-    const title =
-      root.firstElementChild?.firstElementChild?.textContent?.trim() ?? "";
-    const formKeys = dialog ? (labels.get(title) ?? []) : [];
+    if (dialog) {
+      const byId = root.getAttribute("aria-labelledby");
+      const titles = [
+        root.getAttribute("aria-label"),
+        byId && document.getElementById(byId)?.textContent,
+      ];
+      dialogTitle = titles
+        .map((title) => title?.trim())
+        .find((title) => !!title && labels.has(title));
+    }
+    const formKeys = dialogTitle ? labels.get(dialogTitle)! : [];
     const editableForm =
       ordinaryPages.has(page) &&
       formKeys.some((key) => ordinaryFormTitles.has(key));
@@ -242,6 +285,7 @@ export function captureAssistantScreen(
       if (!label) continue;
       const keys = labels.get(label)!;
       let kind: Kind = "manual";
+      let editor: EditorAction | undefined;
       let choices: string[] = [];
       let terminal = false;
       if (element instanceof HTMLButtonElement) {
@@ -253,11 +297,21 @@ export function captureAssistantScreen(
         const tab =
           element.getAttribute("role") === "tab" &&
           !!element.closest('[role="tablist"]');
-        const openEditor =
-          !dialog && keys.some((key) => openEditorKeys[page]?.includes(key));
+        const openEditor = !dialog
+          ? assistantEditorAction(page, keys)
+          : undefined;
+        const xrayControl =
+          !dialog &&
+          page === "xray" &&
+          keys.some((key) =>
+            ["pages.xray.openCoreProfiles", "pages.xray.outbound.add"].includes(
+              key,
+            ),
+          );
         const navigation =
           tab ||
           openEditor ||
+          xrayControl ||
           (keys.some((key) => navigationKey.test(key)) &&
             !element.closest('tr,[role="row"]'));
         if (
@@ -273,6 +327,7 @@ export function captureAssistantScreen(
           !element.closest("a")
         ) {
           kind = "button";
+          editor = openEditor;
           terminal =
             submit ||
             keys.some((key) => ["close", "cancel", "back"].includes(key));
@@ -298,7 +353,7 @@ export function captureAssistantScreen(
           kind = "field";
         }
       }
-      entries.push({ element, kind, label, choices, terminal });
+      entries.push({ element, kind, label, editor, choices, terminal });
     }
   }
   // An indistinguishable per-row Edit button could refer to a different customer after sorting.
@@ -321,6 +376,7 @@ export function captureAssistantScreen(
     screen: {
       page,
       pages: available,
+      dialog: dialogTitle,
       controls: bounded.map(controlDescription),
     },
   };
@@ -336,6 +392,7 @@ export function sameAssistantControl(
     !selected ||
     before.root !== now.root ||
     before.page !== now.page ||
+    before.screen.dialog !== now.screen.dialog ||
     before.location !== now.location
   )
     return false;

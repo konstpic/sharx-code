@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import {
+  assistantEditorAction,
+  captureAssistantScreen,
   assistantFieldValue,
   assistantLabels,
   assistantPage,
@@ -99,4 +101,77 @@ it("binds by the original native element, modal and location rather than reusing
     ),
   ).toBe(false);
   expect(sameAssistantControl(first, make(), 3)).toBe(false);
+});
+
+it("distinguishes opening a known editor from saving it or adding an outbound draft", () => {
+  expect(assistantEditorAction("groups", ["pages.groups.addGroup"])).toBe(
+    "open-create",
+  );
+  expect(assistantEditorAction("groups", ["pages.groups.editGroup"])).toBe(
+    "open-edit",
+  );
+  expect(assistantEditorAction("groups", ["create"])).toBeUndefined();
+  expect(
+    assistantEditorAction("groups", ["pages.nodes.addNode"]),
+  ).toBeUndefined();
+  expect(
+    assistantEditorAction("xray", ["pages.xray.outbound.add"]),
+  ).toBeUndefined();
+});
+
+it("reports the observed localized dialog and keeps its submit button distinct from its opener", () => {
+  class Button {
+    constructor(public textContent: string) {}
+    closest() {
+      return null;
+    }
+    matches() {
+      return false;
+    }
+    getAttribute() {
+      return null;
+    }
+    getClientRects() {
+      return [1];
+    }
+  }
+  let dialog = false;
+  let title = "Добавить группу";
+  let buttons = [new Button("Добавить группу")];
+  const root = {
+    matches: () => dialog,
+    closest: () => null,
+    getAttribute: (attr: string) => attr === "aria-labelledby" ? "editor-title" : null,
+    getClientRects: () => [1],
+    querySelectorAll: (selector: string) =>
+      selector === "button,input,textarea,select" ? buttons : [],
+  };
+  vi.stubGlobal("window", {
+    location: { pathname: "/panel/groups/", href: "/panel/groups/" },
+    getComputedStyle: () => ({ visibility: "visible", display: "block" }),
+  });
+  vi.stubGlobal("document", {
+    getElementById: (id: string) => id === "editor-title" ? { textContent: title } : null,
+    querySelectorAll: () => (dialog ? [root] : []),
+    querySelector: () => root,
+  });
+  vi.stubGlobal("HTMLButtonElement", Button);
+  vi.stubGlobal("HTMLInputElement", class {});
+  const labels = assistantLabels([
+    { "pages.groups.addGroup": "Добавить группу", create: "Создать" },
+  ]);
+  const capture = () => captureAssistantScreen(["groups"], labels);
+  const closed = capture();
+  expect(closed.screen.dialog).toBeUndefined();
+  expect(closed.screen.controls).toEqual(["open-create · Добавить группу"]);
+  expect(closed.entries[0].kind).toBe("button");
+  dialog = true;
+  buttons = [new Button("Создать")];
+  expect(capture().screen).toMatchObject({
+    dialog: "Добавить группу",
+    controls: ["button · Создать"],
+  });
+  title = "Private customer name";
+  expect(capture().screen.dialog).toBeUndefined();
+  expect(capture().screen.controls).toEqual(["manual · Создать"]);
 });

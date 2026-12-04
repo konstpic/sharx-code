@@ -160,6 +160,7 @@ func assistantModeImpact(ctx context.Context, owner int, lang string) (string, e
 
 type AssistantScreen struct {
 	Page     string   `json:"page"`
+	Dialog   string   `json:"dialog,omitempty"`
 	Pages    []string `json:"pages,omitempty"`
 	Controls []string `json:"controls,omitempty"`
 }
@@ -197,7 +198,7 @@ func assistantControlLabel(control string) string {
 }
 
 func (s AssistantScreen) valid() bool {
-	if s.Page != "" && !slices.Contains(panelPages, s.Page) || len(s.Pages) > 40 || len(s.Controls) > 90 {
+	if s.Page != "" && !slices.Contains(panelPages, s.Page) || len(s.Dialog) > 240 || strings.ContainsAny(s.Dialog, "\r\n") || len(s.Pages) > 40 || len(s.Controls) > 90 {
 		return false
 	}
 	for _, p := range s.Pages {

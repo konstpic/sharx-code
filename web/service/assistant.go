@@ -178,11 +178,11 @@ type AssistantMessage struct {
 	Content string `json:"content"`
 }
 type assistantDecision struct {
-	Page    string `json:"page,omitempty"`
-	Setting string `json:"setting,omitempty"`
+	Page    string   `json:"page,omitempty"`
+	Setting string   `json:"setting,omitempty"`
 	Keys    []string `json:"keys,omitempty"`
-	Control int    `json:"control,omitempty"`
-	Value   string `json:"value,omitempty"`
+	Control int      `json:"control,omitempty"`
+	Value   string   `json:"value,omitempty"`
 
 	Reads    []assistantRead `json:"reads"`
 	Topics   []string        `json:"topics"`
@@ -342,6 +342,9 @@ func (a *Assistant) Chat(ctx context.Context, actor, owner int, history []Assist
 	}
 	defer done()
 	latest := history[len(history)-1].Content
+	if reachedAssistantForm(latest, screen.Dialog) {
+		return AssistantReply{Text: assistantText(lang, "Открыта форма", "Opened form") + " · " + screen.Dialog}, nil
+	}
 	if assistantLoggingQuestion.MatchString(strings.TrimSpace(latest)) {
 		return assistantLoggingReport(ctx, owner, lang, latest)
 	}
@@ -421,6 +424,10 @@ func (a *Assistant) Chat(ctx context.Context, actor, owner int, history []Assist
 	if assistantModeTopic.MatchString(latest) {
 		prompt.header += "\nThe operator refers to global architecture. Inspect multiNodeMode for state, use impact for consequences, or propose set_setting for an explicit change."
 	}
+	openForm := assistantOpenForm.MatchString(latest)
+	if openForm {
+		prompt.header += "\nThe operator requested a native form. On its page choose its numbered open-create/open-edit control. On another page use inspect_page to reach it. Opening the form does not need a name for a new record."
+	}
 	compact := false
 	for turn := 0; turn < 4; turn++ {
 		msgs, shownControls := prompt.messages(compact)
@@ -489,6 +496,22 @@ func (a *Assistant) Chat(ctx context.Context, actor, owner int, history []Assist
 			if wrongProtocol {
 				reconsider("Use the requested protocol via its native form on inbounds. Do not substitute VLESS or Shadowsocks")
 				continue
+			}
+		}
+		if openForm && d.Kind == "plan" && !assistantMoreFormActions.MatchString(latest) {
+			reconsider("Opening a native editor does not create its record. Choose inspect_page or the visible editor control and leave the fields to the operator")
+			continue
+		}
+		if openForm && (d.Kind == "navigate" || d.Kind == "inspect_page") {
+			if d.Page == screen.Page {
+				index := requestedFormOpener(latest, screen, shownControls)
+				if index == 0 {
+					reconsider("The operator asked to open a form, and its page is already visible. Select the matching numbered editor control; clarify if there is no unique match")
+					continue
+				}
+				d = assistantDecision{Kind: "control", Control: index}
+			} else {
+				d.Kind = "inspect_page"
 			}
 		}
 		switch d.Kind {

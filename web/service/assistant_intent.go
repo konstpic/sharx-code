@@ -19,6 +19,42 @@ var assistantExplicitPage = regexp.MustCompile(`(?i)(?:открой|перейд
 var assistantNodeMenuWhy = regexp.MustCompile(`(?i)(?:почему|куда (?:дел|проп)|why|where).*(?:нод|worker|nodes)|(?:нод|workers?|nodes)\W.*(?:не видно|пропал|missing)`)
 var assistantMenuVisibility = regexp.MustCompile(`(?i)(?:меню|раздел|страниц|вкладк|видн|пропал|исчез|скрыт|menu|page|tab|missing|visible)`)
 var assistantExpiryClock = regexp.MustCompile(`(?i)(?:[0-2]?[0-9]:[0-5][0-9]|в (?:полночь|полдень|[0-2]?[0-9] (?:утра|вечера|час))|noon|midnight|[0-9] ?(?:am|pm)|(?:с (?:этого|текущего) момента|from now))`)
+var assistantOpenForm = regexp.MustCompile(`(?i)(?:открой(?:те)?|покажи(?:те)?|открыть|open|show)\s+[^.!?\n]{0,100}(?:форм[уаеы]|окно|мастер|form|dialog|editor|wizard)`)
+var assistantCreateForm = regexp.MustCompile(`(?i)добавлен|создани|нов(?:ой|ого|ую)|creat|\badd\b|\bnew\b`)
+var assistantEditForm = regexp.MustCompile(`(?i)редактир|изменени|\bedit(?:ing)?\b`)
+var assistantMoreFormActions = regexp.MustCompile(`(?i)(?:и|затем|потом|and|then)[ ,]+(?:заполни|сохрани|создай|отправь|выбери|введи|fill|save|submit|enter|select|type|create)`)
+
+func requestedFormOpener(goal string, screen AssistantScreen, shown map[int]bool) int {
+	prefix := "open-create · "
+	if assistantEditForm.MatchString(goal) {
+		prefix = "open-edit · "
+	} else if !assistantCreateForm.MatchString(goal) {
+		return 0
+	}
+	index := 0
+	for i, control := range screen.Controls {
+		if shown[i+1] && strings.HasPrefix(control, prefix) {
+			if index != 0 {
+				return 0
+			}
+			index = i + 1
+		}
+	}
+	return index
+}
+
+// The browser sends a new snapshot after a native click. A matching visible
+// dialog meets an open-only goal; leave its fields to the operator.
+func reachedAssistantForm(message, dialog string) bool {
+	if dialog == "" || !strings.HasPrefix(message, "Continue the original request from the current screen.") {
+		return false
+	}
+	_, rest, ok := strings.Cut(message, "\nOriginal request: ")
+	goal, trace, complete := strings.Cut(rest, "\nBrowser steps: ")
+	return ok && complete && assistantOpenForm.MatchString(goal) && !assistantMoreFormActions.MatchString(goal) &&
+		(trace == dialog || strings.HasSuffix(trace, " → "+dialog))
+}
+
 var otherAssistantCore = regexp.MustCompile(`(?i)\b(?:amneziawg|awg|telemt|mtproto)\b|(?:амнезия|телемт)`)
 
 var assistantReferenceNames = func() map[string]*regexp.Regexp {

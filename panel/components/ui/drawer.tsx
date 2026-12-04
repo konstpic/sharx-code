@@ -1,7 +1,7 @@
 "use client";
 
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useId, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -35,6 +35,7 @@ export function Drawer({
 }: DrawerProps) {
   const { t } = useTranslation();
   const reduceMotion = useReducedMotion();
+  const titleId = useId();
 
   useEffect(() => {
     if (!open || !closeOnEscape) return;
@@ -74,6 +75,7 @@ export function Drawer({
           />
           <motion.div
             role="dialog"
+            aria-labelledby={title != null ? titleId : undefined}
             aria-modal="true"
             onClick={(e) => e.stopPropagation()}
             className="absolute inset-y-0 right-0 flex max-h-[100dvh] w-full flex-col overflow-hidden border-l border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-2xl"
@@ -85,7 +87,7 @@ export function Drawer({
           >
             {(title != null || closable) && (
               <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
-                <div className="min-w-0 text-lg font-semibold text-[var(--fg)]">
+                <div id={titleId} className="min-w-0 text-lg font-semibold text-[var(--fg)]">
                   {title}
                 </div>
                 {closable ? (
