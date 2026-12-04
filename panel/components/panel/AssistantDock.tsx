@@ -170,6 +170,7 @@ const stepPages: Record<string, string> = {
   check_balancer: "nodes/balancers",
   check_node: "nodes",
   verify_proxy: "inbounds",
+  measure_tunnel: "inbounds",
 };
 
 const resourcePages: Record<string, string> = {
@@ -1275,7 +1276,9 @@ export function AssistantDock({
                                       defaultValue: k,
                                     }) +
                                     " " +
-                                    (v === 0 ||
+                                    (k === "purpose" && s.tool === "measure_tunnel"
+                                      ? t("assistant.measurement." + String(v))
+                                      : (v === 0 && k !== "intervalMs") ||
                                     (Array.isArray(v) && v.includes(0))
                                       ? t("assistant.previousStep")
                                       : Array.isArray(v)
@@ -1285,7 +1288,7 @@ export function AssistantDock({
                                 .join(" · ")}
                         </div>
                         {r && (
-                          <p className="break-words">
+                          <p className="whitespace-pre-line break-words">
                             {r.id ? "#" + r.id + " · " : ""}
                             {s.tool === "add_routing_rule"
                               ? routingResult(r.detail, t)

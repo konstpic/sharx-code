@@ -6400,6 +6400,7 @@ workers_acknowledged = "Workers that acknowledged application: {{.Workers}}."
 no_assigned_workers = "This profile has no assigned workers."
 
 [assistant.tools]
+measure_tunnel = "Measure tunnel quality with a series of HTTPS requests"
 set_core_parameter = "Update inbound core parameter"
 create_empty_org = "Create an empty organization"
 create_empty_role = "Create an empty unassigned role"
@@ -6419,6 +6420,9 @@ add_routing_rule = "Add Xray routing rule"
 show_subscription = "Get client subscription link"
 
 [assistant.fields]
+purpose = "Measurement"
+attemptCount = "Attempts"
+intervalMs = "Pause, ms"
 geoId = "Geo revision"
 outboundId = "Outbound"
 poolId = "Pool"
@@ -6451,3 +6455,7 @@ hwidEnabled = "HWID limit enabled"
 maxHwid = "Maximum devices"
 ipLimitEnabled = "IP limit enabled"
 maxIPs = "Maximum simultaneous IPs"
+
+[assistant.measurement]
+baseline = "Baseline"
+recheck = "Recheck"

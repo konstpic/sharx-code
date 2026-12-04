@@ -178,6 +178,7 @@ var assistantTools = map[string]struct{ fields, creates string }{
 	"check_node":            {"nodeId", ""},
 	"check_balancer":        {"balancerId", ""},
 	"verify_proxy":          {"inboundId clientId nodeId", ""},
+	"measure_tunnel":        {"inboundId clientId nodeId purpose attemptCount intervalMs", ""},
 	"show_subscription":     {"clientId", ""},
 }
 
@@ -399,7 +400,10 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 			if err = ref("balancers", s.BalancerID); err == nil {
 				err = ref("inbounds", s.InboundID)
 			}
-		case "verify_proxy":
+		case "measure_tunnel", "verify_proxy":
+			if s.Tool == "measure_tunnel" && !validMeasurementStep(s) {
+				return errors.New("Choose a tunnel measurement series through the panel")
+			}
 			if err = ref("inbounds", s.InboundID); err == nil {
 				err = ref("clients", s.ClientID)
 			}
@@ -442,7 +446,7 @@ func assistantPort(s AssistantStep) error {
 }
 
 func (a *Assistant) Step(ctx context.Context, actor int, id string, index int) (AssistantResult, bool, error) {
-	ctx, done, err := a.begin(ctx, true)
+	ctx, done, err := a.beginWork(ctx, true, actor, id, index)
 	if err != nil {
 		return AssistantResult{}, false, err
 	}
@@ -507,7 +511,9 @@ func (a *Assistant) Step(ctx context.Context, actor int, id string, index int) (
 		result.Error = true
 		result.Detail = err.Error()
 	}
+	a.mu.Lock()
 	p.Results = append(p.Results, result)
+	a.mu.Unlock()
 	return result, true, nil
 }
 
@@ -812,6 +818,8 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 		}
 		data, _ := json.Marshal(v)
 		return id, string(data), nil
+	case "measure_tunnel":
+		return executeTunnelMeasurement(ctx, owner, s, assistantProbeSeries)
 	case "verify_proxy":
 		elapsed, err := assistantProbe(ctx, owner, s)
 		if err != nil {

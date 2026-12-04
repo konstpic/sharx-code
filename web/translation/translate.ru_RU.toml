@@ -6837,6 +6837,7 @@ workers_acknowledged = "Применение подтвердили ноды: {{
 no_assigned_workers = "Этому профилю ещё не назначены ноды."
 
 [assistant.tools]
+measure_tunnel = "Измерить качество туннеля серией HTTPS-запросов"
 set_core_parameter = "Изменить параметр ядра подключения"
 create_empty_org = "Создать пустую организацию"
 create_empty_role = "Создать пустую роль без назначений"
@@ -6856,6 +6857,9 @@ add_routing_rule = "Добавить правило маршрутизации X
 show_subscription = "Получить ссылку подписки клиента"
 
 [assistant.fields]
+purpose = "Тип замера"
+attemptCount = "Попыток"
+intervalMs = "Пауза, мс"
 geoId = "Ревизия геофайла"
 outboundId = "Исходящее подключение"
 poolId = "Пул"
@@ -6888,3 +6892,7 @@ hwidEnabled = "Ограничение по HWID включено"
 maxHwid = "Максимум устройств"
 ipLimitEnabled = "Ограничение по IP включено"
 maxIPs = "Максимум одновременных IP"
+
+[assistant.measurement]
+baseline = "Базовый"
+recheck = "Повторный"

@@ -163,9 +163,7 @@ func (a *Assistant) Configure(cfg AssistantConfig, key *string) error {
 	if err = (&SettingService{}).setString("assistantProvider", string(b)); err != nil {
 		return err
 	}
-	if a.cancel != nil {
-		a.cancel()
-	}
+	a.cancelActiveRequests()
 	a.plans = nil
 	a.local.stop()
 	on, err := a.Enabled()

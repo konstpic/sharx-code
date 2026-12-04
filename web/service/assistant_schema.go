@@ -49,6 +49,8 @@ func assistantSchemaFor(only []string, allowPrepared ...bool) map[string]any {
 	columns["outboundTag"], columns["balancerTag"] = str, str
 	columns["apply"] = map[string]any{"type": "boolean"}
 	for _, name := range toolNames {
+		// Measurement traffic requires an explicit operator request with pinned resources.
+		if name == "measure_tunnel" { continue }
 		if name == "register_worker" && (len(allowPrepared) == 0 || !allowPrepared[0]) {
 			continue
 		}

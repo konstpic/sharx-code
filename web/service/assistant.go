@@ -19,6 +19,12 @@ import (
 )
 
 type AssistantStep struct {
+	MeasurementPurpose  string `json:"purpose,omitempty"`
+	AttemptCount        int    `json:"attemptCount,omitempty"`
+	IntervalMs          int    `json:"intervalMs,omitempty"`
+	measurementKey      string
+	measurementTarget   string
+	measurementLang     string
 	grafanaDraftVersion string
 	HostID              int    `json:"hostId,omitempty"`
 	Setting             string `json:"setting,omitempty"`
@@ -85,12 +91,15 @@ type AssistantPlan struct {
 
 // Plans are short-lived and belong to the authenticated operator. No background loop, inference or polling.
 type Assistant struct {
-	questions map[string]assistantPendingQuestion
-	mu        sync.Mutex
-	plans     map[string]*AssistantPlan
-	busy      bool
-	cancel    context.CancelFunc
-	local     assistantLocal
+	questions         map[string]assistantPendingQuestion
+	mu                sync.Mutex
+	plans             map[string]*AssistantPlan
+	busy              bool
+	activeStepPlan    string
+	measurementPlan   string
+	measurementCancel context.CancelFunc
+	cancel            context.CancelFunc
+	local             assistantLocal
 }
 
 func (a *Assistant) Enabled() (bool, error) { return (&SettingService{}).getBool("assistantEnabled") }
@@ -105,9 +114,7 @@ func (a *Assistant) Enable(on bool) error {
 		return err
 	}
 	if !on {
-		if a.cancel != nil {
-			a.cancel()
-		}
+		a.cancelActiveRequests()
 		a.plans = nil
 		a.questions = nil
 		a.local.stop()
@@ -116,7 +123,22 @@ func (a *Assistant) Enable(on bool) error {
 	}
 	return nil
 }
+
+// Caller holds a.mu.
+func (a *Assistant) cancelActiveRequests() {
+	if a.cancel != nil {
+		a.cancel()
+	}
+	if a.measurementCancel != nil {
+		a.measurementCancel()
+	}
+}
+
 func (a *Assistant) begin(ctx context.Context, requireEnabled bool) (context.Context, func(), error) {
+	return a.beginWork(ctx, requireEnabled, 0, "", -1)
+}
+
+func (a *Assistant) beginWork(ctx context.Context, requireEnabled bool, actor int, planID string, index int) (context.Context, func(), error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	on, err := a.Enabled()
@@ -126,13 +148,29 @@ func (a *Assistant) begin(ctx context.Context, requireEnabled bool) (context.Con
 	if requireEnabled && !on {
 		return nil, nil, errors.New("Assistant is disabled")
 	}
-	if a.busy {
+	p := a.plans[planID]
+	measurement := p != nil && p.actor == actor && index >= 0 && index < len(p.Steps) && p.Steps[index].Tool == "measure_tunnel" && time.Now().Before(p.expires)
+	// Measurements can wait through several network timeouts. Reserve a single
+	// independent slot, serializing steps of the same plan across both slots.
+	if (planID != "" && (a.measurementPlan == planID || a.activeStepPlan == planID)) || (measurement && a.measurementCancel != nil) || (!measurement && a.busy) {
 		return nil, nil, errors.New("Assistant is busy. Retry when the current request finishes")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	a.busy = true
-	a.cancel = cancel
-	return ctx, func() { cancel(); a.mu.Lock(); a.busy = false; a.cancel = nil; a.mu.Unlock() }, nil
+	if measurement {
+		a.measurementPlan, a.measurementCancel = planID, cancel
+	} else {
+		a.activeStepPlan, a.busy, a.cancel = planID, true, cancel
+	}
+	return ctx, func() {
+		cancel()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if measurement {
+			a.measurementPlan, a.measurementCancel = "", nil
+		} else {
+			a.activeStepPlan, a.busy, a.cancel = "", false, nil
+		}
+	}, nil
 }
 
 type assistantResource struct {
@@ -227,7 +265,7 @@ type assistantDecision struct {
 	Steps    []AssistantStep `json:"steps"`
 }
 type AssistantReply struct {
- SubscriptionText string `json:"subscriptionText,omitempty"`
+	SubscriptionText     string                     `json:"subscriptionText,omitempty"`
 	Dashboard            *AssistantDashboardCommand `json:"dashboard,omitempty"`
 	SubscriptionClientID int                        `json:"subscriptionClientId,omitempty"`
 	Question             *AssistantQuestion         `json:"question,omitempty"`
@@ -426,7 +464,9 @@ func (a *Assistant) Chat(ctx context.Context, actor, owner int, history []Assist
 	if r, handled, err := assistantClientFilterVisibility(ctx, actor, nativeGoal, screen, lang); handled {
 		return r, err
 	}
-	if r, handled := assistantSubscriptionText(nativeGoal, screen, lang); handled { return r, nil }
+	if r, handled := assistantSubscriptionText(nativeGoal, screen, lang); handled {
+		return r, nil
+	}
 	boardTask := dashboardIntent(nativeGoal, screen)
 	if boardTask && screen.Page != "dashboard" {
 		return AssistantReply{Page: "dashboard", Inspect: true, Text: assistantPageName(lang, "dashboard")}, nil
@@ -460,7 +500,10 @@ func (a *Assistant) Chat(ctx context.Context, actor, owner int, history []Assist
 		}
 		return v.summary(lang, routingStart(routeGoal)), nil
 	}
-	if r, handled, e := a.tunnelProbeRequest(ctx,actor,owner,state.goal,lang); handled {
+	if r, handled, e := a.tunnelMeasurementRequest(ctx, actor, owner, state, lang); handled {
+		return r, e
+	}
+	if r, handled, e := a.tunnelProbeRequest(ctx, actor, owner, state.goal, lang); handled {
 		return r, e
 	}
 	if r, handled, e := assistantTunnelDiagnostics(ctx, owner, state, lang); handled {

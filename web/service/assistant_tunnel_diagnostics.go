@@ -308,7 +308,11 @@ func tunnelProbeSuggestion(ctx context.Context, owner int, ib model.Inbound, nod
 	if nodeID > 0 {
 		cmd += fmt.Sprintf(assistantText(lang, " на ноде #%d", " on node #%d"), nodeID)
 	}
-	return fmt.Sprintf(assistantText(lang, "Для отдельной проверки отправьте «%s».", "For a separate traffic check, send “%s”."), cmd), nil
+	series := fmt.Sprintf(assistantText(lang, "Сними базовый замер подключения #%d для клиента #%d", "Record a baseline measurement for inbound #%d for client #%d"), ib.Id, clientID)
+	if nodeID > 0 {
+		series += fmt.Sprintf(assistantText(lang, " на ноде #%d", " on node #%d"), nodeID)
+	}
+	return fmt.Sprintf(assistantText(lang, "Для отдельной проверки отправьте «%s». Для проверки периодических сбоев — «%s».", "For a single traffic check, send “%s”. For intermittent failures, send “%s”."), cmd, series), nil
 }
 
 var tunnelProbeCommand = regexp.MustCompile(`(?i)^\s*(?:проверь\s+(?:реальный\s+)?(?:трафик|https(?:-запрос)?)\s+через\s+подключение|(?:check|test|verify)\s+(?:real\s+)?(?:traffic|https)\s+through\s+(?:the\s+)?inbound)\s*[#№]?\s*([1-9][0-9]*)\s+(?:для\s+клиента|for\s+(?:the\s+)?client)\s*[#№]?\s*([1-9][0-9]*)(?:\s+(?:на\s+ноде|on\s+(?:the\s+)?node)\s*[#№]?\s*([1-9][0-9]*))?[.!]?\s*$`)
@@ -330,6 +334,11 @@ func (a *Assistant) tunnelProbeRequest(ctx context.Context, actor, owner int, go
 	if e1 != nil || e2 != nil || e3 != nil {
 		return AssistantReply{Text: assistantText(lang, "Проверьте ID выбранных объектов.", "Check the selected object IDs.")}, true, nil
 	}
+	return a.tunnelCheckPlan(ctx, actor, owner, AssistantStep{Tool: "verify_proxy", InboundID: ib, ClientID: cl, NodeID: node}, lang)
+}
+
+func (a *Assistant) tunnelCheckPlan(ctx context.Context, actor, owner int, step AssistantStep, lang string) (AssistantReply, bool, error) {
+	ib, cl, node := step.InboundID, step.ClientID, step.NodeID
 	multi, err := (&SettingService{}).GetMultiNodeMode()
 	if err != nil {
 		return AssistantReply{}, true, err
@@ -368,11 +377,20 @@ func (a *Assistant) tunnelProbeRequest(ctx context.Context, actor, owner int, go
 		}
 		node = ids[0]
 	}
-	steps := []AssistantStep{{Tool: "verify_proxy", InboundID: ib, ClientID: cl, NodeID: node}}
+	step.NodeID = node
+	if step.Tool == "measure_tunnel" {
+		if err := prepareMeasurement(ctx, owner, &step, lang); err != nil {
+			return AssistantReply{}, true, err
+		}
+	}
+	steps := []AssistantStep{step}
 	if err := validateAssistantPlan(owner, assistantInventory{Multi: multi}, steps); err != nil {
 		return AssistantReply{}, true, err
 	}
 	reply, err := a.proposal(ctx, actor, owner, lang, steps)
+	if err == nil && step.Tool == "measure_tunnel" {
+		reply.Text += "\n" + measurementPreview(step, lang)
+	}
 	return reply, true, err
 }
 
