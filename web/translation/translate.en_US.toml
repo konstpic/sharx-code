@@ -6400,6 +6400,7 @@ workers_acknowledged = "Workers that acknowledged application: {{.Workers}}."
 no_assigned_workers = "This profile has no assigned workers."
 
 [assistant.tools]
+repair_idle_policy = "Verify and correct the worker idle timeout"
 inspect_connection_path = "Investigate the connection path"
 measure_node_packets = "Measure packet loss and jitter"
 summarize_disconnects = "Explain the disconnects"

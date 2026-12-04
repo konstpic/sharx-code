@@ -326,18 +326,41 @@ func (m *Manager) IsRunning() bool {
 	return m.process != nil && m.process.IsRunning()
 }
 
+// Read only the explicit level-zero policy; defaults depend on the core version.
+func levelZeroConnIdleSeconds(cfg *xray.Config) (int, bool) {
+	if cfg == nil {
+		return 0, false
+	}
+	var policy struct {
+		Levels struct {
+			Zero struct {
+				ConnIdle *uint32 `json:"connIdle"`
+			} `json:"0"`
+		} `json:"levels"`
+	}
+	if json.Unmarshal(cfg.Policy, &policy) != nil || policy.Levels.Zero.ConnIdle == nil {
+		return 0, false
+	}
+	n := int(*policy.Levels.Zero.ConnIdle)
+	return n, n >= 0
+}
+
 // GetStatus returns the current status of XRAY.
 func (m *Manager) GetStatus() map[string]interface{} {
 	m.lock.Lock()
 	defer m.lock.Unlock()
 
+	running := m.process.RunningPID() != 0
 	status := map[string]interface{}{
-		"running": m.process != nil && m.process.IsRunning(),
+		"running": running,
 		"version": "Unknown",
 		"uptime":  0,
 	}
 
-	if m.process != nil && m.process.IsRunning() {
+	if running {
+		if secs, known := levelZeroConnIdleSeconds(m.process.GetConfig()); known {
+			status["xrayLevelZeroConnIdleSeconds"] = secs
+		}
 		status["version"] = m.process.GetVersion()
 		status["uptime"] = m.process.GetUptime()
 	}

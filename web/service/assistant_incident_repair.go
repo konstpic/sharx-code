@@ -15,7 +15,7 @@ import (
 
 func incidentNativeTool(tool string) bool {
 	switch tool {
-	case "inspect_connection_path", "measure_node_packets", "summarize_disconnects", "repair_measured_route":
+	case "inspect_connection_path", "measure_node_packets", "summarize_disconnects", "repair_measured_route", "repair_idle_policy":
 		return true
 	}
 	return false
@@ -154,7 +154,13 @@ func executeIncidentStep(ctx context.Context, owner int, s AssistantStep, prior 
 		lines = append(lines, assistantText(l, "По завершённым сетевым проверкам обрыв не подтверждён. Если он повторится, сообщите название подключения, время и сеть клиента (например, мобильная или домашняя).", "The completed network checks did not confirm a disconnect. If it recurs, provide the connection name, time and the client’s access network (for example mobile or home broadband)."))
 	}
 	r.Detail = strings.Join(lines, "\n")
+	if s.Tool == "repair_idle_policy" {
+		return repairIdlePolicyStep(ctx, owner, s, prior, r.Detail)
+	}
 	if s.Tool != "repair_measured_route" {
+		if s.incidentRepairRequested {
+			r.Detail += "\n" + assistantText(l, "Подходящего проверяемого изменения для этого подключения пока нет. Настройки сохранены. Для следующей проверки сообщите, возникает ли обрыв после простоя или во время передачи данных.", "This connection has no verified adjustment available. Settings were kept. For the next check, tell me whether the disconnect happens while idle or during traffic.")
+		}
 		return r, nil
 	}
 	var options []incidentRemedy

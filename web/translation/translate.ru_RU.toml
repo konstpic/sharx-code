@@ -6837,6 +6837,7 @@ workers_acknowledged = "Применение подтвердили ноды: {{
 no_assigned_workers = "Этому профилю ещё не назначены ноды."
 
 [assistant.tools]
+repair_idle_policy = "Проверить и исправить таймаут бездействия на ноде"
 inspect_connection_path = "Проверить подключение и связь с нодой"
 measure_node_packets = "Измерить потери пакетов и джиттер"
 summarize_disconnects = "Объяснить причину обрывов"

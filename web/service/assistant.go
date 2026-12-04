@@ -19,18 +19,21 @@ import (
 )
 
 type AssistantStep struct {
-	incidentRemedies    []incidentRemedy
-	MeasurementPurpose  string `json:"purpose,omitempty"`
-	AttemptCount        int    `json:"attemptCount,omitempty"`
-	IntervalMs          int    `json:"intervalMs,omitempty"`
-	measurementKey      string
-	measurementTarget   string
-	measurementLang     string
-	grafanaDraftVersion string
-	HostID              int    `json:"hostId,omitempty"`
-	Setting             string `json:"setting,omitempty"`
-	Value               string `json:"value,omitempty"`
-	Before              string `json:"before,omitempty"`
+	incidentRepairRequested bool
+	idleFeed                *idleFeedRoute
+	idlePolicy              *assistantIdlePolicyCandidate
+	incidentRemedies        []incidentRemedy
+	MeasurementPurpose      string `json:"purpose,omitempty"`
+	AttemptCount            int    `json:"attemptCount,omitempty"`
+	IntervalMs              int    `json:"intervalMs,omitempty"`
+	measurementKey          string
+	measurementTarget       string
+	measurementLang         string
+	grafanaDraftVersion     string
+	HostID                  int    `json:"hostId,omitempty"`
+	Setting                 string `json:"setting,omitempty"`
+	Value                   string `json:"value,omitempty"`
+	Before                  string `json:"before,omitempty"`
 
 	Tool                   string   `json:"tool"`
 	Name                   string   `json:"name,omitempty"`

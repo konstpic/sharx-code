@@ -24,6 +24,7 @@ var (
 )
 
 type incidentObservation struct {
+	idle                  *incidentIdleEvidence
 	findings              []string
 	node, inbound, client int
 	udp                   NodeUDPMeasurement
@@ -48,7 +49,7 @@ func (a *Assistant) incidentRequest(ctx context.Context, actor, owner int, state
 		var detail string
 		if p != nil && p.actor == actor && p.owner == owner && time.Now().Before(p.expires) && len(p.Results) > 0 {
 			last := p.Results[len(p.Results)-1]
-			if last.Tool == "repair_measured_route" || last.Tool == "summarize_disconnects" {
+			if last.Tool == "repair_idle_policy" || last.Tool == "repair_measured_route" || last.Tool == "summarize_disconnects" {
 				detail = last.Detail
 			}
 		}
@@ -193,7 +194,7 @@ func (a *Assistant) planConnectionInvestigation(ctx context.Context, actor, owne
 
 func (a *Assistant) incidentPlan(ctx context.Context, actor, owner int, steps []AssistantStep, complaint, repair bool, lang string) (AssistantReply, bool, error) {
 	if complaint {
-		final := AssistantStep{Tool: "summarize_disconnects", measurementLang: lang}
+		final := AssistantStep{Tool: "summarize_disconnects", measurementLang: lang, incidentRepairRequested: repair}
 		if repair {
 			remedies, e := findIncidentRemedies(ctx, owner, steps)
 			if e != nil {
@@ -204,12 +205,36 @@ func (a *Assistant) incidentPlan(ctx context.Context, actor, owner int, steps []
 				final.incidentRemedies = remedies
 			}
 		}
+		if len(final.incidentRemedies) == 0 {
+			var candidate *assistantIdlePolicyCandidate
+			ambiguous := false
+			for i := range steps {
+				if e := attachIdlePolicy(ctx, owner, &steps[i]); e != nil {
+					return AssistantReply{}, true, e
+				}
+				if p := steps[i].idlePolicy; p != nil {
+					if candidate == nil {
+						candidate = p
+					} else if candidate.ProfileID != p.ProfileID {
+						ambiguous = true
+					}
+				}
+			}
+			if repair && candidate != nil && !ambiguous {
+				final.Tool = "repair_idle_policy"
+				final.idlePolicy = candidate
+			}
+		}
 		steps = append(steps, final)
 	}
 	r, e := a.proposal(ctx, actor, owner, lang, steps)
 	r.Text = assistantText(lang, "Проверю фактические назначения, доступ клиента, статус ядра и ошибки. На включённых нодах измерю доставку UDP и разброс времени ответа; для совместимых подключений проверю HTTPS через туннель.", "I’ll check assignments, client access, core status and errors. I’ll measure UDP delivery and round-trip variation on enabled workers and test HTTPS through compatible connections.")
 	for _, v := range steps[len(steps)-1].incidentRemedies {
 		r.Text += fmt.Sprintf(assistantText(lang, "\nЕсли проверка подтвердит сбой и исправный резерв, могу сменить хост #%d на #%d в пакете #%d. Это изменит подписки участников пакета после обновления.", "\nIf testing confirms impairment and a working alternative, I may replace host #%d with #%d in bundle #%d. This changes member subscriptions on refresh."), v.OldHost, v.NewHost, v.BundleID)
+	}
+	if last := steps[len(steps)-1]; last.Tool == "repair_idle_policy" {
+		p := last.idlePolicy
+		r.Text += fmt.Sprintf(assistantText(lang, "\nЕсли две сессии из обычной подписки оборвутся после простоя, изменю connIdle профиля #%d на ноде #%d с %d до %d с для всех соединений уровня 0. Применение профиля может прервать текущие соединения. Повторю проверку по той же подписке; если улучшение не подтвердится, верну прежнее значение.", "\nIf two ordinary-subscription connections close after sitting idle, change connIdle in profile #%d on worker #%d from %d to %d s for all level-0 connections. Applying the profile can interrupt active connections. Verify the same subscription and revert if the improvement is not confirmed."), p.ProfileID, p.NodeID, p.Before, p.After)
 	}
 	if !complaint {
 		r.Text = assistantText(lang, "Проверю доставку восьми UDP-пакетов между панелью и каждой выбранной нодой.", "I’ll measure delivery of eight UDP packets between the panel and each selected worker.")
@@ -335,6 +360,9 @@ func inspectIncidentPath(ctx context.Context, owner int, s AssistantStep) (*inci
 		if strings.HasPrefix(e.Error(), "probe_assignment:") {
 			o.findings = append(o.findings, assistantText(l, "У назначенного клиента не подтверждён действующий доступ. Проверьте включение, срок и остаток трафика.", "The assigned client has no verified active access. Check enablement, expiration and remaining quota."))
 		}
+	}
+	if s.idlePolicy != nil {
+		lines = append(lines, inspectIdlePolicy(ctx, owner, s, o))
 	}
 	return o, strings.Join(lines, "\n"), nil
 }

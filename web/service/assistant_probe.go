@@ -105,6 +105,10 @@ func withAssistantProbeClient(ctx context.Context, owner int, s AssistantStep, l
 		return fmt.Errorf("probe_config: %w", e)
 	}
 
+	if s.idleFeed != nil {
+		outbound = s.idleFeed.outbound
+	}
+
 	local, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
 		return errors.New("probe_local_listener: could not allocate a loopback port")
