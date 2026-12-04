@@ -756,6 +756,11 @@ export function InboundsPage() {
       setRows(inboundsPayloadToRows(r.obj));
     }
   }, []);
+  useEffect(() => {
+    const refresh = () => { void load(); };
+    window.addEventListener("sharx:assistant-refresh", refresh);
+    return () => window.removeEventListener("sharx:assistant-refresh", refresh);
+  }, [load]);
 
   const loadNodes = useCallback(async () => {
     const r = await getJson<{ id: number; name: string }[]>(panel("node/list"));

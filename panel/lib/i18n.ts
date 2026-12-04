@@ -104,12 +104,15 @@ export function initI18n() {
   if (initPromise) return initPromise;
   initPromise = (async () => {
     const lang = await getInitialLang();
-    const tr = await loadBundle(lang);
+    const [tr, fallback] = await Promise.all([
+      loadBundle(lang),
+      lang === "en" || lang === "ru" ? Promise.resolve(null) : loadBundle("en"),
+    ]);
     await i18n.use(initReactI18next).init({
       lng: lang,
       fallbackLng: "en",
       keySeparator: false,
-      resources: { [lang]: { translation: tr } },
+      resources: { ...(fallback ? { en: { translation: fallback } } : {}), [lang]: { translation: tr } },
       interpolation: { escapeValue: false },
       saveMissing: process.env.NODE_ENV === "development",
       missingKeyHandler: (lngs, _ns, key) => {
@@ -127,6 +130,9 @@ export async function changeLanguage(code: string) {
   }
   setStoredLang(code);
   const tr = await loadBundle(code);
+  if (code !== "en" && code !== "ru" && !i18n.hasResourceBundle("en", "translation")) {
+    i18n.addResourceBundle("en", "translation", await loadBundle("en"));
+  }
   i18n.addResourceBundle(code, "translation", tr, true, true);
   await i18n.changeLanguage(code);
 }

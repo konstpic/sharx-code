@@ -606,3 +606,19 @@ func TestAuditJournalEndpointAndDeniedCallsAreRecorded(t *testing.T) {
 		t.Fatalf("the reason must be in the entry: %s", b)
 	}
 }
+
+func TestAssistantRequiresUnscopedAdministrator(t *testing.T) {
+	e := newHTTPEnv(t)
+	user := e.as(e.user("assistant-settings-operator", e.role(rbac.SettingsSecurity).Id))
+	for _, tc := range []struct {
+		method, path string
+		body         any
+	}{
+		{"GET", "status", nil}, {"POST", "provider", map[string]any{}}, {"POST", "test", map[string]any{}}, {"POST", "enable", map[string]bool{"enabled": true}}, {"POST", "chat", map[string]any{}}, {"POST", "step", map[string]any{}},
+	} {
+		code, _ := user.do(tc.method, "/panel/api/assistant/"+tc.path, tc.body)
+		if code != http.StatusForbidden {
+			t.Fatalf("%s: %d", tc.path, code)
+		}
+	}
+}

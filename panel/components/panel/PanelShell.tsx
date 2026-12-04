@@ -26,6 +26,7 @@ import { linkP, panel, p, stripBasePath } from "@/lib/paths";
 import { SETTINGS_TAB_IDS, tSettingsTabLabel } from "@/lib/settingsTabs";
 import { getUiPref } from "@/lib/uiPrefs";
 import { useRbac } from "@/lib/rbac";
+import { AssistantDock } from "@/components/panel/AssistantDock";
 import { NetTrace } from "@/components/panel/NetTrace";
 import { PanelHeaderAppMeta } from "@/components/panel/PanelHeaderAppMeta";
 import { PanelTelegramNavLink } from "@/components/panel/PanelTelegramNavLink";
@@ -55,7 +56,7 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
   const [multi, setMulti] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
   const [menuStyle] = useMenuStyle();
-  const { can } = useRbac();
+  const { can, me } = useRbac();
   const ws = usePanelWebSocket();
   const resyncAfterDisconnect = useRef(false);
   const [netTraceOpen, setNetTraceOpen] = useState(false);
@@ -430,6 +431,7 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
         </div>
       </div>
       {menuStyle === "dock" ? <MenuDock nodes={navNodes} /> : null}
+      {me?.super && !me.scoped && <AssistantDock key={me.userId} userId={me.userId} />}
       <NetTrace open={netTraceOpen} onClose={() => setNetTraceOpen(false)} />
     </div>
   );

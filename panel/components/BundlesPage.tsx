@@ -123,6 +123,11 @@ export function BundlesPage() {
     if (h.success && Array.isArray(h.obj)) setHosts(h.obj);
     setLoading(false);
   }, []);
+  useEffect(() => {
+    const refresh = () => { void load(); };
+    window.addEventListener("sharx:assistant-refresh", refresh);
+    return () => window.removeEventListener("sharx:assistant-refresh", refresh);
+  }, [load]);
 
   const [reordering, setReordering] = useState(false);
   const dnd = useReorderDnd({ ids: bundles.map(r => r.id), enabled: canUpdate && !reordering, orientation: "vertical", onReorder: next => {

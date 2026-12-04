@@ -1,5 +1,6 @@
 "use client";
 
+import { isAssistantNavigation } from "@/lib/assistantNavigation";
 import { HelpCircle } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -43,7 +44,7 @@ export function SectionHelpModal({
   const id = sectionId ?? scene;
 
   useEffect(() => {
-    if (!id || helpSeen(id)) return;
+    if (!id || helpSeen(id) || isAssistantNavigation()) return;
     // Let the page render first; remembered as soon as it is shown, so a reload does not repeat it.
     const timer = window.setTimeout(() => {
       markHelpSeen(id);

@@ -413,6 +413,11 @@ export function HostsPage() {
       }
     }
   }, [loadInbounds, t, toast]);
+  useEffect(() => {
+    const refresh = () => { void load(); };
+    window.addEventListener("sharx:assistant-refresh", refresh);
+    return () => window.removeEventListener("sharx:assistant-refresh", refresh);
+  }, [load]);
 
   const [reordering, setReordering] = useState(false);
   const dnd = useReorderDnd({ ids: rows.map(r => r.id), enabled: canUpdate && !reordering, orientation: "vertical", onReorder: next => {

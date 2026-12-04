@@ -1,0 +1,89 @@
+package controller
+
+import (
+	"net/http"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+	"github.com/konstpic/sharx-code/v2/web/service"
+)
+
+func registerAssistant(api *gin.RouterGroup) {
+	a := &service.Assistant{}
+	g := api.Group("/assistant")
+	g.Use(func(c *gin.Context) {
+		if p := currentPrincipal(c); p == nil || !p.Super || p.OrgId != nil {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"success": false, "msg": "Administrator access required"})
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
+		c.Next()
+	})
+	g.GET("/status", func(c *gin.Context) {
+		status, err := a.Status()
+		jsonObj(c, status, err)
+	})
+	g.POST("/provider", func(c *gin.Context) {
+		var body struct {
+			service.AssistantConfig
+			Key *string `json:"key"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			jsonObj(c, nil, err)
+			return
+		}
+		err := a.Configure(body.AssistantConfig, body.Key)
+		if err == nil {
+			service.Audit.Record(service.Actor{Principal: currentPrincipal(c), IP: getRemoteIp(c)}, "assistant.provider", "assistant", "", "", nil, nil, "success", "")
+		}
+		jsonObj(c, nil, err)
+	})
+	g.POST("/test", func(c *gin.Context) { jsonObj(c, nil, a.TestProvider(c.Request.Context())) })
+	g.POST("/enable", func(c *gin.Context) {
+		var body struct {
+			Enabled *bool `json:"enabled" binding:"required"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			jsonObj(c, nil, err)
+			return
+		}
+		err := a.Enable(*body.Enabled)
+		if err == nil {
+			service.Audit.Record(service.Actor{Principal: currentPrincipal(c), IP: getRemoteIp(c)}, "assistant.configure", "assistant", "", "", nil, *body.Enabled, "success", "")
+		}
+		jsonObj(c, nil, err)
+	})
+	g.POST("/chat", func(c *gin.Context) {
+		var body struct {
+			Lang     string                     `json:"lang"`
+			Previous string                     `json:"previous"`
+			Messages []service.AssistantMessage `json:"messages"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			jsonObj(c, nil, err)
+			return
+		}
+		r, err := a.Chat(c.Request.Context(), currentPrincipal(c).UserId, dataUser(c).Id, body.Messages, body.Previous, body.Lang)
+		jsonObj(c, r, err)
+	})
+	g.POST("/step", func(c *gin.Context) {
+		var body struct {
+			ID    string `json:"id" binding:"required"`
+			Index *int   `json:"index" binding:"required"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			jsonObj(c, nil, err)
+			return
+		}
+		r, executed, err := a.Step(c.Request.Context(), currentPrincipal(c).UserId, body.ID, *body.Index)
+		if err == nil && executed {
+			status := "success"
+			if r.Error {
+				status = "failure"
+			}
+			service.Audit.Record(service.Actor{Principal: currentPrincipal(c), IP: getRemoteIp(c)}, "assistant."+r.Tool, "assistant", strconv.Itoa(r.ID), "", nil, nil, status, "")
+		}
+		jsonObj(c, r, err)
+	})
+}

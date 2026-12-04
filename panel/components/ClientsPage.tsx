@@ -2752,6 +2752,11 @@ export function ClientsPage() {
       setRows([]);
     }
   }, []);
+  useEffect(() => {
+    const refresh = () => { void load(); };
+    window.addEventListener("sharx:assistant-refresh", refresh);
+    return () => window.removeEventListener("sharx:assistant-refresh", refresh);
+  }, [load]);
 
   useEffect(() => {
     let cancelled = false;

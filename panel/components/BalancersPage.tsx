@@ -218,6 +218,11 @@ export function BalancersPage() {
     if (!silent) setLoading(false);
     if (r.success && Array.isArray(r.obj)) setList(r.obj);
   }, []);
+  useEffect(() => {
+    const refresh = () => { void load(); };
+    window.addEventListener("sharx:assistant-refresh", refresh);
+    return () => window.removeEventListener("sharx:assistant-refresh", refresh);
+  }, [load]);
 
   const loadInbounds = useCallback(async () => {
     const r = await getJson<InboundOption[]>(panel("api/inbounds/list"));

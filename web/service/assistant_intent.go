@@ -1,0 +1,138 @@
+package service
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+var assistantPortNumber = regexp.MustCompile(`(?i)(?:порт(?:у|ом|а)?|port)\s*[:=]?\s*(\d{1,5})\b`)
+var assistantLocalTarget = regexp.MustCompile(`(?i)(?:на (?:этой |самой |текущей |локальной )?панели|локально|on (?:this|the) panel|locally)`)
+var otherAssistantCore = regexp.MustCompile(`(?i)\b(?:amneziawg|awg|telemt|mtproto)\b|(?:амнезия|телемт)`)
+
+var assistantReferenceNames = func() map[string]*regexp.Regexp {
+	out := map[string]*regexp.Regexp{}
+	for kind, names := range map[string]string{"nodes": "нод[а-я]*|уз(?:ел|ла|лу|ле)|nodes?", "balancers": "балансировщик[а-я]*|balancers?", "pools": "пул[а-я]*|pools?", "hosts": "хост[а-я]*|hosts?", "inbounds": "подключени[а-я]*|inbounds?|listeners?", "bundles": "пакет[а-я]*|bundles?", "clients": "клиент[а-я]*|clients?"} {
+		out[kind] = regexp.MustCompile(`(?i)(?:` + names + `)\s*(?:[#№]|id|номер(?:ом)?)?\s*([0-9]+)\b`)
+	}
+	return out
+}()
+
+// A port supplied during provisioning must be represented before offering the operator the plan.
+// Missing requirements go back to the model for another decision; they never execute.
+func assistantPlanIntent(message string, steps []AssistantStep, snap assistantInventory) error {
+	mentions := assistantPortNumber.FindAllStringSubmatch(message, -1)
+	if len(mentions) != 1 || regexp.MustCompile(`(?i)не (?:трог|меня|использ|заним)|кроме|do not|don't|except`).MatchString(message) {
+		return nil
+	}
+	for _, m := range mentions {
+		port, _ := strconv.Atoi(m[1])
+		found := false
+		for _, s := range steps {
+			if s.Tool == "verify_proxy" && len(steps) == 1 {
+				for _, row := range snap.Rows["inbounds"] {
+					if row.ID == s.InboundID && row.Port == port {
+						found = true
+						break
+					}
+				}
+			}
+			if s.Port == port {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("The request specifies port %d. Include the requested listener or pool and its exact port, or ask for clarification", port)
+		}
+	}
+	return nil
+}
+
+// References to a newly created object stay symbolic until the panel returns its real ID.
+// Preserve an intentional reference to a different pre-existing object when the operator named it.
+func assistantNewReferences(message string, snap assistantInventory, steps []AssistantStep) {
+	text := strings.ToLower(message)
+	explicit := map[string]map[int]bool{}
+	for kind, pattern := range assistantReferenceNames {
+		explicit[kind] = map[int]bool{}
+		for _, m := range pattern.FindAllStringSubmatch(text, -1) {
+			id, _ := strconv.Atoi(m[1])
+			explicit[kind][id] = true
+		}
+	}
+	local := !snap.Multi && assistantLocalTarget.MatchString(message)
+	if local {
+		for _, node := range snap.Rows["nodes"] {
+			if node.Name != "" && assistantMentionsName(text, node.Name) {
+				local = false
+				break
+			}
+		}
+	}
+	created := map[string]bool{}
+	ref := func(kind string, id int) int {
+		if id == 0 || !created[kind] || explicit[kind][id] {
+			return id
+		}
+		for _, r := range snap.Rows[kind] {
+			if r.ID == id && r.Name != "" && assistantMentionsName(text, r.Name) {
+				return id
+			}
+		}
+		return 0
+	}
+	for i := range steps {
+		s := &steps[i]
+		if local && (s.Tool == "create_inbound" || s.Tool == "verify_proxy") {
+			s.NodeID = 0
+		}
+		switch s.Tool {
+		case "create_client", "create_host", "create_pool", "verify_proxy":
+			s.InboundID = ref("inbounds", s.InboundID)
+		}
+		switch s.Tool {
+		case "assign_bundle", "verify_proxy":
+			s.ClientID = ref("clients", s.ClientID)
+		}
+		if s.Tool == "assign_bundle" || s.Tool == "create_client" {
+			s.BundleID = ref("bundles", s.BundleID)
+		}
+		if s.Tool == "create_bundle" {
+			for j, h := range s.HostIDs {
+				s.HostIDs[j] = ref("hosts", h)
+			}
+
+		}
+		if tool, ok := assistantTools[s.Tool]; ok && tool.creates != "" {
+			created[tool.creates] = true
+		}
+	}
+}
+
+func assistantMentionsName(text, name string) bool {
+	// Client identifiers may contain hyphens, dots and @. "anna" and "anna-dev" are distinct identities.
+	return regexp.MustCompile(`(?i)(?:^|[^\pL\pN_.@-])` + regexp.QuoteMeta(name) + `(?:$|[^\pL\pN_.@-])`).MatchString(text)
+}
+
+// A named resource and number in a question are stronger evidence than guessed additional IDs.
+// Relationships come from the selected record (e.g. the ordered hosts of a bundle).
+func assistantNamedRead(message string) (assistantRead, bool) {
+	var target assistantRead
+	for kind, pattern := range assistantReferenceNames {
+		matches := pattern.FindAllStringSubmatch(message, 2)
+		if len(matches) == 0 {
+			continue
+		}
+		if len(matches) != 1 || target.Resource != "" {
+			return assistantRead{}, false
+		}
+		id, e := strconv.Atoi(matches[0][1])
+		if e != nil || id < 1 {
+			return assistantRead{}, false
+		}
+		target = assistantRead{Resource: kind, ID: id, Live: kind == "nodes" || kind == "balancers" || kind == "pools"}
+	}
+	return target, target.Resource != ""
+}

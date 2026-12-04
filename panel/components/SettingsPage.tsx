@@ -1,5 +1,6 @@
 "use client";
 
+import { AssistantSettings } from "@/components/panel/AssistantSettings";
 import {
   BarChart3,
   Bell,
@@ -620,6 +621,7 @@ export function SettingsPage() {
     <>
       {activeTab === "general" ? (
         <SettingsGrid>
+          <AssistantSettings />
           <SettingsSection
             title={t("pages.settings.sections.generalInterface")}
             hint={t("pages.settings.languageDesc")}

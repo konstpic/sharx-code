@@ -98,6 +98,7 @@ func (a *APIController) initRouter(g *gin.RouterGroup) {
 	api.GET("/backuptotgbot", a.BackuptoTgbot)
 
 	a.registerAPITokenRoutes(api)
+	registerAssistant(api)
 
 	// API Documentation
 	apiDocs := api.Group("/api-docs")

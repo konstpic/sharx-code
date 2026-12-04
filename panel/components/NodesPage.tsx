@@ -352,6 +352,11 @@ export function NodesPage() {
       }
     }
   }, [t, toast]);
+  useEffect(() => {
+    const refresh = () => { void load(); };
+    window.addEventListener("sharx:assistant-refresh", refresh);
+    return () => window.removeEventListener("sharx:assistant-refresh", refresh);
+  }, [load]);
 
   const loadOnlineUsersByNode = useCallback(async () => {
     const r = await getJson<ClientNodeMatrixPayload>(panel("node/client-traffic-per-node"));
