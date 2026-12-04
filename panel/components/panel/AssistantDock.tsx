@@ -1,5 +1,6 @@
 "use client";
 
+import { subscriptionTextEvent, type SubscriptionTextRequest } from "@/lib/assistantSubscriptionLayoutEvents";
 import { dashboardRequestEvent, type DashboardCommand, type DashboardPreview, type DashboardRequest } from "@/lib/assistantDashboardEvents";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
@@ -124,6 +125,14 @@ const initial = (): Session => ({
   lines: [],
 });
 const url = (s: string) => panel("api/assistant/" + s);
+function settingPage(setting: unknown) {
+  const name = String(setting);
+  if (name.startsWith("login")) return "settings/security";
+  if (name.startsWith("tg")) return "settings/telegram";
+  if (name.startsWith("sub")) return "settings/subscription";
+  if (name.startsWith("grafana")) return "settings/grafana";
+  return "settings/general";
+}
 const stepPages: Record<string, string> = {
   set_client_hwid_limit: "clients",
   set_client_ip_limit: "clients",
@@ -133,11 +142,16 @@ const stepPages: Record<string, string> = {
   add_bundle_host: "bundles",
   remove_bundle_host: "bundles",
   create_group: "groups",
+  set_group_description: "groups",
+  create_empty_role: "access",
+  create_empty_org: "access",
   assign_group: "groups",
   clone_profile: "xray-core-config-profiles",
   assign_profile_node: "xray-core-config-profiles",
+  set_grafana_endpoint: "settings/grafana",
   set_subpage_qr: "settings/subscription",
   set_mesh_interval: "nodes/mesh",
+  rename_node: "nodes",
   manage_node_core: "nodes",
   register_worker: "nodes",
   create_inbound: "inbounds",
@@ -147,6 +161,9 @@ const stepPages: Record<string, string> = {
   convert_bundles: "bundles",
   create_bundle: "bundles",
   assign_bundle: "clients",
+  set_core_parameter: "inbounds",
+  rename_outbound: "outbounds",
+  apply_geo_revision: "xray/geo",
   set_pool_subscription: "nodes/balancers",
   create_pool: "nodes/balancers",
   apply_balancer: "nodes/balancers",
@@ -263,7 +280,7 @@ export function AssistantDock({
   const [session, setSession] = useState<Session>(initial);
   const live = useRef(session);
   const [input, setInput] = useState("");
-  const [dashboardPreview,setDashboardPreview] = useState<DashboardPreview>();
+  const [dashboardPreview,setDashboardPreview] = useState<DashboardPreview & { verifiedKey?: string }>();
   useEffect(()=>setDashboardPreview(undefined),[pathname]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -390,17 +407,19 @@ export function AssistantDock({
     const target = routing
       ? routingPage(routing)
       : step.tool === "set_setting"
-        ? String(step.setting).startsWith("sub")
-          ? "settings/subscription"
-          : "settings/general"
-        : stepPages[step.tool];
+        ? settingPage(step.setting)
+        : step.tool === "set_group_description" && assistantPage(window.location.pathname) === "db-inspector"
+          ? "db-inspector"
+          : stepPages[step.tool];
     const dest = catalogue.includes(target) ? assistantPath(target) : null;
+    const accessTab = step.tool === "create_empty_role" ? "roles" : step.tool === "create_empty_org" ? "orgs" : undefined;
     if (
       session.follow &&
       dest &&
-      stripBasePath(window.location.pathname) !== "/" + dest
+      (stripBasePath(window.location.pathname) !== "/" + dest ||
+        (accessTab && new URLSearchParams(window.location.search).get("tab") !== accessTab))
     ) {
-      followAssistantPage(dest);
+      followAssistantPage(dest, accessTab);
       return;
     }
     const followRouting =
@@ -546,6 +565,7 @@ export function AssistantDock({
           find?: string;
           theme?: string;
           dashboard?: DashboardCommand;
+          subscriptionText?: string;
           inventory?: Evidence[];
           plan?: Plan;
           page?: string;
@@ -577,20 +597,25 @@ export function AssistantDock({
         if (assistantPage(window.location.pathname) !== snapshot.page)
           throw new Error(t("assistant.controlStale"));
         const data = r.obj;
-        if (data.dashboard) {
+        if (data.dashboard || data.subscriptionText) {
           let preview: DashboardPreview | undefined;
-          const detail: DashboardRequest = {
+          const detail: DashboardRequest | undefined = data.dashboard ? {
             command: data.dashboard,
             accept: (value) => {
               preview = value;
             },
-          };
+          } : undefined;
+          const subscription: SubscriptionTextRequest | undefined = data.subscriptionText ? {
+            value: data.subscriptionText,
+            accept: (apply) => { preview = { text: data.text, apply }; },
+          } : undefined;
           // A fast local model can answer before the dashboard has loaded the user's layout.
           const deadline = Date.now() + 8000;
           while (!preview) {
             if (token !== revision.current) return;
             if (assistantPage(window.location.pathname) !== snapshot.page) break;
-            window.dispatchEvent(new CustomEvent(dashboardRequestEvent, { detail }));
+            if (subscription) window.dispatchEvent(new CustomEvent(subscriptionTextEvent, { detail: subscription }));
+            else window.dispatchEvent(new CustomEvent(dashboardRequestEvent, { detail }));
             if (preview || Date.now() >= deadline) break;
             await new Promise(resolve => setTimeout(resolve, 200));
           }
@@ -600,7 +625,7 @@ export function AssistantDock({
             ...s,
             lines: [...s.lines, { role: "assistant", content: text }],
           }));
-          if (apply) setDashboardPreview(preview);
+          if (apply) setDashboardPreview({ ...preview, verifiedKey: subscription ? "assistant.subscriptionLayoutSaved" : undefined });
           return;
         }
         if (data.find) {
@@ -679,8 +704,14 @@ export function AssistantDock({
           entry?.kind === "button" && entry.auto && !entry.terminal
             ? ""
             : (data.value ?? "");
+        // A saved routing template and activating it on a live core are separate actions.
+        const saveRoutingOnly = data.plan?.steps.length && data.plan.steps.every(step =>
+          step.tool === "add_routing_rule" && !step.apply) &&
+          /сохрани(?:ть|те)?(?:\s|$)|\bsave\b/i.test(journey.goal) &&
+          /не\s+(?:примен|перезапуск|перезапуст)|без\s+(?:примен|перезапуск)|(?:no|without|don't|do not)\s+(?:apply|applying|restart|deploy)/i.test(journey.goal) &&
+          !/без\s+(?:сохранения|отправки)|не\s+(?:сохраняй|отправляй)|without (?:saving|submitting)|(?:do not|don['’]t) (?:save|submit)/i.test(journey.goal);
         if (
-          (entry?.terminal || data.plan) &&
+          (entry?.terminal || data.plan) && !saveRoutingOnly &&
           /без (?:сохранения|отправки|применения)|не (?:сохраняй|отправляй|применяй)|do not (?:save|submit|apply)|don['’]t (?:save|submit|apply)|without (?:saving|submitting|applying)/i.test(
             journey.goal,
           )
@@ -1171,7 +1202,7 @@ export function AssistantDock({
                         ...s.lines,
                         {
                           role: "assistant",
-                          content: t("assistant.dashboard.verified"),
+                          content: t(dashboardPreview.verifiedKey ?? "assistant.dashboard.verified"),
                         },
                       ],
                     }));

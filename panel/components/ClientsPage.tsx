@@ -4113,6 +4113,7 @@ export function ClientsPage() {
                         defaultValue: "Show column filters",
                       })
                 }
+                id="clients-column-filters-toggle"
                 aria-pressed={filtersVisible}
                 className={
                   filtersVisible

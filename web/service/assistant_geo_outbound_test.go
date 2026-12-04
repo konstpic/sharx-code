@@ -21,6 +21,17 @@ func TestAssistantGeoAndOutboundLookup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	step := AssistantStep{Tool: "rename_outbound", OutboundID: 1, Name: "Evening Egress"}
+	if _, _, err := assistantExecute(context.Background(), 2, step); err == nil {
+		t.Fatal("cross-owner rename")
+	}
+	if _, _, err := assistantExecute(context.Background(), 1, step); err != nil {
+		t.Fatal(err)
+	}
+	var updated model.Outbound
+	if err := db.First(&updated, step.OutboundID).Error; err != nil || updated.Tag != "off-egress" || updated.Remark != step.Name || updated.Settings != secret {
+		t.Fatal("rename altered routing or authentication")
+	}
 	for i, owner := range []int{1, 2} {
 		file := model.GeofileAsset{UserId: owner, FileType: "geosite", DisplayName: "Domain catalogue", FilePath: []string{"a", "b"}[i], SourceURL: secret, Sha256: strings.Repeat("a", 64), SizeBytes: 1234, IsActive: true}
 		if err := db.Create(&file).Error; err != nil {

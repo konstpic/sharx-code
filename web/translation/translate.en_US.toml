@@ -6360,6 +6360,7 @@ quic_brutal_up_required = "brutal congestion requires an upload limit."
 quic_brutal_down_required = "brutal congestion requires a download limit."
 
 [assistant]
+subscriptionLayoutSaved = "Text saved and verified in the subscription page layout."
 subscriptionLink = "Subscription link"
 subscriptionUnavailable = "Could not retrieve the subscription link from the client card."
 reply = "Reply"
@@ -6399,6 +6400,14 @@ workers_acknowledged = "Workers that acknowledged application: {{.Workers}}."
 no_assigned_workers = "This profile has no assigned workers."
 
 [assistant.tools]
+set_core_parameter = "Update inbound core parameter"
+create_empty_org = "Create an empty organization"
+create_empty_role = "Create an empty unassigned role"
+set_group_description = "Set group description"
+set_grafana_endpoint = "Stage Grafana collector endpoint"
+apply_geo_revision = "Apply geo file, restart local Xray and update enabled nodes"
+rename_node = "Rename node"
+rename_outbound = "Rename outbound"
 set_pool_subscription = "Change pool publication in subscriptions"
 convert_bundles = "Convert to packages and verify subscription equivalence"
 register_worker = "Register prepared worker"
@@ -6410,6 +6419,8 @@ add_routing_rule = "Add Xray routing rule"
 show_subscription = "Get client subscription link"
 
 [assistant.fields]
+geoId = "Geo revision"
+outboundId = "Outbound"
 poolId = "Pool"
 security = "Connection security"
 serverName = "Server name (SNI)"

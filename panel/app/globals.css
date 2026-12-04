@@ -5,6 +5,11 @@
 
 /* Global panel shell (dark, IFM-aligned tokens, panel themes). */
 
+/* Keep the chat reachable when the native subscription designer fills the viewport. */
+body:has([data-subscription-designer]) [data-assistant-dock] {
+  z-index: 405;
+}
+
 @theme inline {
   --font-sans: var(--font-mont), "Montserrat", system-ui, sans-serif;
   --font-mono: var(--font-fira), "Fira Mono", ui-monospace, monospace;

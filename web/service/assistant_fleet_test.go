@@ -58,3 +58,60 @@ func TestAssistantFleetSections(t *testing.T) {
 		t.Fatalf("readback: %v", err)
 	}
 }
+
+func TestAssistantRenameNodeOnlyChangesName(t *testing.T) {
+	testdb.New(t)
+	ctx := context.Background()
+	db := database.GetDB()
+	lat, lng := 13.0, 40.0
+	n := model.Node{Name: "North", Enable: true, GeoLat: &lat, GeoLng: &lng, UseTLS: true, BandwidthMbps: 500, ApiKey: "test-secret"}
+	if err := db.Create(&n).Error; err != nil {
+		t.Fatal(err)
+	}
+	automatic := model.Host{Name: "North", Kind: model.HostKindPlacement, NodeId: &n.Id}
+	custom := model.Host{Name: "Manual label", Kind: model.HostKindPlacement, NodeId: &n.Id, Customized: true}
+	for _, h := range []*model.Host{&automatic, &custom} {
+		if err := db.Create(h).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	steps := []AssistantStep{{Tool: "rename_node", NodeID: n.Id, Name: "South"}}
+	if err := validateAssistantPlan(1, assistantInventory{}, steps); err == nil {
+		t.Fatal("rename permitted in single-node mode")
+	}
+	if err := (&SettingService{}).setString("multiNodeMode", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateAssistantPlan(1, assistantInventory{Multi: true}, steps); err != nil || steps[0].Before != "North" {
+		t.Fatalf("preview: %v", err)
+	}
+	if _, _, err := assistantExecute(ctx, 1, steps[0]); err != nil {
+		t.Fatal(err)
+	}
+	var saved model.Node
+	if err := db.First(&saved, n.Id).Error; err != nil || saved.Name != "South" || !saved.Enable || !saved.UseTLS || saved.BandwidthMbps != 500 || saved.GeoLat == nil || *saved.GeoLat != lat || saved.GeoLng == nil || *saved.GeoLng != lng || saved.ApiKey != n.ApiKey {
+		t.Fatalf("name-only update: %v", err)
+	}
+	if _, _, err := assistantExecute(ctx, 1, steps[0]); err == nil {
+		t.Fatal("stale plan was allowed")
+	}
+	for id, expected := range map[int]string{automatic.Id: "South", custom.Id: "Manual label"} {
+		var got model.Host
+		if err := db.First(&got, id).Error; err != nil || got.Name != expected {
+			t.Fatalf("placement label #%d: %v", id, err)
+		}
+	}
+
+	// A constraint error from the host update must roll back the preceding node write.
+	if err := db.Exec("ALTER TABLE hosts ADD CONSTRAINT test_reject_label CHECK (name <> 'Rejected')").Error; err != nil {
+		t.Fatal(err)
+	}
+	s := AssistantStep{Tool: "rename_node", NodeID: n.Id, Name: "Rejected", Before: "South"}
+	if _, _, err := assistantExecute(ctx, 1, s); err == nil {
+		t.Fatal("expected placement update to fail")
+	}
+	if err := db.First(&saved, n.Id).Error; err != nil || saved.Name != "South" {
+		t.Fatalf("failed placement rename changed node: %v", err)
+	}
+
+}

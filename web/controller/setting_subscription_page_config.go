@@ -11,9 +11,10 @@ type subscriptionPageConfigGetForm struct {
 }
 
 type subscriptionPageConfigSaveForm struct {
-	UUID       string `json:"uuid" form:"uuid"`
-	Name       string `json:"name" form:"name"`
-	ConfigJSON string `json:"configJson" form:"configJson"`
+	PreviousConfig *string `json:"previousConfig"`
+	UUID           string  `json:"uuid" form:"uuid"`
+	Name           string  `json:"name" form:"name"`
+	ConfigJSON     string  `json:"configJson" form:"configJson"`
 }
 
 func (a *SettingController) subscriptionPageConfigList(c *gin.Context) {
@@ -64,6 +65,11 @@ func (a *SettingController) subscriptionPageConfigSave(c *gin.Context) {
 	if name == "" {
 		name = "Default"
 	}
-	err := svc.Save(uuid, name, form.ConfigJSON)
+	var err error
+	if form.PreviousConfig != nil {
+		err = svc.SaveReviewed(uuid, form.ConfigJSON, *form.PreviousConfig)
+	} else {
+		err = svc.Save(uuid, name, form.ConfigJSON)
+	}
 	jsonMsg(c, "", err)
 }

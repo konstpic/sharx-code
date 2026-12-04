@@ -11,7 +11,7 @@ import {
   Route,
   Save,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertBanner, Button, Input, MonacoJsonEditor, Tabs, TabPanels, useToast } from "@/components/ui";
 import { getSharxV2ConfigMonacoEntry } from "@/lib/sharxV2ConfigJsonSchemaForMonaco";
@@ -42,6 +42,8 @@ type LeftTab =
   | "raw";
 
 import { isPristineDefault } from "@/lib/subLayout/wow";
+import { saveSubscriptionText } from "@/lib/assistantSubscriptionLayout";
+import { subscriptionTextEvent, type SubscriptionTextRequest } from "@/lib/assistantSubscriptionLayoutEvents";
 import { SubDesigner } from "./designer/SubDesigner";
 
 export function SubscriptionBuilder() {
@@ -58,6 +60,7 @@ export function SubscriptionBuilder() {
   const [migratedNotice, setMigratedNotice] = useState(false);
   const [designerOpen, setDesignerOpen] = useState(false);
 
+  const stored = useRef<{ raw: string; form: SharxSubpageConfigV2; name: string } | null>(null);
   const load = useCallback(async () => {
     setLoading(true);
     const r = await postJson<{
@@ -73,6 +76,7 @@ export function SubscriptionBuilder() {
       const raw = row.configJson ?? "{}";
       const parsed = parseAnyAsV2(raw);
       if (parsed.ok) {
+        stored.current = { raw, form: parsed.data, name: row.name ?? "Default" };
         setConfig(parsed.data);
         setMigratedNotice(!!parsed.migrated);
         setRawJson(stringifyConfig(parsed.data));
@@ -88,6 +92,33 @@ export function SubscriptionBuilder() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const available = !loading && !rawError && !designerOpen && stored.current?.form === config && stored.current?.name === name;
+  const ready = useRef(false);
+  ready.current = available;
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const { value, accept } = (event as CustomEvent<SubscriptionTextRequest>).detail;
+      const previous = stored.current;
+      if (!previous || !uuid) return;
+      accept(async () => {
+        if (!ready.current || stored.current !== previous) throw new Error(t("assistant.controlStale"));
+        setLoading(true);
+        try {
+          const raw = await saveSubscriptionText(uuid, previous.raw, config, value);
+          const parsed = parseAnyAsV2(raw);
+          if (!parsed.ok) throw new Error(parsed.error);
+          stored.current = { raw, form: parsed.data, name };
+          setConfig(parsed.data);
+          setDesignerOpen(true);
+        } finally {
+          setLoading(false);
+        }
+      });
+    };
+    window.addEventListener(subscriptionTextEvent, handler);
+    return () => window.removeEventListener(subscriptionTextEvent, handler);
+  }, [config, name, t, uuid]);
 
   // Keep raw JSON in sync when the user edits via visual builder.
   useEffect(() => {

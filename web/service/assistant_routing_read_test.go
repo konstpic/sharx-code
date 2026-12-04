@@ -172,3 +172,33 @@ func TestAssistantRoutingReadAndPlanning(t *testing.T) {
 		t.Fatal("preview altered routing")
 	}
 }
+
+func TestAssistantRoutingSaveOnlyGoal(t *testing.T) {
+	const goal = "В глобальный шаблон маршрутизации Xray добавь первым правило для точного домена qa.invalid → direct. Сохрани в шаблон без применения к ядру."
+	if !firstTrafficRule.MatchString(goal) || !routedWriteGoal(goal) || !saveRoutingWithoutRuntime(goal, []AssistantStep{{Tool: "add_routing_rule"}}) {
+		t.Fatal("explicitly saving a template must work without activating it")
+	}
+	for _, request := range []string{
+		goal + " Не сохраняй.",
+		goal + " Не отправляй.",
+		goal + " И создай клиента Andrew.",
+		"Только покажи, как добавить правило в Xray.",
+		"Как добавить правило для домена?",
+	} {
+		if routedWriteGoal(request) {
+			t.Errorf("selected a write-only rule planner for %q", request)
+		}
+	}
+	for _, steps := range [][]AssistantStep{nil, {{Tool: "add_routing_rule", Apply: true}}, {{Tool: "add_routing_rule"}, {Tool: "create_client"}}} {
+		if saveRoutingWithoutRuntime(goal, steps) {
+			t.Fatal("plan exceeds the save-only request")
+		}
+	}
+}
+
+func TestAssistantRoutingFirstTrafficPosition(t *testing.T) {
+	v, err := projectAssistantRouting(0, `{"api":{"tag":"control"},"routing":{"rules":[{"outboundTag":"api"},{"outboundTag":"control"},{"outboundTag":"direct"}]}}`)
+	if err != nil || v.FirstTrafficPosition != 3 || firstTrafficRule.MatchString("добавь правило в позицию 1") {
+		t.Fatal(v.FirstTrafficPosition, err)
+	}
+}

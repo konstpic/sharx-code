@@ -47,3 +47,53 @@ func TestAssistantSubpageFormatsAndReviewedQR(t *testing.T) {
 		t.Fatal("unrelated field lost", e)
 	}
 }
+
+func TestAssistantSubscriptionTextRequiresExplicitPageAndLiteral(t *testing.T) {
+	s := AssistantScreen{Page: "clients", Pages: []string{"clients", "settings/subscription"}}
+	const goal = "Добавь текстовый блок в макет страницы подписки «Установка клиента»"
+	if r, ok := assistantSubscriptionText(goal, s, "ru"); !ok || !r.Inspect || r.Page != "settings/subscription" {
+		t.Fatal(r)
+	}
+	s.Page = "settings/subscription"
+	if r, ok := assistantSubscriptionText(goal, s, "ru"); !ok || r.SubscriptionText != "Установка клиента" {
+		t.Fatal(r)
+	}
+	for _, q := range []string{"Как " + goal, "Не " + goal, "Добавь текст на страницу подписки «{{user.username}}»"} {
+		if _, ok := assistantSubscriptionText(q, s, "ru"); ok {
+			t.Fatal(q)
+		}
+	}
+	s.Pages = []string{"clients"}
+	if _, ok := assistantSubscriptionText(goal, s, "ru"); ok {
+		t.Fatal("unavailable editor")
+	}
+}
+
+func TestReviewedSubscriptionPageSavePreservesConcurrentEdits(t *testing.T) {
+	db := testdb.New(t)
+	s := SubscriptionPageConfigService{}
+	if err := s.EnsureDefault(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.GetByUUID(defaultSubpageConfigUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Model(before).Update("name", "Independent rename").Error; err != nil {
+		t.Fatal(err)
+	}
+	next := strings.Replace(before.ConfigJSON, `"showQrCodes": true`, `"showQrCodes": false`, 1)
+	if next == before.ConfigJSON {
+		t.Fatal("expected current QR flag in native document")
+	}
+	if err = s.SaveReviewed(before.UUID, next, before.ConfigJSON); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveReviewed(before.UUID, before.ConfigJSON, before.ConfigJSON); err == nil {
+		t.Fatal("stale edit accepted")
+	}
+	after, err := s.GetByUUID(before.UUID)
+	if err != nil || after.Name != "Independent rename" {
+		t.Fatal("lost unrelated name", err)
+	}
+}

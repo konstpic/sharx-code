@@ -25,3 +25,10 @@ it("suppresses first-visit help only on the page opened by the assistant", () =>
   vi.advanceTimersByTime(16000);
   expect(isAssistantNavigation()).toBe(false);
 });
+
+it("opens the reviewed access tab under the configured panel path", () => {
+  const location = { pathname: "/private/panel/access/", assign: vi.fn() };
+  vi.stubGlobal("window", { __SHARX_BASE_PATH__: "/private", location });
+  followAssistantPage("panel/access", "orgs");
+  expect(location.assign).toHaveBeenCalledWith("/private/panel/access/?tab=orgs");
+});

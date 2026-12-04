@@ -6797,6 +6797,7 @@ quic_brutal_up_required = "Для brutal нужен лимит отдачи."
 quic_brutal_down_required = "Для brutal нужен лимит приёма."
 
 [assistant]
+subscriptionLayoutSaved = "Текст сохранён и проверен в макете страницы подписки."
 subscriptionLink = "Ссылка подписки"
 subscriptionUnavailable = "Не удалось получить ссылку из карточки клиента."
 reply = "Ответить"
@@ -6836,6 +6837,14 @@ workers_acknowledged = "Применение подтвердили ноды: {{
 no_assigned_workers = "Этому профилю ещё не назначены ноды."
 
 [assistant.tools]
+set_core_parameter = "Изменить параметр ядра подключения"
+create_empty_org = "Создать пустую организацию"
+create_empty_role = "Создать пустую роль без назначений"
+set_group_description = "Изменить описание группы"
+set_grafana_endpoint = "Подготовить адрес приёмника Grafana"
+apply_geo_revision = "Применить геофайл, перезапустить локальный Xray и обновить активные ноды"
+rename_node = "Переименовать ноду"
+rename_outbound = "Переименовать исходящее подключение"
 set_pool_subscription = "Изменить видимость пула в подписках"
 convert_bundles = "Перейти на пакеты и проверить совпадение подписок"
 register_worker = "Зарегистрировать подготовленную ноду"
@@ -6847,6 +6856,8 @@ add_routing_rule = "Добавить правило маршрутизации X
 show_subscription = "Получить ссылку подписки клиента"
 
 [assistant.fields]
+geoId = "Ревизия геофайла"
+outboundId = "Исходящее подключение"
 poolId = "Пул"
 security = "Защита соединения"
 serverName = "Имя сервера (SNI)"

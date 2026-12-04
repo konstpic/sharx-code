@@ -131,6 +131,7 @@ class Part {
   id = "";
   tagName = "BUTTON";
   context = "";
+  card?: Record<string, string>;
   row = 0;
   pointer = "auto";
   attributes: Record<string, string> = {};
@@ -142,6 +143,9 @@ class Part {
     return k in this.attributes;
   }
   closest(s: string) {
+    if (s === "[data-assistant-row-id]" && this.card) {
+      return { getAttribute: (key: string) => this.card?.[key] ?? null };
+    }
     return this.context && s === "[data-assistant-label]"
       ? { getAttribute: () => this.context }
       : null;
@@ -386,6 +390,22 @@ it("omits protected values and free text, keeps permission gates, and marks ambi
   expect(verifyAssistantControl(take().entries[2], "Office 3", take())).toBe(
     true,
   );
+});
+
+it("identifies each host card by its name and rejects a row reused for a different host", () => {
+  const first = new Part("Edit");
+  first.card = { "data-assistant-row-id": "1", "data-assistant-row-name": "Solo Reality · Solo Worker" };
+  const second = new Part("Edit");
+  second.card = { "data-assistant-row-id": "4", "data-assistant-row-name": "QA Fleet Host" };
+  mount("hosts", [first, second]);
+  const take = () => captureAssistantScreen(["hosts"], assistantLabels([{ edit: "Edit" }]));
+  const before = take();
+  expect(before.screen.controls).toEqual(["open-edit · Edit · Solo Reality · Solo Worker", "open-edit · Edit · QA Fleet Host"]);
+  expect(before.screen.observations.map((o) => o.auto)).toEqual([true, true]);
+  second.card["data-assistant-row-id"] = "5";
+  expect(sameAssistantControl(before, take(), 2)).toBe(false);
+  second.card["data-assistant-row-name"] = "token=abc";
+  expect(take().screen.controls.join(" ")).not.toContain("token=abc");
 });
 
 it("selects a native radio and checks the resulting value, never treating a button click as proof of saving", () => {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/konstpic/sharx-code/v2/database"
 	"github.com/konstpic/sharx-code/v2/database/model"
+	"gorm.io/gorm"
 )
 
 var fleetOverview = regexp.MustCompile(`(?i)^(?:(?:покажи|какая|какова|какой|текущая|текущий|сейчас|what is|show|current|the)\s+)*(статистик[ау] (?:нод|узлов)|географи[яю] (?:нод|узлов)|(?:статус|состояние) (?:mesh|меш)|(?:node|worker) (?:traffic|statistics|geography)|mesh status)[?!. ]*$`)
@@ -117,4 +118,46 @@ func applyAssistantMeshInterval(step AssistantStep) (int, string, error) {
 		return 0, "", errors.New("Mesh interval could not be verified")
 	}
 	return 0, fmt.Sprintf("%d s", interval), nil
+}
+
+func prepareAssistantNodeName(s *AssistantStep) error {
+	if s.NodeID <= 0 || strings.TrimSpace(s.Name) != s.Name || len(s.Name) == 0 || len(s.Name) > 50 {
+		return errors.New("Choose an existing node and a name of 1–50 bytes")
+	}
+	var node model.Node
+	if err := database.GetDB().Select("name").First(&node, s.NodeID).Error; err != nil {
+		return err
+	}
+	s.Before = node.Name
+	return nil
+}
+
+// A node label and the automatic placement labels it supplies change together.
+// Customized and address hosts keep their names. No worker or core is reconfigured.
+func applyAssistantNodeName(ctx context.Context, s AssistantStep) (int, string, error) {
+	db := database.GetDB().WithContext(ctx)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.Node{}).Where("id = ? AND name = ?", s.NodeID, s.Before).Update("name", s.Name)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return errors.New("Node name changed since review")
+		}
+		if err := tx.Model(&model.Host{}).Where("node_id = ? AND kind = ? AND customized = false", s.NodeID, model.HostKindPlacement).Update("name", s.Name).Error; err != nil {
+			return err
+		}
+		var node model.Node
+		if err := tx.Select("name").First(&node, s.NodeID).Error; err != nil {
+			return err
+		}
+		if node.Name != s.Name {
+			return errors.New("Could not verify the node name")
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, "", err
+	}
+	return s.NodeID, s.Name, nil
 }

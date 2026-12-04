@@ -33,7 +33,7 @@ export function planDashboard(
     throw new Error(t("assistant.dashboard." + key));
   };
   const names = snapshot.boards.map((b) => b.name).join(", ");
-  const target = command.board?.trim();
+  const target = (command.action === "create" ? command.name || command.board : command.board)?.trim();
   const matches = snapshot.boards.filter((b) =>
     target ? same(b.name, target) : b.id === snapshot.activeId,
   );

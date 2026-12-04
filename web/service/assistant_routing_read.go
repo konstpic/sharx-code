@@ -29,15 +29,15 @@ var (
 // A selected profile contributes its own outbounds and routing.balancers. Panel workers,
 // published outbound catalog records and their credentials are separate resources.
 type assistantRoutingData struct {
-	Revision             string
-	ProfileID            int
-	Strategy             string
-	Script               bool
-	RuleCount            int
-	Outbounds, Balancers []string
-	Protocols            map[string]string
-	HiddenTags           int
-	Rules                []assistantRoutingRow
+	Revision                        string
+	ProfileID                       int
+	Strategy                        string
+	Script                          bool
+	RuleCount, FirstTrafficPosition int
+	Outbounds, Balancers            []string
+	Protocols                       map[string]string
+	HiddenTags                      int
+	Rules                           []assistantRoutingRow
 }
 type assistantRoutingRow struct {
 	Number     int
@@ -136,6 +136,7 @@ func projectAssistantRouting(id int, raw string) (assistantRoutingData, error) {
 	}
 	out.Revision = revision
 	out.RuleCount = len(doc.Routing.Rules)
+	out.FirstTrafficPosition = 1
 	out.Script = doc.Routing.Script != ""
 	out.Strategy = "AsIs"
 	for _, strategy := range []string{"IPIfNonMatch", "IPOnDemand"} {
@@ -176,6 +177,9 @@ func projectAssistantRouting(id int, raw string) (assistantRoutingData, error) {
 		}
 		row := assistantRoutingRow{Number: i + 1}
 		_ = json.Unmarshal(r["outboundTag"], &row.Target)
+		if row.Target != "" && (row.Target == "api" || row.Target == doc.API.Tag) {
+			out.FirstTrafficPosition = i + 2
+		}
 		if row.Target == "" {
 			_ = json.Unmarshal(r["balancerTag"], &row.Target)
 			row.Balancer = row.Target != ""
@@ -351,7 +355,7 @@ func (v assistantRoutingData) observation(question string, start int) string {
 	return txt
 }
 
-const assistantRoutingPrompt = `For saved Xray routing use routing_report with id = panel template 0 or the operator's profile ID. For changes inspect routing_lookup (same id) first. Both accept position to start reading at that 1-based rule. Ask clarify.field=routing for an unspecified match or destination. Use the observed config's traffic tags, never worker/balancer IDs. For a rule propose add_routing_rule(routingScope=template|profile,profileId,position,domains[]/ips[]/protocols[],exactly one outboundTag or balancerTag). The first matching rule wins. Keep API routing in place. Apply only when the operator asks to apply. A save and a live traffic test are different operations.`
+const assistantRoutingPrompt = `For saved Xray routing use routing_report with id = panel template 0 or the operator's profile ID. When Saved routing data is already provided, use it immediately. Only request routing_lookup when data is missing or another page of rules is needed. A request to insert first means the first user traffic rule, after any reserved API rules. Exact domain matches use full:domain. Both accept position to start reading at that 1-based rule. Ask clarify.field=routing for an unspecified match or destination. Use the observed config's traffic tags, never worker/balancer IDs. For a rule propose add_routing_rule(routingScope=template|profile,profileId,position,domains[]/ips[]/protocols[],exactly one outboundTag or balancerTag). The first matching rule wins. Keep API routing in place. Apply only when the operator asks to apply. A save and a live traffic test are different operations.`
 
 var assistantRoutingFrom = regexp.MustCompile(`(?i)(?:начиная\s+)?(?:с\s+правил[а-я]*|from\s+rule|starting\s+at\s+rule)\s*[#№]?\s*([0-9]{1,9})`)
 var assistantRoutingApply = regexp.MustCompile(`(?i)примен(?:и|ить|яем)|перезапуст(?:и|ить)|\b(?:apply|restart|deploy)\b`)
@@ -378,6 +382,40 @@ func routingStart(question string) int {
 	n, _ := strconv.Atoi(m[1])
 	return max(n, 1)
 }
+
+var firstTrafficRule = regexp.MustCompile(`(?i)(?:добавь(?:те)?|вставь(?:те)?)\s+первым\s+правило|(?:добавь(?:те)?|вставь(?:те)?)\s+правило\s+первым|(?:insert|add)\s+(?:the |a )?rule\s+first|(?:as|at)\s+the first (?:traffic |user )?rule`)
+
+var routeNoSave = regexp.MustCompile(`(?i)без\s+(?:сохранения|отправки)|не\s+(?:сохраняй|отправляй)|without (?:saving|submitting)|(?:do not|don['’]t) (?:save|submit)`)
+var routeExplicitSave = regexp.MustCompile(`(?i)сохрани(?:ть|те)?(?:\s|$)|\bsave\b`)
+var routeOtherAction = regexp.MustCompile(`(?i)(?:создай|добавь|зарегистрируй|переименуй|отключи|включи|create|add|register|rename|disable|enable)\s+(?:(?:нов[^ ]*|a|an|the|new)\s+)?(?:клиент|нод|подключени|хост|аккаунт|групп|пакет|исходящ|профил|user|client|node|host|listener|inbound|account|group|bundle|outbound|profile)`)
+
+func wantsRoutingSaveOnly(goal string) bool {
+	return routeExplicitSave.MatchString(goal) && assistantRoutingNoApply.MatchString(goal) && !routeNoSave.MatchString(goal)
+}
+
+func saveRoutingWithoutRuntime(goal string, steps []AssistantStep) bool {
+	if len(steps) == 0 || !wantsRoutingSaveOnly(goal) {
+		return false
+	}
+	for _, s := range steps {
+		if s.Tool != "add_routing_rule" || s.Apply {
+			return false
+		}
+	}
+	return true
+}
+
+func routedWriteGoal(goal string) bool {
+	q := strings.ToLower(goal)
+	if assistantReadOnly.MatchString(q) || assistantFormHelp.MatchString(q) || routeNoSave.MatchString(q) || routeOtherAction.MatchString(q) {
+		return false
+	}
+	if assistantDraftOnly.MatchString(q) && !wantsRoutingSaveOnly(q) {
+		return false
+	}
+	return assistantRoutingWrite.MatchString(q) && (strings.Contains(q, "правил") || strings.Contains(q, "rule"))
+}
+
 func assistantRoutingQuestion(q string) bool {
 	return assistantRoutingTopic.MatchString(q) && assistantRoutingShow.MatchString(q) && !assistantRoutingWrite.MatchString(q) && !assistantOpenForm.MatchString(q) && !assistantExplicitPage.MatchString(q)
 }

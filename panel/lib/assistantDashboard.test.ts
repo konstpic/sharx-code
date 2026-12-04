@@ -73,3 +73,9 @@ it("copies and renames a board without editing the source tiles", () => {
   ]);
   expect(rename.activeId).toBe(duplicate.activeId);
 });
+
+it("uses the name supplied for a new dashboard instead of the template caption", () => {
+  const workspace = parseWorkspace(null, []);
+  const plan = planDashboard({action:"create",name:"Shift",template:"monitoring"}, workspace, workspace.boards[0].layout, {}, t);
+  expect(plan.next?.boards.at(-1)?.name).toBe("Shift");
+});

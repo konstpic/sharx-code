@@ -61,7 +61,7 @@ const editorKeys: Record<string, { create: string[]; edit: string[] }> = {
     edit: ["pages.bundles.editTitle", "edit"],
   },
   hosts: {
-    create: ["pages.hosts.addHost"],
+    create: ["pages.hosts.addHost", "pages.bundleHosts.add"],
     edit: ["pages.hosts.editHost", "edit"],
   },
   clients: {
@@ -257,8 +257,8 @@ function safeName(value: string) {
   return (
     value.length > 0 &&
     value.length <= 56 &&
-    /^[\p{L}\p{M}\p{N} #_.-]+$/u.test(value) &&
-    !value.split(/[ .]/).some((s) => sourceToken.test(s)) &&
+    /^[\p{L}\p{M}\p{N} #_.·-]+$/u.test(value) &&
+    !value.split(/[ .·]/).some((s) => sourceToken.test(s)) &&
     !/\b[\da-f]{8}-[\da-f]{4}-/i.test(value)
   );
 }
@@ -325,6 +325,15 @@ function headingContext(el: HTMLElement, labels: Labels) {
 }
 
 function rowContext(el: HTMLElement, labels: Labels) {
+  const card = el.closest<HTMLElement>("[data-assistant-row-id]");
+  if (card) {
+    const name = card.getAttribute("data-assistant-row-name") ?? "";
+    return {
+      row: card,
+      identity: card.getAttribute("data-assistant-row-id") ?? "",
+      context: safeName(name) ? name : "",
+    };
+  }
   const row = el.closest("tr,[role=row]");
   if (!row) return {};
   const cells = Array.from(
@@ -978,7 +987,7 @@ export function verifyAssistantControl(
       e.element === entry.element &&
       e.kind === entry.kind &&
       e.identity === entry.identity &&
-      e.label === entry.label &&
+      (e.label === entry.label || (e.kind === "toggle" && !!e.element.id)) &&
       e.context === entry.context,
   );
   if (!fresh) return false;

@@ -124,6 +124,24 @@ func (SubscriptionPageConfigService) Save(uuid, name string, configJSON string) 
 	}).Error
 }
 
+// SaveReviewed changes the document only if it still matches the reviewed native editor revision.
+// Other settings, including the display name, keep their current values.
+func (SubscriptionPageConfigService) SaveReviewed(uuid, configJSON, previous string) error {
+	if err := ValidateSharxSubpageConfigJSON(configJSON); err != nil {
+		return err
+	}
+	r := database.GetDB().Model(&model.SubscriptionPageConfig{}).
+		Where("uuid = ? AND config_json = CAST(? AS jsonb)", uuid, previous).
+		Update("config_json", configJSON)
+	if r.Error != nil {
+		return r.Error
+	}
+	if r.RowsAffected != 1 {
+		return errors.New("Subscription page changed after preview; reopen the editor")
+	}
+	return nil
+}
+
 // GetActiveV2Config returns the first config parsed as sharx-v2, filling in
 // missing ResponseRules / AppSettings / JsonTemplates / Branding from the
 // legacy flat settings keys so callers always get a complete view.

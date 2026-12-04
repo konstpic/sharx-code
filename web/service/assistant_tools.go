@@ -153,10 +153,14 @@ var assistantTools = map[string]struct{ fields, creates string }{
 	"set_subpage_qr":        {"value before", ""},
 	"set_mesh_interval":     {"before value", ""},
 	"set_setting":           {"setting value before", ""},
+	"create_empty_org":      {"name", ""},
+	"create_empty_role":     {"name", ""},
+	"set_group_description": {"groupId value", ""},
 	"create_group":          {"name", "groups"},
 	"assign_group":          {"clientId groupId", ""},
 	"clone_profile":         {"profileId name", "profiles"},
 	"assign_profile_node":   {"profileId nodeId", ""},
+	"rename_node":           {"nodeId name before", ""},
 	"manage_node_core":      {"nodeId core action", ""},
 	"register_worker":       {"name", "nodes"},
 	"create_inbound":        {"name protocol port nodeId security serverName address", "inbounds"},
@@ -165,6 +169,9 @@ var assistantTools = map[string]struct{ fields, creates string }{
 	"create_bundle":         {"name hostIds", "bundles"},
 	"assign_bundle":         {"bundleId clientId", ""},
 	"convert_bundles":       {"", ""},
+	"set_core_parameter":    {"inboundId setting value before", ""},
+	"rename_outbound":       {"outboundId name", ""},
+	"apply_geo_revision":    {"geoId", ""},
 	"set_pool_subscription": {"poolId subEnabled", ""},
 	"create_pool":           {"balancerId inboundId port algorithm weightMode subMode proxyProtocol healthCheck subEnabled", "pools"},
 	"apply_balancer":        {"balancerId", ""},
@@ -276,6 +283,8 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 			if err = ref("profiles", s.ProfileID); err == nil {
 				err = ref("nodes", s.NodeID)
 			}
+		case "rename_node":
+			err = prepareAssistantNodeName(&steps[i])
 		case "manage_node_core":
 			if _, ok := assistantWorkerCores[s.Core]; !ok || (s.Action != "stop" && s.Action != "restart") {
 				return errors.New("Choose Xray, Telemt or AmneziaWG and a stop or restart action")
@@ -297,6 +306,12 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 			if s.Setting == "multiNodeMode" {
 				snap.Multi = s.Value == "true"
 			}
+		case "create_empty_org":
+			_, err = cleanName(s.Name, 100, "organization name")
+		case "create_empty_role":
+			_, _, _, err = (&RBACService{}).normalizeRole(RoleInput{Name: s.Name})
+		case "set_group_description":
+			err = previewAssistantGroupDescription(owner, &steps[i])
 		case "create_group":
 			if len(s.Name) > 30 {
 				return errors.New("Group name exceeds 30 characters")
@@ -361,6 +376,12 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 			if err = ref("bundles", s.BundleID); err == nil {
 				err = ref("clients", s.ClientID)
 			}
+		case "set_core_parameter":
+			err = assistantCoreFieldPreview(context.Background(), owner, &steps[i])
+		case "rename_outbound":
+			err = assistantExists(owner, "outbounds", s.OutboundID)
+		case "apply_geo_revision":
+			err = assistantExists(owner, "geofiles", s.GeoID)
 		case "set_pool_subscription":
 			if s.SubEnabled == nil || s.PoolID <= 0 {
 				return errors.New("Choose an existing pool and its subscription state")
@@ -477,7 +498,11 @@ func (a *Assistant) Step(ctx context.Context, actor int, id string, index int) (
 		s.HostIDs[i] = last("hosts", id)
 	}
 	result := AssistantResult{Tool: s.Tool}
-	result.ID, result.Detail, err = assistantExecute(ctx, p.owner, s)
+	if s.Tool == "create_empty_role" || s.Tool == "create_empty_org" {
+		result.ID, result.Detail, err = createAssistantAccessObject(ctx, actor, s)
+	} else {
+		result.ID, result.Detail, err = assistantExecute(ctx, p.owner, s)
+	}
 	if err != nil {
 		result.Error = true
 		result.Detail = err.Error()
@@ -533,6 +558,8 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 		return assistantCloneProfile(owner, s)
 	case "assign_profile_node":
 		return assistantAssignProfile(owner, s)
+	case "rename_node":
+		return applyAssistantNodeName(ctx, s)
 	case "manage_node_core":
 		return assistantManageCore(s)
 	case "register_worker":
@@ -540,12 +567,16 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 			return 0, "", errors.New("Worker registration is unavailable")
 		}
 		return registerAssistantPreparedWorker(ctx, s.Name)
+	case "set_grafana_endpoint":
+		return applyGrafanaDraft(ctx, s)
 	case "set_subpage_qr":
 		return applySubpageQR(ctx, s)
 	case "set_mesh_interval":
 		return applyAssistantMeshInterval(s)
 	case "set_setting":
 		return applyAssistantSetting(ctx, s)
+	case "set_group_description":
+		return applyAssistantGroupDescription(ctx, owner, s)
 	case "create_group":
 		group := &model.ClientGroup{Name: s.Name}
 		svc := ClientGroupService{}
@@ -691,6 +722,42 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 			return 0, "", errors.New("Package conversion could not be verified")
 		}
 		return 0, "converted", nil
+	case "set_core_parameter":
+		return setAssistantCoreField(ctx, owner, s)
+	case "rename_outbound":
+		row := database.GetDB().WithContext(ctx).Model(&model.Outbound{}).Where("user_id = ? AND id = ?", owner, s.OutboundID)
+		res := row.Update("remark", s.Name)
+		if res.Error != nil {
+			return 0, "", res.Error
+		}
+		if res.RowsAffected != 1 {
+			return 0, "", errors.New("Outbound unavailable")
+		}
+		var out model.Outbound
+		if err := database.GetDB().WithContext(ctx).Select("id,remark").Where("user_id = ? AND id = ?", owner, s.OutboundID).First(&out).Error; err != nil {
+			return 0, "", err
+		}
+		if out.Remark != s.Name {
+			return 0, "", errors.New("Outbound remark changed concurrently")
+		}
+		return out.Id, out.Remark, nil
+	case "apply_geo_revision":
+		result, asset, err := (&ServerService{}).ApplyGeofileAsset(owner, s.GeoID)
+		if err != nil {
+			return 0, "", errors.New("Stored geo revision could not be applied")
+		}
+		if !result.LocalOK || len(result.NodeErrors) > 0 {
+			return asset.Id, "", fmt.Errorf("Geo deployment incomplete: local=%t, failed nodes=%d", result.LocalOK, len(result.NodeErrors))
+		}
+		var stored model.GeofileAsset
+		if err := database.GetDB().WithContext(ctx).Select("id,sha256,is_active").Where("user_id = ? AND id = ?", owner, asset.Id).First(&stored).Error; err != nil {
+			return 0, "", err
+		}
+		if !stored.IsActive || stored.Sha256 != asset.Sha256 {
+			return asset.Id, "", errors.New("Active geo revision changed concurrently")
+		}
+		return asset.Id, asset.FileType + " · " + stored.Sha256, nil
+
 	case "set_pool_subscription":
 		if s.SubEnabled == nil {
 			return 0, "", errors.New("Missing pool subscription state")

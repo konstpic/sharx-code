@@ -25,6 +25,10 @@ func (s *NodeService) signNodeJWT(_ *model.Node) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return signNodeJWTWithSecret(authSecret)
+}
+
+func signNodeJWTWithSecret(authSecret string) (string, error) {
 	claims := jwt.MapClaims{
 		"iss": auth.JWTIssuer,
 		"aud": auth.JWTAudience,

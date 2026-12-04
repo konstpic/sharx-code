@@ -25,8 +25,49 @@ type modalItem struct {
 
 var assistantFieldWork = regexp.MustCompile(`(?i)черновик|впи(?:ши|сать)|введи|запиш|постав|помест|укаж|заполн|напиш|назов|дай названи|зад[аай]|переимен|измени|выбер|отмет|сними галоч|переключ|пусть|должн[ао]? быть|надо|замени|оставь|пол[еяю]|\b(?:draft|field|type|fill|enter|put|write|set|change|choose|select|tick|uncheck|call|rename|replace)\b`)
 var assistantFormCanCommit = regexp.MustCompile(`(?i)(?:^|[\s,])(?:сохрани(?:те)?|примени(?:те)?|отправь(?:те)?|submit|save|apply)(?:$|[\s,.!?])`)
-var assistantModalSubmitLabel = regexp.MustCompile(`(?i)^(?:сохранить(?: изменения)?|применить|создать|отправить|save(?: changes)?|apply|create|submit)$`)
+var assistantModalSubmitLabel = regexp.MustCompile(`(?i)^(?:сохранить(?: изменения)?|применить|создать|отправить|подтвердить|save(?: changes)?|apply|create|submit|confirm)$`)
 var assistantGenerateField = regexp.MustCompile(`(?i)придумай|сочини|сформулируй|подбери|сгенерируй|на сво[йеё] усмотрение|\b(?:generate|invent|compose|suggest)\b`)
+
+// Two quoted names identify the row and its new label. Ignore nouns that describe
+// the object ("address host") when looking for assignments to other form fields.
+var assistantQuotedRename = regexp.MustCompile(`(?i)^(?:переименуй(?:те)?|rename)\s+[^«“"\n]*[«“"]([^»”"\n]{1,56})[»”"]\s+(?:в|to)\s+[«“"]([^»”"\n]{1,56})[»”"](?:[.,!]\s*(?:сохрани(?:те)?(?: изменения)?|save(?: changes)?|не сохраняй|do not save|don't save))?[.!\s]*$`)
+var assistantNameField = regexp.MustCompile(`(?i)^(?:имя|название|наименование|name)$`)
+
+func modalRenameReply(s AssistantScreen, items []modalItem, goal, trace, lang string, commit bool) (AssistantReply, bool) {
+	names := assistantQuotedRename.FindStringSubmatch(strings.TrimSpace(goal))
+	if names == nil {
+		return AssistantReply{}, false
+	}
+	var field modalItem
+	var save int
+	for _, it := range items {
+		if it.Kind == "field" && assistantNameField.MatchString(it.Label) {
+			if field.ID != 0 || it.Current == nil || (*it.Current != names[1] && *it.Current != names[2]) {
+				return modalClarify(lang), true
+			}
+			field = it
+		}
+		if it.Kind == "button" {
+			if save != 0 {
+				return modalClarify(lang), true
+			}
+			save = it.ID
+		}
+	}
+	if field.ID == 0 {
+		return AssistantReply{}, false
+	}
+	if *field.Current == names[1] && names[1] != names[2] {
+		return formControlReply(s, field.ID, names[2], lang), true
+	}
+	if commit && trace != "" && (s.VerifiedControl == field.ID || slices.Contains(s.VerifiedControls, field.ID)) {
+		if save == 0 {
+			return modalClarify(lang), true
+		}
+		return formControlReply(s, save, "", lang), true
+	}
+	return AssistantReply{Text: assistantText(lang, "Имя в открытой форме", "Name in the open form") + " · " + names[2]}, true
+}
 
 func modalClarify(lang string) AssistantReply {
 	return askAssistant("formField", assistantText(lang, "Уточните поле открытой формы и нужное значение.", "Which field in the open form should change, and what value should it have?"))
@@ -113,6 +154,9 @@ func modalSchema() map[string]any {
 func assistantModalPlan(ctx context.Context, endpoint assistantEndpoint, s AssistantScreen, goal, trace, lang string) (AssistantReply, bool, error) {
 	commit := assistantFormCanCommit.MatchString(goal) && !assistantDraftOnly.MatchString(goal) && !assistantReadOnly.MatchString(goal)
 	visible, shown := modalControls(s, goal, commit)
+	if reply, handled := modalRenameReply(s, visible, goal, trace, lang, commit); handled {
+		return reply, true, nil
+	}
 	if len(shown) == 0 {
 		return modalClarify(lang), true, nil
 	}
@@ -176,7 +220,7 @@ func modalEditReply(s AssistantScreen, shown map[int]modalItem, d assistantDecis
 	if len(d.Edits) > 8 || len(d.Edits) == 0 && d.Control == 0 {
 		return AssistantReply{}, errors.New("Select all requested field assignments")
 	}
-	if d.Control != 0 && (!commit || shown[d.Control].Kind != "button") {
+	if d.Control != 0 && (!commit || shown[d.Control].Kind != "button" || (len(d.Edits) == 0 && (strings.EqualFold(shown[d.Control].Label, "confirm") || strings.EqualFold(shown[d.Control].Label, "подтвердить")))) {
 		return AssistantReply{}, errors.New("Return only the requested draft assignments. Omit the submit button")
 	}
 	seen := map[int]bool{}

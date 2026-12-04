@@ -118,3 +118,35 @@ func TestAssistantCompactDialogValidation(t *testing.T) {
 		t.Fatal("hijacked typed workflow")
 	}
 }
+
+func TestAssistantRenameMatchesOpenObjectBeforeSaving(t *testing.T) {
+	goal := "Переименуй существующий ручной адресный хост «Before» в «After». Сохрани изменения."
+	old, unrelated, next := "Before", "Other host", "After"
+	s := AssistantScreen{Page: "hosts", Dialog: "Изменить хост", Controls: []string{"field · Адрес", "field · Название", "button · Подтвердить"}, Observations: []assistantControlState{{Control: 2, Value: &old}}}
+	edit := func(commit bool) AssistantReply {
+		items, _ := modalControls(s, goal, commit)
+		r, ok := modalRenameReply(s, items, goal, "Изменить", "ru", commit)
+		if !ok {
+			t.Fatal("quoted rename was not recognized")
+		}
+		return r
+	}
+	if r := edit(true); r.Control != 2 || r.Value != next {
+		t.Fatalf("choose exact name field: %+v", r)
+	}
+	s.Observations[0].Value = &unrelated
+	if r := edit(true); r.Control != 0 || r.Question == nil {
+		t.Fatalf("allowed changing another object: %+v", r)
+	}
+	s.Observations[0].Value = &next
+	if r := edit(true); r.Control != 0 {
+		t.Fatalf("submit without verified edit: %+v", r)
+	}
+	s.VerifiedControl = 2
+	if r := edit(true); r.Control != 3 {
+		t.Fatalf("native submit after a verified edit: %+v", r)
+	}
+	if r := edit(false); r.Control != 0 {
+		t.Fatalf("submitted a draft: %+v", r)
+	}
+}

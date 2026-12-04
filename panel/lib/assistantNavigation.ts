@@ -2,7 +2,7 @@ import { linkP } from "@/lib/paths";
 
 const key = "sharx.assistant.navigation";
 
-export function followAssistantPage(page: string) {
+export function followAssistantPage(page: string, tab?: "roles" | "orgs") {
   const path = linkP(page);
   try {
     // Keep the user's first-visit tutorial available for a later manual visit.
@@ -13,7 +13,7 @@ export function followAssistantPage(page: string) {
   } catch {
     /* Navigation remains available when tab storage is blocked. */
   }
-  window.location.assign(path);
+  window.location.assign(tab ? path + "?tab=" + tab : path);
 }
 
 export function isAssistantNavigation() {

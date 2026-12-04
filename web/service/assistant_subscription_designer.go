@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/konstpic/sharx-code/v2/database"
 )
@@ -81,4 +83,23 @@ func applySubpageQR(ctx context.Context, s AssistantStep) (int, string, error) {
 		return 0, "", errors.New("Subscription page changed; review its current configuration")
 	}
 	return 0, strconv.FormatBool(actual), nil
+}
+
+// Literal text remains in the panel. Template interpolation is reserved for the native editor.
+var subpageTextCommand = regexp.MustCompile(`(?i)^\s*(?:добавь(?:те)? (?:текстовый блок|текст)(?: в (?:макет|конструктор) страницы подписки| на страницу подписки)|add (?:a )?text(?: block)? to (?:the )?subscription page(?: layout)?)\s*[:·]?\s*(?:«([^«»{}<>\r\n]{1,240})»|"([^"{}<>\r\n]{1,240})")\s*[.!]?\s*$`)
+
+func assistantSubscriptionText(goal string, screen AssistantScreen, lang string) (AssistantReply, bool) {
+	const page = "settings/subscription"
+	m := subpageTextCommand.FindStringSubmatch(goal)
+	if m == nil || !slices.Contains(screen.Pages, page) {
+		return AssistantReply{}, false
+	}
+	if screen.Page != page {
+		return AssistantReply{Page: page, Inspect: true, Text: assistantPageName(lang, page)}, true
+	}
+	text := strings.TrimSpace(m[1] + m[2])
+	if text == "" {
+		return AssistantReply{}, false
+	}
+	return AssistantReply{SubscriptionText: text, Text: assistantText(lang, "Добавить текст в конец макета страницы подписки и сохранить: ", "Append text to the subscription page layout and save: ") + text}, true
 }

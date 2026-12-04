@@ -214,7 +214,7 @@ export function BundleHostsPage() {
                   {t("menu.hosts")}
                 </div>
                 {list.map((h) => (
-                  <div {...dnd.itemProps(h.id)} key={h.id} className="flex flex-wrap items-center gap-3 border-b border-[var(--border)] px-4 py-2.5 last:border-0">
+                  <div {...dnd.itemProps(h.id)} key={h.id} data-assistant-row-id={h.id} data-assistant-row-name={h.name} className="flex flex-wrap items-center gap-3 border-b border-[var(--border)] px-4 py-2.5 last:border-0">
                     <DragHandle label={t("pages.nodes.dndDrag")} enabled={dnd.enabled} {...dnd.handleProps(h.id)} />
                     <Switch size="sm" checked={h.enable} disabled={!canUpdate} onChange={(v) => void toggle(h, v)} ariaLabel="enable" />
                     <div className="min-w-0 flex-1">

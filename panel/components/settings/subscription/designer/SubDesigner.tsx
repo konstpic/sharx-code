@@ -13,7 +13,7 @@ import { PAGE_TEMPLATES, type PageTemplate } from "@/lib/subLayout/templates";
 import { SubPageShell } from "@/components/sub/SubPageShell";
 import { LayoutRenderer } from "@/components/sub/layout/LayoutRenderer";
 import { mergeDict } from "@/lib/subLayout/i18nCollect";
-import { isPristineDefault, wowDoc } from "@/lib/subLayout/wow";
+import { subscriptionDesignerDocument } from "@/lib/assistantSubscriptionLayout";
 import { duplicateNode, extractSubtree, insertSubtree, isContainerType, normalizeDoc, parentOf, removeNode, reidSubtree, shiftNode, unwrapFrame, wrapInFrame, wrapInRow, type Subtree } from "@/lib/subLayout/tree";
 import type { LayoutDoc } from "@/lib/subLayout/types";
 import { docFromItem, itemFromDoc, itemFromSelection, subtreeFromItem, type LibraryItem } from "@/lib/subLayout/library";
@@ -49,13 +49,6 @@ type Left = "layers" | "add" | "vars" | "style";
 type Modal = null | "presets" | "json" | "css";
 type LibModal = null | { k: "element"; ids: string[]; existing?: LibraryItem } | { k: "template" } | { k: "info"; item: LibraryItem };
 
-function initialDoc(cfg: SharxSubpageConfigV2): LayoutDoc {
-  const raw = (cfg as { layout?: unknown }).layout;
-  const norm = raw ? normalizeDoc(raw) : null;
-  if (norm) return norm;
-  return { ...wowDoc(typeof document !== "undefined" ? document.documentElement.lang : "en"), enabled: isPristineDefault(cfg) };
-}
-
 export function SubDesigner({ config: config0, onClose, onSave, onChange }: Props) {
   const [config, setConfig] = useState(config0);
   const [cfgDirty, setCfgDirty] = useState(false);
@@ -66,7 +59,7 @@ export function SubDesigner({ config: config0, onClose, onSave, onChange }: Prop
   const libMap = useRef(new Map<string, string>());
   const [grid, setGrid, toggleGrid] = useGridSettings();
   const lang0 = (typeof document !== "undefined" ? document.documentElement.lang : "en")?.slice(0, 2) || "en";
-  const ds = useDesignerState(useMemo(() => initialDoc(config0), []) as LayoutDoc);
+  const ds = useDesignerState(useMemo(() => subscriptionDesignerDocument(config0), []) as LayoutDoc);
   const { state, commit, select } = ds;
   const doc = state.doc;
 
@@ -415,7 +408,7 @@ export function SubDesigner({ config: config0, onClose, onSave, onChange }: Prop
   const node = (
     <InsertContext.Provider value={reg}>
       <LibraryCtx.Provider value={libCtx}>
-      <div className="fixed inset-0 z-[300] flex flex-col bg-[var(--bg)] text-[var(--fg)]" role="dialog" aria-label={d("title", "Subscription page designer")}>
+      <div className="fixed inset-0 z-[300] flex flex-col bg-[var(--bg)] text-[var(--fg)]" data-subscription-designer role="dialog" aria-label={d("title", "Subscription page designer")}>
         {/* toolbar */}
         <div className="flex h-12 shrink-0 items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-elevated)] px-3">
           <button type="button" onClick={requestClose} className="grid size-8 place-items-center rounded-lg text-[var(--fg-muted)] hover:bg-[var(--surface)]" title={d("close", "Close")} aria-label={d("close", "Close")}>

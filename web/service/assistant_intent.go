@@ -72,6 +72,12 @@ var assistantReferenceNames = func() map[string]*regexp.Regexp {
 // Missing requirements go back to the model for another decision; they never execute.
 func assistantPlanIntent(message string, steps []AssistantStep, snap assistantInventory) error {
 	for _, step := range steps {
+		if step.Tool == "create_empty_role" && !assistantNamesEmptyObject(message, step.Name, assistantEmptyRoleRequest) {
+			return errors.New("Create only an explicitly named empty role without grants")
+		}
+		if step.Tool == "create_empty_org" && !assistantNamesEmptyObject(message, step.Name, assistantEmptyOrgRequest) {
+			return errors.New("Create only an explicitly named empty organization")
+		}
 		if step.Tool == "convert_bundles" && (!explicitBundleConversion.MatchString(message) || negativePreparedTask.MatchString(message)) {
 			return errors.New("Package migration requires an explicit operator request to enable or convert the package scheme")
 		}
