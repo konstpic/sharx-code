@@ -35,28 +35,26 @@ var themeChangeRequest = regexp.MustCompile(`(?i)(?:^|[\s,])(?:поменяй(?:
 var themeChangeNegated = regexp.MustCompile(`(?i)(?:\bhow\b|(?:^|\s)(?:как|не)\s|do not|don't|don’t)`)
 
 func assistantThemeReply(stored, lang, choice, request string) AssistantReply {
-	if at := themeChangeRequest.FindStringIndex(request); at != nil && !themeChangeNegated.MatchString(request) && !assistantReadOnly.MatchString(request) {
-		if choice == "list" || choice == "current" {
-			choice = "choose"
-		}
-		if choice == "choose" {
-			target := strings.Trim(strings.TrimSpace(request[at[1]:]), "«».,!? \"")
-			target = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(target), "на "), "to "))
-			// Compare the entire requested name. Mentions of multiple themes, existing
-			// state or an unknown theme belong in the picker.
-			for _, id := range strings.Fields(panelThemePresets) {
-				if strings.EqualFold(target, id) || id == "web" && target == "sharx web" {
-					choice = id
-					break
-				}
-			}
-		}
-	}
 	switch choice {
 	case "current", "list", "light", "dark", "choose":
 	default:
 		if !isAssistantTheme(choice) {
 			choice = "choose"
+		}
+	}
+	if at := themeChangeRequest.FindStringIndex(request); at != nil && !themeChangeNegated.MatchString(request) && !assistantReadOnly.MatchString(request) {
+		if choice == "list" || choice == "current" {
+			choice = "choose"
+		}
+		target := strings.TrimSpace(strings.ToLower(request[at[1]:]))
+		target = strings.Trim(strings.TrimPrefix(strings.TrimPrefix(target, "на "), "to "), "«».,!? \"")
+		// An exact requested preset overrides a guessed model selection. Partial
+		// matches may instead name the old theme or several alternatives.
+		for _, id := range strings.Fields(panelThemePresets) {
+			if strings.EqualFold(target, id) || id == "web" && target == "sharx web" {
+				choice = id
+				break
+			}
 		}
 	}
 	text := assistantText(lang, "Текущая тема панели", "Current panel theme") + " · " + stored

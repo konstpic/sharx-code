@@ -66,6 +66,11 @@ func TestAssistantThemeChangeAfterUnrelatedReadOpensPicker(t *testing.T) {
 	if r := assistantThemeReply("midnight", "ru", "choose", "Верни тему SharX Web"); r.Theme != "web" {
 		t.Fatal("explicit preset lost", r)
 	}
+	for _, selection := range []string{"Midnight", "choose", "preset", "list", "barbie"} {
+		if r := assistantThemeReply("web", "ru", selection, "Поменяй тему на Midnight"); r.Theme != "midnight" {
+			t.Fatal("explicit preset lost", selection, r)
+		}
+	}
 	if r := assistantThemeReply("web", "ru", "choose", "Поменяй тему на Midnight или Ember"); r.Theme != "choose" {
 		t.Fatal("ambiguous request selected a preset", r)
 	}
