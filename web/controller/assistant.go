@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -41,6 +42,29 @@ func registerAssistant(api *gin.RouterGroup) {
 		err := a.Configure(body.AssistantConfig, body.Key)
 		if err == nil {
 			service.Audit.Record(service.Actor{Principal: currentPrincipal(c), IP: getRemoteIp(c)}, "assistant.provider", "assistant", "", "", nil, nil, "success", "")
+		}
+		jsonObj(c, nil, err)
+	})
+	g.GET("/prepared-worker", func(c *gin.Context) {
+		target, saved, err := a.PreparedWorkerSettings()
+		jsonObj(c, gin.H{"target": target, "saved": saved}, err)
+	})
+	g.POST("/prepared-worker", func(c *gin.Context) {
+		var body struct {
+			Target         *service.AssistantWorkerConfig `json:"target"`
+			UseEnvironment bool                           `json:"useEnvironment"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			jsonObj(c, nil, err)
+			return
+		}
+		if (body.Target == nil) != body.UseEnvironment {
+			jsonMsg(c, "Choose a worker target or deployment defaults", errors.New("invalid prepared worker settings"))
+			return
+		}
+		err := a.ConfigurePreparedWorker(body.Target)
+		if err == nil {
+			service.Audit.Record(service.Actor{Principal: currentPrincipal(c), IP: getRemoteIp(c)}, "assistant.prepared_worker", "assistant", "", "", nil, nil, "success", "")
 		}
 		jsonObj(c, nil, err)
 	})

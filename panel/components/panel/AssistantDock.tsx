@@ -1,5 +1,6 @@
 "use client";
 
+import { dashboardRequestEvent, type DashboardCommand, type DashboardPreview, type DashboardRequest } from "@/lib/assistantDashboardEvents";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { useTranslation } from "react-i18next";
@@ -124,6 +125,8 @@ const initial = (): Session => ({
 });
 const url = (s: string) => panel("api/assistant/" + s);
 const stepPages: Record<string, string> = {
+  set_client_hwid_limit: "clients",
+  set_client_ip_limit: "clients",
   set_client_enabled: "clients",
   set_client_expiry: "clients",
   rename_bundle: "bundles",
@@ -133,13 +136,18 @@ const stepPages: Record<string, string> = {
   assign_group: "groups",
   clone_profile: "xray-core-config-profiles",
   assign_profile_node: "xray-core-config-profiles",
+  set_subpage_qr: "settings/subscription",
+  set_mesh_interval: "nodes/mesh",
   manage_node_core: "nodes",
+  register_worker: "nodes",
   create_inbound: "inbounds",
   create_client: "clients",
   show_subscription: "clients",
   create_host: "hosts",
+  convert_bundles: "bundles",
   create_bundle: "bundles",
   assign_bundle: "clients",
+  set_pool_subscription: "nodes/balancers",
   create_pool: "nodes/balancers",
   apply_balancer: "nodes/balancers",
   check_balancer: "nodes/balancers",
@@ -255,6 +263,8 @@ export function AssistantDock({
   const [session, setSession] = useState<Session>(initial);
   const live = useRef(session);
   const [input, setInput] = useState("");
+  const [dashboardPreview,setDashboardPreview] = useState<DashboardPreview>();
+  useEffect(()=>setDashboardPreview(undefined),[pathname]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const bottom = useRef<HTMLDivElement>(null);
@@ -321,6 +331,7 @@ export function AssistantDock({
           revision.current++;
           chatRequest.current?.abort();
           setProposal(null);
+          setDashboardPreview(undefined);
           sessionStorage.removeItem(key);
           live.current = initial();
           setSession(live.current);
@@ -486,6 +497,7 @@ export function AssistantDock({
         journey.query || journey.goal,
       );
       const activity = nativeActivity.current;
+      setDashboardPreview(undefined);
       if (fresh) editedFields.current.clear();
       const checkedFields = Array.from(editedFields.current.values(), (field) =>
         verifiedAssistantControlNumber(field, snapshot),
@@ -533,6 +545,7 @@ export function AssistantDock({
           text: string;
           find?: string;
           theme?: string;
+          dashboard?: DashboardCommand;
           inventory?: Evidence[];
           plan?: Plan;
           page?: string;
@@ -564,6 +577,32 @@ export function AssistantDock({
         if (assistantPage(window.location.pathname) !== snapshot.page)
           throw new Error(t("assistant.controlStale"));
         const data = r.obj;
+        if (data.dashboard) {
+          let preview: DashboardPreview | undefined;
+          const detail: DashboardRequest = {
+            command: data.dashboard,
+            accept: (value) => {
+              preview = value;
+            },
+          };
+          // A fast local model can answer before the dashboard has loaded the user's layout.
+          const deadline = Date.now() + 8000;
+          while (!preview) {
+            if (token !== revision.current) return;
+            if (assistantPage(window.location.pathname) !== snapshot.page) break;
+            window.dispatchEvent(new CustomEvent(dashboardRequestEvent, { detail }));
+            if (preview || Date.now() >= deadline) break;
+            await new Promise(resolve => setTimeout(resolve, 200));
+          }
+          if (!preview) throw new Error(t("assistant.controlStale"));
+          const { text, apply } = preview;
+          update((s) => ({
+            ...s,
+            lines: [...s.lines, { role: "assistant", content: text }],
+          }));
+          if (apply) setDashboardPreview(preview);
+          return;
+        }
         if (data.find) {
           const step = "find " + data.find;
           if (journey.trace.includes(step))
@@ -1008,6 +1047,7 @@ export function AssistantDock({
   }, [enabled, session.open, session.agent, proposal, busy]);
 
   function stopTask() {
+    setDashboardPreview(undefined);
     revision.current++;
     chatRequest.current?.abort();
     setProposal(null);
@@ -1109,6 +1149,46 @@ export function AssistantDock({
               </div>
               );
             })}
+            {dashboardPreview?.apply && (
+              <button
+                type="button"
+                className="min-h-11 w-full rounded-lg bg-[var(--accent)] px-3 font-medium text-white"
+                disabled={busy}
+                onClick={async () => {
+                  const apply = dashboardPreview.apply!;
+                  const token = revision.current;
+                  setDashboardPreview(undefined);
+                  setBusy(true);
+                  try {
+                    const status = await getJson<Status>(url("status"));
+                    if (token !== revision.current) return;
+                    if (!status.success || !status.obj.enabled) throw new Error(t("assistant.unavailable"));
+                    await apply();
+                    if (token !== revision.current) return;
+                    update((s) => ({
+                      ...s,
+                      lines: [
+                        ...s.lines,
+                        {
+                          role: "assistant",
+                          content: t("assistant.dashboard.verified"),
+                        },
+                      ],
+                    }));
+                  } catch (e) {
+                    setError(
+                      e instanceof Error
+                        ? e.message
+                        : t("assistant.unavailable"),
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                {t("apply")}
+              </button>
+            )}
             {session.theme &&
               (session.theme.target ? (
                 <button
@@ -1233,7 +1313,7 @@ export function AssistantDock({
                 />
                 {t("assistant.agentMode")}
               </label>
-              {(busy || session.resume || proposal || session.running) && (
+              {(busy || session.resume || proposal || dashboardPreview || session.running) && (
                 <button
                   type="button"
                   className="min-h-10 text-sm underline"
@@ -1375,6 +1455,7 @@ export function AssistantDock({
                   setInput("");
                   revision.current++;
                   setProposal(null);
+                  setDashboardPreview(undefined);
                   update((s) => ({
                     ...initial(),
                     open: true,

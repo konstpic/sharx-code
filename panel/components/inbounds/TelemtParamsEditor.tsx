@@ -262,7 +262,12 @@ function ParamRow({
           </button>
         ) : null}
       </div>
-      <ParamControl p={p} value={value} onChange={(v) => onChange(id, v)} />
+      <div
+        data-assistant-label={id}
+        data-assistant-manual={p.kind === "object" || /secret|password|token|auth_header|access\.users|private_key|proxy_url/i.test(id) || undefined}
+      >
+        <ParamControl p={p} value={value} onChange={(v) => onChange(id, v)} />
+      </div>
       {p.desc ? <p className="mt-1.5 text-[11px] leading-snug text-[var(--fg-muted)]">{p.desc}</p> : null}
       {p.valid ? <p className="mt-0.5 text-[10px] leading-snug text-[var(--fg-subtle)]">{p.valid}</p> : null}
     </div>
@@ -350,7 +355,7 @@ export function TelemtParamsEditor({
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-[200px] flex-1">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--fg-subtle)]" />
-          <Input className="pl-7 text-xs" placeholder={t("pages.inbounds.telemtParamsSearch", { defaultValue: "Search key or description…" })} value={q} onChange={(e) => setQ(e.target.value)} spellCheck={false} />
+          <Input aria-label={t("pages.inbounds.telemtParamsSearch", { defaultValue: "Search key or description…" })} className="pl-7 text-xs" placeholder={t("pages.inbounds.telemtParamsSearch", { defaultValue: "Search key or description…" })} value={q} onChange={(e) => setQ(e.target.value)} spellCheck={false} />
         </div>
         <label className="flex items-center gap-1.5 text-xs text-[var(--fg-muted)]">
           <input type="checkbox" checked={onlySet} onChange={(e) => setOnlySet(e.target.checked)} />

@@ -6836,9 +6836,44 @@ workers_acknowledged = "Применение подтвердили ноды: {{
 no_assigned_workers = "Этому профилю ещё не назначены ноды."
 
 [assistant.tools]
+set_pool_subscription = "Изменить видимость пула в подписках"
+convert_bundles = "Перейти на пакеты и проверить совпадение подписок"
+register_worker = "Зарегистрировать подготовленную ноду"
+set_client_hwid_limit = "Задать лимит устройств клиента"
+set_client_ip_limit = "Задать лимит IP клиента"
+set_subpage_qr = "Изменить видимость QR-кодов страницы подписки"
+set_mesh_interval = "Изменить интервал проверок Mesh"
 add_routing_rule = "Добавить правило маршрутизации Xray"
 show_subscription = "Получить ссылку подписки клиента"
 
 [assistant.fields]
+poolId = "Пул"
 security = "Защита соединения"
 serverName = "Имя сервера (SNI)"
+
+[assistant.dashboard]
+limit = "Достигнут лимит дашбордов"
+duplicate = "Укажите уникальное имя дашборда длиной до 60 символов"
+templateError = "Неизвестный шаблон дашборда"
+chooseBoard = "Выберите один дашборд"
+chooseTile = "Выберите одну плитку"
+geometry = "Укажите допустимые координаты или размер плитки"
+switch = "Переключить дашборд"
+arrange = "Упорядочить плитки"
+move = "Переместить плитку"
+resize = "Изменить размер плитки"
+unverified = "Не удалось подтвердить сохранение. Откройте дашборд и проверьте раскладку."
+verified = "Раскладка дашборда сохранена и проверена."
+
+[assistant.facts]
+outboundTag = "Тег исходящего подключения"
+fileType = "Тип геофайла"
+storedSha256 = "Сохранённая SHA-256"
+uploadBytes = "Отправлено, байт"
+downloadBytes = "Получено, байт"
+allTimeBytes = "За всё время, байт"
+trafficLimitGB = "Лимит трафика, ГБ (0 — без ограничения)"
+hwidEnabled = "Ограничение по HWID включено"
+maxHwid = "Максимум устройств"
+ipLimitEnabled = "Ограничение по IP включено"
+maxIPs = "Максимум одновременных IP"

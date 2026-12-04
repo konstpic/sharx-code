@@ -17,10 +17,8 @@ type BundleController struct {
 	clients service.ClientService
 }
 
-var bundleConvertHook func() (any, error)
-
 // SetBundleConversionHook wires the conversion implementation (it needs the subscription assembler in package sub).
-func SetBundleConversionHook(convert func() (any, error)) { bundleConvertHook = convert }
+func SetBundleConversionHook(convert func() (any, error)) { service.SetBundleConversionHook(convert) }
 
 // NewBundleController registers the routes.
 func NewBundleController(g *gin.RouterGroup) *BundleController {
@@ -352,11 +350,7 @@ func (a *BundleController) state(c *gin.Context) {
 }
 
 func (a *BundleController) convert(c *gin.Context) {
-	if bundleConvertHook == nil {
-		jsonMsg(c, "Conversion is not available", errors.New("not wired"))
-		return
-	}
-	rep, err := bundleConvertHook()
+	rep, err := service.ConvertBundleScheme()
 	if err != nil {
 		c.JSON(200, gin.H{"success": false, "msg": err.Error(), "obj": rep})
 		return

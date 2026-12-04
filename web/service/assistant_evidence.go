@@ -73,16 +73,20 @@ func assistantReadPanel(ctx context.Context, owner int, read assistantRead) (ass
 	}
 	if read.Search != "" {
 		column := "name"
-		if read.Resource == "geofiles" {
-			column = "display_name"
-		}
-		if read.Resource == "inbounds" || read.Resource == "outbounds" {
+		if read.Resource == "inbounds" {
 			column = "remark"
 		}
 		if read.Resource == "pools" {
 			return v, fmt.Errorf("Select a pool by ID")
 		}
-		q = q.Where("strpos(lower("+column+"), lower(?)) > 0", read.Search)
+		switch read.Resource {
+		case "outbounds":
+			q = q.Where("(strpos(lower(remark), lower(?)) > 0 OR strpos(lower(tag), lower(?)) > 0)", read.Search, read.Search)
+		case "geofiles":
+			q = q.Where("(strpos(lower(display_name), lower(?)) > 0 OR lower(file_type) = lower(?))", read.Search, read.Search)
+		default:
+			q = q.Where("strpos(lower("+column+"), lower(?)) > 0", read.Search)
+		}
 	}
 	if err := q.Count(&v.Count).Error; err != nil {
 		return v, err
@@ -95,7 +99,7 @@ func assistantReadPanel(ctx context.Context, owner int, read assistantRead) (ass
 		if i >= 4 {
 			break
 		}
-		if !(read.Live || read.ID > 0 || read.Resource == "bundles" || read.Resource == "hosts" || read.Resource == "pools") {
+		if !(read.Live || read.ID > 0 || read.Resource == "bundles" || read.Resource == "hosts" || read.Resource == "pools" || read.Resource == "geofiles" || read.Resource == "outbounds") {
 			continue
 		}
 		if !read.Live && (read.Resource == "nodes" || read.Resource == "balancers") {

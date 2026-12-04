@@ -35,6 +35,14 @@ var panelSettings = map[string]panelSetting{
 	"ipLimitExcessPolicy":                {"Выбор лишнего IP", "Excess IP policy", "settings/general", "newest|oldest"},
 	"subEnable":                          {"Сервер подписок", "Subscription server", "settings/subscription", "bool"},
 	"subJsonEnable":                      {"JSON-подписка", "JSON subscriptions", "settings/subscription", "bool"},
+	"loginProtectEnable":                 {"Защита от перебора пароля", "Login rate limiting", "settings/security", "bool"},
+	"loginMaxFails":                      {"Неудачных входов до блокировки", "Failed attempts before a ban", "settings/security", "3..100"},
+	"loginFailWindowSec":                 {"Окно подсчёта неудачных входов, с", "Failed login window in seconds", "settings/security", "60..86400"},
+	"loginBanSec":                        {"Блокировка после неудачных входов, с", "Login ban duration in seconds", "settings/security", "10..2592000"},
+	"tgBotLoginNotify":                   {"Оповещения Telegram о входе", "Telegram login notifications", "settings/telegram", "bool"},
+	"tgBotNodeCoreNotify":                {"Оповещения Telegram о ядрах нод", "Telegram node core notifications", "settings/telegram", "bool"},
+	"tgCpu":                              {"Порог оповещений Telegram о CPU, %", "Telegram CPU alert threshold, %", "settings/telegram", "0..100"},
+	"subShowInfo":                        {"Информация о подключении в подписке", "Connection information in subscriptions", "settings/subscription", "bool"},
 }
 
 func (s panelSetting) valid(value string) bool {

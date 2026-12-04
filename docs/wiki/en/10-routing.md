@@ -181,3 +181,5 @@ Traffic on server
 
 - [HWID and limits](./11-hwid-and-limits.md)
 - [Panel settings](./12-settings.md)
+
+Ask the panel assistant to find a saved outbound by its Xray routing tag or remark. The details show its protocol, tag, enabled state and associated core profile. A GeoIP or GeoSite lookup shows the active flag, byte size and SHA-256 recorded when the asset was stored.

@@ -11,7 +11,7 @@ import (
 
 func assistantNeedsWorkers(step AssistantStep) bool {
 	switch step.Tool {
-	case "create_pool", "apply_balancer", "check_balancer", "check_node", "assign_profile_node", "manage_node_core":
+	case "set_mesh_interval", "register_worker", "set_pool_subscription", "create_pool", "apply_balancer", "check_balancer", "check_node", "assign_profile_node", "manage_node_core":
 		return true
 	case "verify_proxy", "create_inbound":
 		return step.NodeID != 0

@@ -41,6 +41,7 @@ var defaultValueMap = map[string]string{
 	"xrayTemplateConfig": defaultXrayTemplateConfig,
 	// Bundle scheme (docs/architecture/bundles.md): off until the automatic conversion has verified itself.
 	"bundlesEnabled":              "false",
+	"assistantPreparedWorker":     "",
 	"assistantProvider":           "",
 	"assistantEnabled":            "false",
 	"bundlesMigration":            "",

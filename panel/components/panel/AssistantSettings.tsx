@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getJson, postJson } from "@/lib/api";
 import { panel } from "@/lib/paths";
+import { AssistantWorkerSettings } from "./AssistantWorkerSettings";
 import { useRbac } from "@/lib/rbac";
 
 type Config = {
@@ -286,6 +287,7 @@ export function AssistantSettings() {
           </div>
         </div>
       )}
+      {status && <AssistantWorkerSettings />}
       {busy && <p role="status">{t("assistant.working")}</p>}
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}

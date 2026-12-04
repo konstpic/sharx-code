@@ -14,13 +14,15 @@ var Auth = []string{}
 // Keep the table next to the permission catalogue: adding an endpoint means deciding its permission, and a test fails
 // until every registered route has an entry and every entry has a route.
 var routes = map[string][]string{
-	"POST /panel/api/assistant/provider": {SettingsSecurity},
-	"POST /panel/api/assistant/test":     {SettingsSecurity},
-	"GET /panel/api/assistant/status":    {SettingsSecurity},
-	"POST /panel/api/assistant/enable":   {SettingsSecurity},
-	"POST /panel/api/assistant/chat":     {SettingsSecurity},
-	"POST /panel/api/assistant/theme":    {SettingsSecurity},
-	"POST /panel/api/assistant/step":     {SettingsSecurity},
+	"GET /panel/api/assistant/prepared-worker":  {SettingsSecurity},
+	"POST /panel/api/assistant/prepared-worker": {SettingsSecurity},
+	"POST /panel/api/assistant/provider":        {SettingsSecurity},
+	"POST /panel/api/assistant/test":            {SettingsSecurity},
+	"GET /panel/api/assistant/status":           {SettingsSecurity},
+	"POST /panel/api/assistant/enable":          {SettingsSecurity},
+	"POST /panel/api/assistant/chat":            {SettingsSecurity},
+	"POST /panel/api/assistant/theme":           {SettingsSecurity},
+	"POST /panel/api/assistant/step":            {SettingsSecurity},
 
 	// ----- shell, account, utilities (any signed-in user) -----
 	"GET /panel/":                               Auth,

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -70,6 +71,11 @@ var assistantReferenceNames = func() map[string]*regexp.Regexp {
 // A port supplied during provisioning must be represented before offering the operator the plan.
 // Missing requirements go back to the model for another decision; they never execute.
 func assistantPlanIntent(message string, steps []AssistantStep, snap assistantInventory) error {
+	for _, step := range steps {
+		if step.Tool == "convert_bundles" && (!explicitBundleConversion.MatchString(message) || negativePreparedTask.MatchString(message)) {
+			return errors.New("Package migration requires an explicit operator request to enable or convert the package scheme")
+		}
+	}
 	if err := assistantInboundSupportsRequest(message, steps); err != nil {
 		return err
 	}
@@ -144,7 +150,7 @@ func assistantNewReferences(message string, snap assistantInventory, steps []Ass
 			s.InboundID = ref("inbounds", s.InboundID)
 		}
 		switch s.Tool {
-		case "assign_bundle", "assign_group", "verify_proxy", "set_client_enabled", "set_client_expiry":
+		case "assign_bundle", "assign_group", "verify_proxy", "set_client_enabled", "set_client_expiry", "set_client_hwid_limit", "set_client_ip_limit":
 			s.ClientID = ref("clients", s.ClientID)
 		}
 		if s.Tool == "add_bundle_host" || s.Tool == "remove_bundle_host" {
@@ -196,3 +202,5 @@ func assistantNamedRead(message string) (assistantRead, bool) {
 	}
 	return target, target.Resource != ""
 }
+
+var explicitBundleConversion = regexp.MustCompile(`(?i)(?:включи(?:те)?|активируй(?:те)?|перейди(?:те)?|переведи(?:те)?|конвертируй(?:те)?|enable|convert|migrate|switch to)\s+(?:(?:панель|на|режим|схему|систему|выдачу|в|to|the|panel|scheme|new|a)\s+){0,4}(?:пакет|bundles?\b|packages?\b)`)

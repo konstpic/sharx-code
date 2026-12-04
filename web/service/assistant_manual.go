@@ -13,7 +13,7 @@ import (
 // Resolve topics to the actual published chapter. Return the matching passage verbatim so
 // a how-to cannot be mistaken for an action the assistant has already executed.
 var assistantChapters = map[string]int{
-	"dashboard": 3, "inbounds": 4, "nodes": 5, "nodes/geography": 5, "nodes/statistics": 5,
+	"dashboard": 3, "api-docs": 3, "db-inspector": 12, "nodes/mesh": 5, "inbounds": 4, "nodes": 5, "nodes/geography": 5, "nodes/statistics": 5,
 	"hosts": 6, "clients": 7, "clients/statistics": 7, "groups": 8, "sub": 9,
 	"outbounds": 10, "xray": 10, "xray/geo": 10, "xray-core-config-profiles": 10,
 	"settings/general": 12, "settings/subscription": 12, "settings/grafana": 12, "settings/telegram": 12,

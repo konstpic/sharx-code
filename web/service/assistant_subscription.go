@@ -11,7 +11,7 @@ import (
 	"github.com/konstpic/sharx-code/v2/database/model"
 )
 
-var directSubscription = regexp.MustCompile(`(?i)^\s*(?:(?:дай|выдай|отдай|покажи|пришли|give|show)(?:\s+(?:мне|me))?\s+)?(?:ссылк[ау]\s+(?:на\s+)?подписк[уи]|(?:the\s+)?subscription\s+(?:link|url))(?:\s+(?:(?:для|for)\s+)?(?:(?:клиент[ау]?|client)\s+)?([«„“"']?[\pL\pN#№_.@-][\pL\pN _.@#-]{0,80}[»”"']?))?\s*[?!]?\s*$`)
+var directSubscription = regexp.MustCompile(`(?i)^\s*(?:(?:дай|выдай|отдай|покажи|пришли|give|show)(?:\s+(?:мне|me))?\s+)?(?:ссылк[ау]\s+(?:на\s+)?подписк[уи]|(?:the\s+)?subscription\s+(?:link|url))(?:\s+(?:(?:для|for)\s+)?(?:(?:клиент[ау]?|client)\s+)?([«„“"']?[\pL\pN#№_.@-][\pL\pN _.@#-]{0,80}?[»”"']?))?\s*[.?!]?\s*$`)
 
 func directAssistantSubscription(ctx context.Context, owner int, task assistantConversation, lang string) (AssistantReply, bool, error) {
 	m := directSubscription.FindStringSubmatch(task.goal)

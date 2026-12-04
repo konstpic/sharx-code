@@ -13,7 +13,13 @@ import (
 
 	"github.com/konstpic/sharx-code/v2/database"
 	"github.com/konstpic/sharx-code/v2/database/model"
+	"gorm.io/gorm"
 )
+
+// A pool's access scope follows its inbound, even though balancers themselves are global.
+func assistantOwnedPool(db *gorm.DB, owner, id int) *gorm.DB {
+	return db.Model(&model.BalancerPool{}).Where("id = ? AND inbound_id IN (?)", id, db.Model(&model.Inbound{}).Select("id").Where("user_id = ?", owner))
+}
 
 func assistantExists(owner int, kind string, id int) error {
 	spec, ok := assistantResources[kind]
@@ -85,18 +91,17 @@ func assistantInspect(owner int, kind string, id int) (any, error) {
 		}
 		return map[string]any{"inboundIds": ids, "address": h.Address, "port": h.Port}, nil
 	case "inbounds":
-		ids, e := (&XrayService{}).NodeIDsForInboundIDs([]int{id})
-		return map[string]any{"nodeIds": ids}, e
+		return assistantInboundEvidence(owner, id)
 	case "clients":
 		ids, e := (&ClientService{}).GetInboundIdsForClient(id)
 		if e != nil {
 			return nil, e
 		}
 		var client model.ClientEntity
-		if err := database.GetDB().Select("group_id", "enable", "expiry_time").Where("user_id = ? AND id = ?", owner, id).Take(&client).Error; err != nil {
+		if err := database.GetDB().Select("group_id", "enable", "expiry_time", "up", "down", "all_time", "total_gb", "hwid_enabled", "max_hwid", "ip_limit_enabled", "max_ips").Where("user_id = ? AND id = ?", owner, id).Take(&client).Error; err != nil {
 			return nil, err
 		}
-		return map[string]any{"inboundIds": ids, "groupId": client.GroupId, "enabled": client.Enable, "expiry": formatClientExpiration(client.ExpiryTime)}, nil
+		return map[string]any{"uploadBytes": client.Up, "downloadBytes": client.Down, "allTimeBytes": client.AllTime, "trafficLimitGB": client.TotalGB, "hwidEnabled": client.HWIDEnabled, "maxHwid": client.MaxHWID, "ipLimitEnabled": client.IPLimitEnabled, "maxIPs": client.MaxIPs, "inboundIds": ids, "groupId": client.GroupId, "enabled": client.Enable, "expiry": formatClientExpiration(client.ExpiryTime)}, nil
 	case "groups":
 		g, err := (&ClientGroupService{}).GetGroup(id, owner)
 		if err != nil {
@@ -119,47 +124,54 @@ func assistantInspect(owner int, kind string, id int) (any, error) {
 		return out, nil
 	case "geofiles":
 		var file model.GeofileAsset
-		err := database.GetDB().Select("size_bytes", "is_active").Where("user_id = ? AND id = ?", owner, id).Take(&file).Error
-		return map[string]any{"sizeBytes": file.SizeBytes, "active": file.IsActive}, err
+		err := database.GetDB().Select("size_bytes", "is_active", "sha256", "file_type").Where("user_id = ? AND id = ?", owner, id).Take(&file).Error
+		return map[string]any{"sizeBytes": file.SizeBytes, "active": file.IsActive, "fileType": file.FileType, "storedSha256": file.Sha256}, err
 	case "outbounds":
 		var out model.Outbound
-		err := database.GetDB().Select("enable", "core_config_profile_id").Where("user_id = ? AND id = ?", owner, id).Take(&out).Error
-		return map[string]any{"enabled": out.Enable, "profileId": out.CoreConfigProfileId}, err
+		err := database.GetDB().Select("enable", "core_config_profile_id", "tag", "protocol").Where("user_id = ? AND id = ?", owner, id).Take(&out).Error
+		return map[string]any{"enabled": out.Enable, "profileId": out.CoreConfigProfileId, "outboundTag": out.Tag, "protocol": out.Protocol}, err
 	case "pools":
 		var p model.BalancerPool
 		if e := database.GetDB().First(&p, id).Error; e != nil {
 			return nil, e
 		}
-		return map[string]any{"balancerId": p.BalancerId, "inboundId": p.InboundId, "automaticMembers": p.AutoMembers}, nil
+		return map[string]any{"balancerId": p.BalancerId, "inboundId": p.InboundId, "automaticMembers": p.AutoMembers, "port": p.ListenPort, "algorithm": p.Algorithm, "weightMode": p.WeightMode, "subMode": p.SubMode, "subEnabled": p.SubEnabled, "healthCheck": p.HealthCheck, "proxyProtocol": p.ProxyProtocol, "enabled": p.Enable}, nil
 	}
 	return nil, errors.New("Unsupported inspection")
 }
 
 // A reference of zero means the last object of that type created by this plan.
 var assistantTools = map[string]struct{ fields, creates string }{
-	"add_routing_rule":    {"routingScope profileId position domains ips protocols outboundTag balancerTag apply", ""},
-	"set_client_enabled":  {"clientId value", ""},
-	"set_client_expiry":   {"clientId value", ""},
-	"rename_bundle":       {"bundleId name", ""},
-	"add_bundle_host":     {"bundleId hostId", ""},
-	"remove_bundle_host":  {"bundleId hostId", ""},
-	"set_setting":         {"setting value before", ""},
-	"create_group":        {"name", "groups"},
-	"assign_group":        {"clientId groupId", ""},
-	"clone_profile":       {"profileId name", "profiles"},
-	"assign_profile_node": {"profileId nodeId", ""},
-	"manage_node_core":    {"nodeId core action", ""},
-	"create_inbound":      {"name protocol port nodeId security serverName", "inbounds"},
-	"create_client":       {"name inboundId bundleId", "clients"},
-	"create_host":         {"name address inboundId port", "hosts"},
-	"create_bundle":       {"name hostIds", "bundles"},
-	"assign_bundle":       {"bundleId clientId", ""},
-	"create_pool":         {"balancerId inboundId port", "pools"},
-	"apply_balancer":      {"balancerId", ""},
-	"check_node":          {"nodeId", ""},
-	"check_balancer":      {"balancerId", ""},
-	"verify_proxy":        {"inboundId clientId nodeId", ""},
-	"show_subscription":   {"clientId", ""},
+	"add_routing_rule":      {"routingScope profileId position domains ips protocols outboundTag balancerTag apply", ""},
+	"set_client_enabled":    {"clientId value", ""},
+	"set_client_hwid_limit": {"clientId value", ""},
+	"set_client_ip_limit":   {"clientId value", ""},
+	"set_client_expiry":     {"clientId value", ""},
+	"rename_bundle":         {"bundleId name", ""},
+	"add_bundle_host":       {"bundleId hostId", ""},
+	"remove_bundle_host":    {"bundleId hostId", ""},
+	"set_subpage_qr":        {"value before", ""},
+	"set_mesh_interval":     {"before value", ""},
+	"set_setting":           {"setting value before", ""},
+	"create_group":          {"name", "groups"},
+	"assign_group":          {"clientId groupId", ""},
+	"clone_profile":         {"profileId name", "profiles"},
+	"assign_profile_node":   {"profileId nodeId", ""},
+	"manage_node_core":      {"nodeId core action", ""},
+	"register_worker":       {"name", "nodes"},
+	"create_inbound":        {"name protocol port nodeId security serverName address", "inbounds"},
+	"create_client":         {"name inboundId bundleId", "clients"},
+	"create_host":           {"name address inboundId port", "hosts"},
+	"create_bundle":         {"name hostIds", "bundles"},
+	"assign_bundle":         {"bundleId clientId", ""},
+	"convert_bundles":       {"", ""},
+	"set_pool_subscription": {"poolId subEnabled", ""},
+	"create_pool":           {"balancerId inboundId port algorithm weightMode subMode proxyProtocol healthCheck subEnabled", "pools"},
+	"apply_balancer":        {"balancerId", ""},
+	"check_node":            {"nodeId", ""},
+	"check_balancer":        {"balancerId", ""},
+	"verify_proxy":          {"inboundId clientId nodeId", ""},
+	"show_subscription":     {"clientId", ""},
 }
 
 var assistantClientName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,62}$`)
@@ -229,10 +241,19 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 		}
 		var err error
 		switch s.Tool {
+		case "register_worker":
+			if !s.preparedWorker {
+				return errors.New("Registration requires an explicitly selected prepared worker")
+			}
 		case "show_subscription":
 			err = ref("clients", s.ClientID)
 		case "add_routing_rule":
 			routingPreviews[s.ProfileID], err = previewAssistantRouting(owner, snap.Multi, &steps[i], routingPreviews[s.ProfileID])
+		case "set_client_hwid_limit", "set_client_ip_limit":
+			if _, e := assistantClientLimit(s.Value); e != nil {
+				return e
+			}
+			err = ref("clients", s.ClientID)
 		case "set_client_enabled", "set_client_expiry":
 			if _, err := clientAccessValue(s); err != nil {
 				return err
@@ -260,6 +281,14 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 				return errors.New("Choose Xray, Telemt or AmneziaWG and a stop or restart action")
 			}
 			err = ref("nodes", s.NodeID)
+		case "set_subpage_qr":
+			err = prepareSubpageQR(&steps[i])
+		case "set_mesh_interval":
+			if _, err = meshInterval(s.Value); err == nil {
+				var cfg MeshSettings
+				cfg, err = MeshConfig()
+				steps[i].Before = fmt.Sprint(cfg.Interval)
+			}
 		case "set_setting":
 			spec, ok := panelSettings[s.Setting]
 			if !ok || !spec.valid(s.Value) {
@@ -281,7 +310,10 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 			} else if s.NodeID != 0 {
 				return errors.New("This panel runs in standalone mode; remote deployment requires multi-node mode")
 			}
-			if err == nil {
+			if s.Address != "" && !s.preparedWorker {
+				return errors.New("Unverified published worker address")
+			}
+			if err == nil && !(s.NodeID == 0 && created["nodes"]) {
 				err = assistantPort(s)
 			}
 		case "create_client":
@@ -301,6 +333,11 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 				return errors.New("Provide a valid host address")
 			}
 			err = ref("inbounds", s.InboundID)
+		case "convert_bundles":
+			if snap.Bundles {
+				return errors.New("The package scheme is already enabled")
+			}
+			snap.Bundles = true
 		case "create_bundle":
 			if !snap.Bundles {
 				return errors.New("Enable packages in panel settings first")
@@ -324,7 +361,20 @@ func validateAssistantPlan(owner int, snap assistantInventory, steps []Assistant
 			if err = ref("bundles", s.BundleID); err == nil {
 				err = ref("clients", s.ClientID)
 			}
+		case "set_pool_subscription":
+			if s.SubEnabled == nil || s.PoolID <= 0 {
+				return errors.New("Choose an existing pool and its subscription state")
+			}
+			var n int64
+			if err = assistantOwnedPool(database.GetDB(), owner, s.PoolID).Count(&n).Error; err == nil && n != 1 {
+				err = errors.New("Pool does not exist for this administrator")
+			}
 		case "create_pool":
+			if (s.Algorithm != "" && s.Algorithm != normalizePoolAlgo(s.Algorithm)) ||
+				(s.WeightMode != "" && s.WeightMode != normalizeWeightMode(s.WeightMode)) ||
+				(s.SubMode != "" && s.SubMode != model.NormalizeBalancerSubMode(s.SubMode)) {
+				return errors.New("Unknown pool algorithm, weight mode or subscription mode")
+			}
 			if err = ref("balancers", s.BalancerID); err == nil {
 				err = ref("inbounds", s.InboundID)
 			}
@@ -409,6 +459,9 @@ func (a *Assistant) Step(ctx context.Context, actor int, id string, index int) (
 	if s.BundleID == 0 {
 		s.InboundID = last("inbounds", s.InboundID)
 	}
+	if s.Tool == "verify_proxy" || s.Tool == "create_inbound" || s.Tool == "check_node" {
+		s.NodeID = last("nodes", s.NodeID)
+	}
 	s.ClientID = last("clients", s.ClientID)
 	if s.Tool == "assign_group" {
 		s.GroupID = last("groups", s.GroupID)
@@ -468,6 +521,8 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 		return s.ClientID, "", nil
 	case "add_routing_rule":
 		return executeAssistantRouting(ctx, owner, s)
+	case "set_client_hwid_limit", "set_client_ip_limit":
+		return setAssistantClientLimit(ctx, owner, s)
 	case "set_client_enabled", "set_client_expiry":
 		return assistantChangeClientAccess(ctx, owner, s)
 	case "rename_bundle", "add_bundle_host", "remove_bundle_host":
@@ -480,6 +535,15 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 		return assistantAssignProfile(owner, s)
 	case "manage_node_core":
 		return assistantManageCore(s)
+	case "register_worker":
+		if !s.preparedWorker {
+			return 0, "", errors.New("Worker registration is unavailable")
+		}
+		return registerAssistantPreparedWorker(ctx, s.Name)
+	case "set_subpage_qr":
+		return applySubpageQR(ctx, s)
+	case "set_mesh_interval":
+		return applyAssistantMeshInterval(s)
 	case "set_setting":
 		return applyAssistantSetting(ctx, s)
 	case "create_group":
@@ -513,7 +577,8 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 			return 0, "", e
 		}
 		if s.NodeID != 0 {
-			if e = (&NodeService{}).AssignInboundToNodes(ib.Id, []int{s.NodeID}); e != nil {
+			binding := InboundNodeBindingInput{NodeId: s.NodeID, PublishedAddress: s.Address, PublishedPort: s.publishedPort}
+			if e = (&NodeService{}).AssignInboundToNodesWithBindings(ib.Id, []InboundNodeBindingInput{binding}); e != nil {
 				_, rollback := ibSvc.DelInbound(ib.Id)
 				return ib.Id, "", errors.Join(e, rollback)
 			}
@@ -616,6 +681,38 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 			}
 		}
 		return s.ClientID, "applied", nil
+	case "convert_bundles":
+		_, e := ConvertBundleScheme()
+		if e != nil {
+			return 0, "", e
+		}
+		on, e := (&SettingService{}).GetBundlesEnabled()
+		if e != nil || !on {
+			return 0, "", errors.New("Package conversion could not be verified")
+		}
+		return 0, "converted", nil
+	case "set_pool_subscription":
+		if s.SubEnabled == nil {
+			return 0, "", errors.New("Missing pool subscription state")
+		}
+		db := database.GetDB().WithContext(ctx)
+		result := assistantOwnedPool(db, owner, s.PoolID).Updates(map[string]any{"sub_enabled": *s.SubEnabled, "updated_at": time.Now().Unix()})
+		if result.Error != nil {
+			return 0, "", result.Error
+		}
+		if result.RowsAffected != 1 {
+			return 0, "", errors.New("Pool does not exist for this administrator")
+		}
+		TriggerHostSync()
+		var saved model.BalancerPool
+		if err := assistantOwnedPool(db, owner, s.PoolID).Select("id,sub_enabled").Take(&saved).Error; err != nil {
+			return 0, "", err
+		}
+		if saved.SubEnabled != *s.SubEnabled {
+			return 0, "", errors.New("Pool publication changed concurrently")
+		}
+		return saved.Id, fmt.Sprintf("subEnabled=%t", saved.SubEnabled), nil
+
 	case "create_pool":
 		if err := assistantExists(owner, "inbounds", s.InboundID); err != nil {
 			return 0, "", err
@@ -627,7 +724,7 @@ func assistantExecute(ctx context.Context, owner int, s AssistantStep) (int, str
 		if len(nodes) == 0 {
 			return 0, "", errors.New("Pool needs an inbound assigned to registered nodes")
 		}
-		p, e := (&BalancerService{}).SavePool(&model.BalancerPool{BalancerId: s.BalancerID, InboundId: s.InboundID, ListenPort: s.Port, Algorithm: "roundrobin", AutoMembers: true, HealthCheck: true, Enable: true}, nil)
+		p, e := (&BalancerService{}).SavePool(&model.BalancerPool{BalancerId: s.BalancerID, InboundId: s.InboundID, ListenPort: s.Port, Algorithm: s.Algorithm, WeightMode: s.WeightMode, SubMode: s.SubMode, ProxyProtocol: s.ProxyProtocol != nil && *s.ProxyProtocol, SubEnabled: s.SubEnabled == nil || *s.SubEnabled, AutoMembers: true, HealthCheck: s.HealthCheck == nil || *s.HealthCheck, Enable: true}, nil)
 		if e != nil {
 			return 0, "", e
 		}

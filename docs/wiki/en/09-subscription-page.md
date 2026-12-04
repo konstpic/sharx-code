@@ -256,3 +256,5 @@ The public page (`/panel/sub/?id=...`) can have its own browser-tab title and ic
 - `faviconUrl`, `faviconDark` (dark browser theme), `appleTouchIconUrl` - an http(s) URL, a path starting with `/`, or an uploaded image stored as a `data:image/...` URL (PNG, SVG, ICO, WebP, JPG, up to 100 KB; 32x32 or 64x64 PNG/SVG recommended).
 
 Applied in the browser when the page loads; empty fields keep the defaults. The admin panel's own tab is never changed. Other URL schemes (e.g. `javascript:`) are rejected on save.
+
+Ask “What subscription formats are available?” to inspect the saved delivery settings and the active page. The assistant reports the QR option used by the installation guide, the number of saved blocks and locales, and the designer layout publish flag. Ask it to show or hide QR codes in the subscription installation guide to review a change to that option.

@@ -217,6 +217,12 @@ The **Uplink bandwidth (Mbps)** field tells the panel this node's real network c
 10. Verify subscription in client application
 ```
 
+## Node statistics, geography and Mesh in chat
+
+In multi-node mode, “Show node statistics” returns recorded upload, download and all-time counters across the fleet. “Show node geography” returns the number of nodes with coordinates and whether the panel has a saved map position. These summaries use the same worker records as the statistics and geography pages.
+
+“Show Mesh status” returns the controller state and probe settings. To change the interval, ask “Set the Mesh probe interval to 60 seconds”. Valid intervals run from 15 to 300 seconds. When you run the plan, the assistant checks the previously observed value, saves through the native Mesh service and reads back the interval.
+
 ## What's Next
 
 - [Hosts](./06-hosts.md) — public addresses and CDN for subscriptions

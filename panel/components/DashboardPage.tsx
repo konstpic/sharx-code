@@ -1,4 +1,6 @@
 "use client";
+import { planDashboard } from "@/lib/assistantDashboard";
+import { dashboardRequestEvent, type DashboardRequest } from "@/lib/assistantDashboardEvents";
 import { useDashboardMetricsData } from '@/lib/useDashboardMetricsData';
 import {DashboardBuilder} from '@/components/dashboard/GridBoard';
 import {DashboardTile} from '@/components/dashboard/GridTile';
@@ -659,6 +661,68 @@ export function DashboardPage() {
    for(const m of resourceMetrics){const index=base.findIndex(x=>x.id===m.id);if(index>=0)base[index]={...base[index],points:m.points,history:m.history,updatedAt:m.updatedAt};else base.push(m)}return base;
   },[st,t,clientMetrics,samples,resourceMetrics]);
   const extraMetrics=useDashboardMetricsData(t,layout.panels.flatMap(p=>p.metrics),baseMetrics.map(m=>m.id));
+  // Prepare changes against the open editor, including unsaved edits; a stale preview must be rebuilt.
+  const currentBoard = React.useRef({ workspace, layout });
+  currentBoard.current = { workspace, layout };
+  const boardMounted = React.useRef(false);
+  useEffect(() => {
+    boardMounted.current = true;
+    return () => {
+      boardMounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!layoutReady) return;
+    const handle = (event: Event) => {
+      const { command, accept } = (event as CustomEvent<DashboardRequest>)
+        .detail;
+      try {
+        const { text, next } = planDashboard(
+          command,
+          workspace,
+          layout,
+          entityListsFromMetrics(extraMetrics),
+          t,
+        );
+        accept({
+          text,
+          apply:
+            next &&
+            (async () => {
+              if (
+                !boardMounted.current ||
+                currentBoard.current.workspace !== workspace ||
+                currentBoard.current.layout !== layout
+              )
+                throw new Error(t("assistant.controlStale"));
+              setWorkspace(next);
+              setLayout(
+                next.boards.find((b) => b.id === next.activeId)!.layout,
+              );
+              const expected = JSON.stringify(
+                saveActiveBoard(
+                  next,
+                  next.boards.find((b) => b.id === next.activeId)!.layout,
+                ),
+              );
+              // The builder owns persistence. Report success only when it can be read back.
+              for (let attempt = 0; attempt < 12; attempt++) {
+                await new Promise((resolve) => setTimeout(resolve, 300));
+                if ((await getUiPref("dashboardLayout")) === expected) return;
+              }
+              throw new Error(t("assistant.dashboard.unverified"));
+            }),
+        });
+      } catch (error) {
+        accept({
+          text:
+            error instanceof Error ? error.message : t("assistant.unavailable"),
+        });
+      }
+    };
+    window.addEventListener(dashboardRequestEvent, handle);
+    return () => window.removeEventListener(dashboardRequestEvent, handle);
+  }, [layoutReady, workspace, layout, extraMetrics, t]);
   const metrics=useMemo(()=>[...baseMetrics,...extraMetrics],[baseMetrics,extraMetrics]);
   const selectBoard=(id:string)=>{const next=saveActiveBoard(workspace,layout);const board=next.boards.find(b=>b.id===id);if(!board)return;setWorkspace({...next,activeId:id});setLayout(board.layout)};
   const addBoard=(board:DashboardWorkspace['boards'][number])=>{if(workspace.boards.length>=12)return;const next=saveActiveBoard(workspace,layout);setWorkspace({...next,activeId:board.id,boards:[...next.boards,board]});setLayout(board.layout)};

@@ -180,6 +180,12 @@ func TestAssistantSpacedClientNameUsesNativeCardAndUsername(t *testing.T) {
 	if err != nil || !handled || reply.SubscriptionClientID != id || strings.Contains(reply.Text, c.SubID) {
 		t.Fatal("The direct request should resolve the card and keep its private feed out of the conversation")
 	}
+	for _, goal := range []string{"Выдай ссылку подписки клиента andrew_agent.", "Покажи ссылку подписки клиента «Andrew Agent».", "Show subscription link for client Andrew Agent!"} {
+		got, handled, err := directAssistantSubscription(ctx, 1, assistantConversation{goal: goal}, "ru")
+		if !handled || err != nil || got.SubscriptionClientID != id {
+			t.Fatalf("Failed to resolve a punctuated subscription request: %q", goal)
+		}
+	}
 	reply, _, err = directAssistantSubscription(ctx, 2, request, "ru")
 	if err != nil || reply.SubscriptionClientID != 0 {
 		t.Fatal("A different administrator must not receive this subscription")
