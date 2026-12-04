@@ -13,6 +13,8 @@ services:
       com.centurylinklabs.watchtower.enable: "true"
     # Required for drop-connections (conntrack) and AmneziaWG TUN:
     cap_add: [NET_ADMIN, NET_RAW]
+    # For bridge mode, map the same host port to the API port for TCP and UDP
+    # (e.g. 18080:8080/tcp and 18080:8080/udp) to enable panel-to-node UDP measurements.
     network_mode: host
     devices:
       - /dev/net/tun:/dev/net/tun

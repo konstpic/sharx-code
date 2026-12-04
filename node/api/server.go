@@ -53,6 +53,7 @@ func try(fn func()) {
 
 // Server provides REST API for managing the node.
 type Server struct {
+	udpProbe         udpProbeResponder
 	statsDelivery    statsDelivery
 	mesh             *embedded.Service
 	port             int
@@ -173,6 +174,7 @@ func (s *Server) Start() error {
 		api.POST("/install-xray/:version", s.installXray)
 		api.POST("/install-telemt/:version", s.installTelemt)
 		api.GET("/status", s.status)
+		api.POST("/udp-probe", s.startUDPProbe)
 		api.GET("/inbound-listener", s.inboundListener)
 		api.GET("/stats", s.stats)
 		api.GET("/user-online-sessions", s.userOnlineSessions)
@@ -243,6 +245,7 @@ func (s *Server) Start() error {
 
 // Stop stops the HTTP server.
 func (s *Server) Stop() error {
+	s.udpProbe.stop()
 	if s.httpServer == nil {
 		return nil
 	}

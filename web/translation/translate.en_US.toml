@@ -6400,6 +6400,10 @@ workers_acknowledged = "Workers that acknowledged application: {{.Workers}}."
 no_assigned_workers = "This profile has no assigned workers."
 
 [assistant.tools]
+inspect_connection_path = "Investigate the connection path"
+measure_node_packets = "Measure packet loss and jitter"
+summarize_disconnects = "Explain the disconnects"
+repair_measured_route = "Test the alternative and switch the bundle host if impairment is confirmed"
 measure_tunnel = "Measure tunnel quality with a series of HTTPS requests"
 set_core_parameter = "Update inbound core parameter"
 create_empty_org = "Create an empty organization"

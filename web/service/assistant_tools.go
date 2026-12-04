@@ -502,7 +502,9 @@ func (a *Assistant) Step(ctx context.Context, actor int, id string, index int) (
 		s.HostIDs[i] = last("hosts", id)
 	}
 	result := AssistantResult{Tool: s.Tool}
-	if s.Tool == "create_empty_role" || s.Tool == "create_empty_org" {
+	if incidentNativeTool(s.Tool) {
+		result, err = executeIncidentStep(ctx, p.owner, s, p.Results)
+	} else if s.Tool == "create_empty_role" || s.Tool == "create_empty_org" {
 		result.ID, result.Detail, err = createAssistantAccessObject(ctx, actor, s)
 	} else {
 		result.ID, result.Detail, err = assistantExecute(ctx, p.owner, s)

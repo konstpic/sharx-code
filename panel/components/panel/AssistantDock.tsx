@@ -171,6 +171,9 @@ const stepPages: Record<string, string> = {
   check_node: "nodes",
   verify_proxy: "inbounds",
   measure_tunnel: "inbounds",
+  inspect_connection_path: "inbounds",
+  measure_node_packets: "nodes",
+  repair_measured_route: "bundles",
 };
 
 const resourcePages: Record<string, string> = {
