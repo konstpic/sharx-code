@@ -371,6 +371,7 @@ func BuildAmneziaWGInboundSettingsJSON(r *AmneziaWGInboundRequest) (string, erro
 
 // AmneziaWGNodePayload is one sidecar instance pushed to workers / applied locally.
 type AmneziaWGNodePayload struct {
+	MTU           int               `json:"mtu,omitempty"`
 	InboundId     int               `json:"inboundId"`
 	Tag           string            `json:"tag"`
 	Conf          string            `json:"conf"`
@@ -609,7 +610,12 @@ func BuildAmneziaWgPayloadsStandalone() ([]AmneziaWGNodePayload, error) {
 		if tag == "" {
 			continue
 		}
+		mtu := anyToInt(settings["mtu"])
+		if mtu == 0 {
+			mtu = defaultAmneziaWGMTU
+		}
 		out = append(out, AmneziaWGNodePayload{
+			MTU:           mtu,
 			InboundId:     ib.Id,
 			Tag:           tag,
 			Conf:          conf,
@@ -665,7 +671,12 @@ func BuildAmneziaWgPayloadsForNode(node *model.Node, ibs []*model.Inbound) ([]Am
 		if tag == "" {
 			continue
 		}
+		mtu := anyToInt(settings["mtu"])
+		if mtu == 0 {
+			mtu = defaultAmneziaWGMTU
+		}
 		out = append(out, AmneziaWGNodePayload{
+			MTU:           mtu,
 			InboundId:     ib.Id,
 			Tag:           tag,
 			Conf:          conf,

@@ -6797,6 +6797,7 @@ quic_brutal_up_required = "Для brutal нужен лимит отдачи."
 quic_brutal_down_required = "Для brutal нужен лимит приёма."
 
 [assistant]
+applyVerifiedRepair = "Применить предложенное изменение и проверить"
 subscriptionLayoutSaved = "Текст сохранён и проверен в макете страницы подписки."
 subscriptionLink = "Ссылка подписки"
 subscriptionUnavailable = "Не удалось получить ссылку из карточки клиента."
@@ -6837,6 +6838,7 @@ workers_acknowledged = "Применение подтвердили ноды: {{
 no_assigned_workers = "Этому профилю ещё не назначены ноды."
 
 [assistant.tools]
+repair_awg_mtu = "Изменить MTU AmneziaWG и проверить передачу"
 repair_transfer = "Исправить обрывы при передаче файла"
 repair_idle_policy = "Проверить и исправить таймаут бездействия на ноде"
 inspect_connection_path = "Проверить подключение и связь с нодой"

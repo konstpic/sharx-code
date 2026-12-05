@@ -29,6 +29,7 @@ func nodePayloadsToAmneziaWg(in []AmneziaWGNodePayload) []amneziawg.Payload {
 	out := make([]amneziawg.Payload, 0, len(in))
 	for _, p := range in {
 		out = append(out, amneziawg.Payload{
+			MTU:           p.MTU,
 			InboundId:     p.InboundId,
 			Tag:           p.Tag,
 			Conf:          p.Conf,

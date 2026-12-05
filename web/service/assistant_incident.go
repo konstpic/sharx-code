@@ -25,6 +25,7 @@ var (
 )
 
 type incidentObservation struct {
+	awg                   *awgIncidentEvidence
 	transfer              *assistantTransferMeasurement
 	idle                  *incidentIdleEvidence
 	findings              []string
@@ -51,7 +52,7 @@ func (a *Assistant) incidentRequest(ctx context.Context, actor, owner int, state
 		var detail string
 		if p != nil && p.actor == actor && p.owner == owner && time.Now().Before(p.expires) && len(p.Results) > 0 {
 			last := p.Results[len(p.Results)-1]
-			if last.Tool == "repair_transfer" || last.Tool == "repair_idle_policy" || last.Tool == "repair_measured_route" || last.Tool == "summarize_disconnects" {
+			if last.Tool == "repair_awg_mtu" || last.Tool == "repair_transfer" || last.Tool == "repair_idle_policy" || last.Tool == "repair_measured_route" || last.Tool == "summarize_disconnects" {
 				detail = last.Detail
 			}
 		}
@@ -187,7 +188,7 @@ func (a *Assistant) planConnectionInvestigation(ctx context.Context, actor, owne
 			return askAssistant("incidentScope", assistantText(lang, "Каким подключением пользуются те, у кого обрывается связь? Например: ", "Which connection do the affected users use? For example: ")+strings.Join(names, ", ")), true, nil
 		}
 		for _, r := range routes {
-			steps = append(steps, AssistantStep{Tool: "inspect_connection_path", activeTransfer: incidentTransfer.MatchString(g), InboundID: r.InboundID, NodeID: r.NodeID, ClientID: r.ClientID, measurementLang: lang})
+			steps = append(steps, AssistantStep{Tool: "inspect_connection_path", activeTransfer: incidentTransfer.MatchString(g), probeAWG: incidentSymptom.MatchString(g), offerAWGRepair: !incidentReadOnly.MatchString(g), InboundID: r.InboundID, NodeID: r.NodeID, ClientID: r.ClientID, measurementLang: lang})
 		}
 	}
 	if len(steps) == 0 {
@@ -245,6 +246,14 @@ func (a *Assistant) incidentPlan(ctx context.Context, actor, owner int, steps []
 			if repair && candidate != nil && !ambiguous {
 				final.Tool = "repair_idle_policy"
 				final.idlePolicy = candidate
+			}
+		}
+		if final.Tool == "summarize_disconnects" {
+			for _, path := range steps {
+				if path.probeAWG && path.offerAWGRepair {
+					final.offerAWGRepair = true
+					break
+				}
 			}
 		}
 		steps = append(steps, final)
@@ -361,6 +370,9 @@ func inspectIncidentPath(ctx context.Context, owner int, s AssistantStep) (*inci
 		switch ib.Protocol {
 		case model.WireGuard, model.AmneziaWG:
 			native = inspectWGIncident(ctx, owner, s, &ib)
+			if ib.Protocol == model.AmneziaWG && s.NodeID > 0 && s.ClientID > 0 && s.probeAWG {
+				native += "\n" + inspectAWGTransfer(ctx, owner, s, o)
+			}
 		case model.Telemt:
 			native = inspectTelemtIncident(ctx, owner, s, &ib)
 		}

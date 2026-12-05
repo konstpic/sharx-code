@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"net"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -14,10 +15,13 @@ import (
 
 // PeerStatus contains only measurements for one peer on one interface.
 type PeerStatus struct {
-	Status    string `json:"status"`
-	Handshake int64  `json:"handshake,omitempty"`
-	RX        uint64 `json:"rx,omitempty"`
-	TX        uint64 `json:"tx,omitempty"`
+	InterfaceMTU      int    `json:"interfaceMtu,omitempty"`
+	InterfaceRevision string `json:"interfaceRevision,omitempty"`
+	PeerFingerprint   string `json:"peerFingerprint,omitempty"`
+	Status            string `json:"status"`
+	Handshake         int64  `json:"handshake,omitempty"`
+	RX                uint64 `json:"rx,omitempty"`
+	TX                uint64 `json:"tx,omitempty"`
 }
 
 func ClientSelector(name string) string {
@@ -70,7 +74,13 @@ func (m *Manager) PeerStatus(ctx context.Context, tag, selector string) PeerStat
 	if m.running[tag] != st || !st.configured || st.peerEmails[key] == "" || ClientSelector(st.peerEmails[key]) != selector {
 		return unknown
 	}
-	return PeerStatus{Status: "observed", Handshake: int64(hs[0]), RX: bytes[0], TX: bytes[1]}
+	result := PeerStatus{Status: "observed", Handshake: int64(hs[0]), RX: bytes[0], TX: bytes[1]}
+	if link, err := net.InterfaceByName(iface); err == nil {
+		result.InterfaceMTU = link.MTU
+		result.InterfaceRevision = interfaceRevision(st, link.Index, key)
+		result.PeerFingerprint = PeerFingerprint(key)
+	}
+	return result
 }
 
 // Streaming the two public columns avoids reading keys or endpoints from a full interface dump.

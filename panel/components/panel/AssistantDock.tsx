@@ -59,7 +59,7 @@ type Step = {
   port?: number;
   [field: string]: unknown;
 };
-type Result = { tool: string; id?: number; detail: string; error?: boolean };
+type Result = { tool: string; id?: number; detail: string; error?: boolean; repairPlan?: Plan };
 type Plan = { id: string; steps: Step[]; results: Result[] };
 type Evidence = {
   resource: string;
@@ -174,6 +174,7 @@ const stepPages: Record<string, string> = {
   inspect_connection_path: "inbounds",
   measure_node_packets: "nodes",
   repair_measured_route: "bundles",
+  repair_awg_mtu: "inbounds",
   repair_transfer: "inbounds",
   repair_idle_policy: "xray-core-config-profiles",
 };
@@ -1412,6 +1413,18 @@ export function AssistantDock({
                   }}
                 >
                   {t("assistant.inspect")} · {session.resume.page}
+                </button>
+              )}
+              {completed && plan?.results.at(-1)?.repairPlan && (
+                <button type="button" disabled={busy}
+                  className="mt-2 min-h-11 w-full rounded-lg bg-[var(--accent)] px-3 font-medium text-white"
+                  onClick={() => update((s) => {
+                    const proposal = s.plan?.results.at(-1);
+                    if (!proposal?.repairPlan || s.running) return s;
+                    return { ...s, lines: [...s.lines, {role: "assistant", content: proposal.detail}],
+                      plan: proposal.repairPlan, running: true, pauseAfter: false };
+                  })}>
+                  {t("assistant.applyVerifiedRepair")}
                 </button>
               )}
               {plan && !completed && !plan.results.some((x) => x.error) && (

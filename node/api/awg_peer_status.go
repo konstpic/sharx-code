@@ -19,6 +19,10 @@ func (s *Server) awgPeerStatus(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "no-store")
+	if c.Request.Method == http.MethodPost {
+		c.JSON(http.StatusOK, s.amneziawgManager.ProbePeer(c.Request.Context(), tag, peer))
+		return
+	}
 	c.JSON(http.StatusOK, s.amneziawgManager.PeerStatus(c.Request.Context(), tag, peer))
 }
 

@@ -279,6 +279,18 @@ func idleWorkerRequest(ctx context.Context, node *model.Node, envelope []byte) (
 }
 
 func assistantWorkerConfigRequest(ctx context.Context, node *model.Node, envelope []byte, updateInbound bool) ([]byte, error) {
+	path := "/api/v1/status"
+	if envelope != nil {
+		path = "/api/v1/apply-config"
+		if updateInbound {
+			path = "/api/v1/update-inbound"
+		}
+	}
+	return assistantWorkerControlRequest(ctx, node, envelope, path)
+}
+
+// All callers supply a fixed native endpoint. Operator input never supplies a URL.
+func assistantWorkerControlRequest(ctx context.Context, node *model.Node, envelope []byte, path string) ([]byte, error) {
 	base := nodeRequestBaseURL(node)
 	if udpRegistrationFingerprint(base) == "" {
 		return nil, errIdleChanged
@@ -302,13 +314,9 @@ func assistantWorkerConfigRequest(ctx context.Context, node *model.Node, envelop
 	defer direct.CloseIdleConnections()
 	client.Transport = direct
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	method, path := http.MethodGet, "/api/v1/status"
-	if envelope != nil {
-		method, path = http.MethodPost, "/api/v1/apply-config"
-		if updateInbound {
-			path = "/api/v1/update-inbound"
-		}
-	} else {
+	method := http.MethodPost
+	if envelope == nil {
+		method = http.MethodGet
 		client.Timeout = 4 * time.Second
 	}
 	req, e := http.NewRequestWithContext(ctx, method, base+path, bytes.NewReader(envelope))

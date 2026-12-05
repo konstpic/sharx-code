@@ -121,7 +121,7 @@ func describeWGPeer(p amneziawg.PeerStatus, l string) string {
 		if p.Handshake > 0 {
 			hs = fmt.Sprintf(assistantText(l, "Последний handshake этого пира: %s UTC.", "Last handshake for this peer: %s UTC."), time.Unix(p.Handshake, 0).UTC().Format("2006-01-02 15:04:05"))
 		}
-		return fmt.Sprintf(assistantText(l, "%s Счётчики интерфейса: принято от пира %d байт, отправлено пиру %d байт. Это накопленные объёмы. Доставка конкретного клиентского пакета не проверялась.", "%s Interface counters: %d bytes received from the peer, %d bytes sent to it. These are cumulative totals. Delivery of a specific client packet was not tested."), hs, p.RX, p.TX)
+		return fmt.Sprintf(assistantText(l, "%s Счётчики интерфейса: принято от пира %d байт, отправлено пиру %d байт. Это накопленные объёмы по пиру.", "%s Interface counters: %d bytes received from the peer, %d bytes sent to it. These are cumulative peer totals."), hs, p.RX, p.TX)
 	default:
 		return assistantText(l, "Сведения о handshake и счётчиках выбранного пира недоступны на этом интерфейсе.", "Handshake and byte counters for this peer are unavailable on this interface.")
 	}

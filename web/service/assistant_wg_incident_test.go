@@ -16,7 +16,7 @@ func TestWGIncidentSeparatesHandshakeAndTransfer(t *testing.T) {
 		if !strings.Contains(text, test.want) {
 			t.Fatal(text)
 		}
-		if test.p.Status == "observed" && !strings.Contains(text, "Delivery of a specific client packet was not tested") {
+		if test.p.Status == "observed" && !strings.Contains(text, "cumulative peer totals") {
 			t.Fatal(text)
 		}
 	}

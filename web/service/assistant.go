@@ -19,6 +19,9 @@ import (
 )
 
 type AssistantStep struct {
+	probeAWG                bool
+	offerAWGRepair          bool
+	awgRepair               *awgIncidentRepair
 	incidentRepairRequested bool
 	activeTransfer          bool
 	mssSetting              *assistantMSSCandidate
@@ -81,10 +84,11 @@ type AssistantStep struct {
 
 type AssistantResult struct {
 	observation *incidentObservation
-	Tool        string `json:"tool"`
-	ID          int    `json:"id,omitempty"`
-	Detail      string `json:"detail"`
-	Error       bool   `json:"error,omitempty"`
+	RepairPlan  *AssistantPlan `json:"repairPlan,omitempty"`
+	Tool        string         `json:"tool"`
+	ID          int            `json:"id,omitempty"`
+	Detail      string         `json:"detail"`
+	Error       bool           `json:"error,omitempty"`
 }
 
 type AssistantPlan struct {

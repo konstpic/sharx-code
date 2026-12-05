@@ -6360,6 +6360,7 @@ quic_brutal_up_required = "brutal congestion requires an upload limit."
 quic_brutal_down_required = "brutal congestion requires a download limit."
 
 [assistant]
+applyVerifiedRepair = "Apply the proposed change and verify"
 subscriptionLayoutSaved = "Text saved and verified in the subscription page layout."
 subscriptionLink = "Subscription link"
 subscriptionUnavailable = "Could not retrieve the subscription link from the client card."
@@ -6400,6 +6401,7 @@ workers_acknowledged = "Workers that acknowledged application: {{.Workers}}."
 no_assigned_workers = "This profile has no assigned workers."
 
 [assistant.tools]
+repair_awg_mtu = "Adjust and verify AmneziaWG MTU"
 repair_transfer = "Repair interrupted file transfers"
 repair_idle_policy = "Verify and correct the worker idle timeout"
 inspect_connection_path = "Investigate the connection path"

@@ -15,7 +15,7 @@ import (
 
 func incidentNativeTool(tool string) bool {
 	switch tool {
-	case "inspect_connection_path", "measure_node_packets", "summarize_disconnects", "repair_measured_route", "repair_idle_policy", "repair_transfer":
+	case "inspect_connection_path", "measure_node_packets", "summarize_disconnects", "repair_measured_route", "repair_idle_policy", "repair_transfer", "repair_awg_mtu":
 		return true
 	}
 	return false
@@ -127,6 +127,8 @@ func executeIncidentStep(ctx context.Context, owner int, s AssistantStep, prior 
 		}
 		r.ID, r.Detail = s.NodeID, u.Report(l)
 		return r, nil
+	case "repair_awg_mtu":
+		return executeAWGRepair(ctx, owner, s)
 	case "inspect_connection_path":
 		o, detail, e := inspectIncidentPath(ctx, owner, s)
 		r.ID, r.Detail, r.observation = s.InboundID, detail, o
@@ -161,7 +163,7 @@ func executeIncidentStep(ctx context.Context, owner int, s AssistantStep, prior 
 		return repairIdlePolicyStep(ctx, owner, s, prior, r.Detail)
 	}
 	if s.Tool != "repair_measured_route" {
-		if s.incidentRepairRequested {
+		if s.incidentRepairRequested && !(s.offerAWGRepair && awgRepairEvidence(prior) != nil) {
 			r.Detail += "\n" + assistantText(l, "Подходящего проверяемого изменения для этого подключения пока нет. Настройки сохранены. Для следующей проверки сообщите, возникает ли обрыв после простоя или во время передачи данных.", "This connection has no verified adjustment available. Settings were kept. For the next check, tell me whether the disconnect happens while idle or during traffic.")
 		}
 		return r, nil

@@ -36,6 +36,7 @@ const (
 
 // Payload is one inbound's awg setconf config and interface name.
 type Payload struct {
+	MTU           int               `json:"mtu,omitempty"`
 	InboundId     int               `json:"inboundId"`
 	Tag           string            `json:"tag"`
 	Conf          string            `json:"conf"`
@@ -405,14 +406,19 @@ func (m *Manager) stopProc(st *procState) {
 
 // Apply starts or updates sidecars.
 func (m *Manager) Apply(payloads []Payload) error {
+	for _, p := range payloads {
+		if p.MTU != 0 && !validLinkMTU(p.MTU) {
+			return errors.New("amneziawg: invalid interface MTU")
+		}
+	}
 	m.mu.Lock()
 	if len(payloads) == 0 {
 		for tag, st := range m.running {
 			m.stopProc(st)
 			delete(m.running, tag)
 		}
-		m.mu.Unlock()
 		m.commitReplaySnapshot(nil)
+		m.mu.Unlock()
 		return nil
 	}
 	m.mu.Unlock()
@@ -461,6 +467,10 @@ func (m *Manager) Apply(payloads []Payload) error {
 
 		if cur, ok := m.running[tag]; ok && cur != nil && cur.hash == hhex {
 			if cur.configured {
+				if err := reconcileInterfaceMTU(cur.iface, p.MTU); err != nil {
+					return err
+				}
+				cur.peerEmails = copyPeerEmails(p.PeerEmails)
 				continue
 			}
 			if err := os.WriteFile(cur.confPath, []byte(conf), 0o600); err != nil {
@@ -469,6 +479,9 @@ func (m *Manager) Apply(payloads []Payload) error {
 				retry := p
 				retry.Iface = cur.iface
 				if applyAwgSetconf(tag, retry, cur.confPath) {
+					if err := reconcileInterfaceMTU(cur.iface, p.MTU); err != nil {
+						return err
+					}
 					cur.configured = true
 					cur.peerEmails = copyPeerEmails(p.PeerEmails)
 				}
@@ -520,6 +533,11 @@ func (m *Manager) Apply(payloads []Payload) error {
 		m.running[tag] = &procState{
 			cancel: cancel, hash: hhex, cmd: cmd, iface: iface, done: done,
 			configured: configured, confPath: confPath, peerEmails: copyPeerEmails(p.PeerEmails),
+		}
+		if configured {
+			if err := reconcileInterfaceMTU(iface, p.MTU); err != nil {
+				return err
+			}
 		}
 	}
 	m.commitReplaySnapshot(payloads)
