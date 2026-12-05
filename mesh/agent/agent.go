@@ -623,6 +623,7 @@ func Forward(ctx context.Context, path string) error {
 		Rules []struct {
 			ID     string              `json:"id"`
 			Target string              `json:"target"`
+			Source string              `json:"source"`
 			Maps   [][]json.RawMessage `json:"maps"`
 		} `json:"rules"`
 	}
@@ -636,8 +637,15 @@ func Forward(ctx context.Context, path string) error {
 	seen := map[string]bool{}
 	tables := map[string][]string{"nat": {}, "filter": {}, "mangle": {}}
 	chains := map[string][]string{"nat": {"SXMFWD", "SXMFWD_POST"}, "filter": {"SXMFWD_FW"}, "mangle": {"SXMFWD_MSS"}}
+	var source string
 	for _, r := range q.Rules {
-		if !protocol.Name.MatchString(r.ID) || !protocol.Overlay(r.Target) {
+		if r.Source != "" {
+			if !protocol.Overlay(r.Source) || net.ParseIP(r.Source).String() != r.Source || r.Source == r.Target || (source != "" && source != r.Source) {
+				return errors.New("invalid forward source")
+			}
+			source = r.Source
+		}
+		if !protocol.Name.MatchString(r.ID) || !protocol.Overlay(r.Target) || net.ParseIP(r.Target).String() != r.Target {
 			return errors.New("invalid forward target")
 		}
 		for _, m := range r.Maps {
@@ -654,13 +662,53 @@ func Forward(ctx context.Context, path string) error {
 				return errors.New("forward port collision")
 			}
 			seen[key] = true
-			tables["nat"] = append(tables["nat"], fmt.Sprintf("-A SXMFWD -p %s --dport %d -j DNAT --to-destination %s:%d", proto, listen, r.Target, target), fmt.Sprintf("-A SXMFWD_POST -d %s -p %s --dport %d -j MASQUERADE", r.Target, proto, target))
-			tables["filter"] = append(tables["filter"], fmt.Sprintf("-A SXMFWD_FW -d %s -p %s --dport %d -j ACCEPT", r.Target, proto, target), fmt.Sprintf("-A SXMFWD_FW -s %s -p %s --sport %d -j ACCEPT", r.Target, proto, target))
-		}
-		for _, direction := range []string{"-s", "-d"} {
-			tables["mangle"] = append(tables["mangle"], fmt.Sprintf("-A SXMFWD_MSS -p tcp --tcp-flags SYN,RST SYN %s %s -j TCPMSS --set-mss 1200", direction, r.Target))
+			snat := "MASQUERADE"
+			if r.Source != "" {
+				snat = "SNAT --to-source " + r.Source
+			}
+			flow := fmt.Sprintf("-p %s -m conntrack --ctstate DNAT --ctorigdstport %d", proto, listen)
+			orig := fmt.Sprintf("%s --ctdir ORIGINAL -d %s --dport %d", flow, r.Target, target)
+			reply := fmt.Sprintf("%s --ctdir REPLY -s %s --sport %d", flow, r.Target, target)
+			tables["nat"] = append(tables["nat"], fmt.Sprintf("-A SXMFWD -m addrtype --dst-type LOCAL -p %s --dport %d -j DNAT --to-destination %s:%d", proto, listen, r.Target, target), "-A SXMFWD_POST "+orig+" -j "+snat)
+			tables["filter"] = append(tables["filter"], "-A SXMFWD_FW "+orig+" -j ACCEPT", "-A SXMFWD_FW "+reply+" -j ACCEPT")
+			if proto == "tcp" {
+				for _, match := range []string{orig, reply} {
+					tables["mangle"] = append(tables["mangle"], "-A SXMFWD_MSS "+match+" --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1200")
+				}
+			}
 		}
 	}
+	if source != "" {
+		loopback, err := net.InterfaceByName("lo")
+		if err != nil {
+			return err
+		}
+		addrs, err := loopback.Addrs()
+		if err != nil {
+			return err
+		}
+		local := false
+		for _, addr := range addrs {
+			if ip, _, err := net.ParseCIDR(addr.String()); err == nil && ip.String() == source {
+				local = true
+				break
+			}
+		}
+		if !local {
+			return errors.New("forward source is not assigned to loopback")
+		}
+	}
+
+	if len(tables["nat"]) > 0 {
+		// Mesh traffic can arrive through a tunnel or be routed to an overlay or link address.
+		tables["nat"] = append([]string{
+			"-A SXMFWD -i sxm+ -j RETURN",
+			"-A SXMFWD -d 10.203.0.0/24 -j RETURN",
+			"-A SXMFWD -d 10.204.0.0/16 -j RETURN",
+			"-A SXMFWD_POST -m addrtype --src-type LOCAL -j RETURN",
+		}, tables["nat"]...)
+	}
+
 	order := []string{"nat", "filter", "mangle"}
 	for _, t := range order {
 		for _, ch := range chains[t] {

@@ -14,12 +14,50 @@ import (
 )
 
 func TestForwardRejectsInvalidPlanBeforeAnyFirewallCommand(t *testing.T) {
-	for _, body := range []string{`{"rules":[{"id":"n1","target":"127.0.0.1","maps":[["tcp",55000,443]]}]}`, `{"rules":[{"id":"n1","target":"10.203.0.2","maps":[["tcp",55000,443],["tcp",55000,8443]]}]}`, `{"rules":[{"id":"n1;reboot","target":"10.203.0.2","maps":[]}]}`, `{"rules":[{"id":"n1","target":"10.203.0.2","maps":[["tcp",22,443]]}]}`} {
+	for _, body := range []string{`{"rules":[{"id":"n1","source":"198.51.100.1","target":"10.203.0.2","maps":[]}]}`, `{"rules":[{"id":"n1","source":"10.203.0.2","target":"10.203.0.2","maps":[]}]}`, `{"rules":[{"id":"n1","target":"127.0.0.1","maps":[["tcp",55000,443]]}]}`, `{"rules":[{"id":"n1","target":"10.203.0.2","maps":[["tcp",55000,443],["tcp",55000,8443]]}]}`, `{"rules":[{"id":"n1;reboot","target":"10.203.0.2","maps":[]}]}`, `{"rules":[{"id":"n1","target":"10.203.0.2","maps":[["tcp",22,443]]}]}`} {
 		p := filepath.Join(t.TempDir(), "rules.json")
 		os.WriteFile(p, []byte(body), 0600)
 		e := Forward(context.Background(), p)
 		if e == nil || strings.Contains(e.Error(), "operation failed") {
 			t.Fatal("validation did not precede firewall effects", e)
+		}
+	}
+}
+
+func TestLegacyForwardOnlyTranslatesRelayedConnections(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rules.json")
+	if err := os.WriteFile(path, []byte(`{"rules":[{"id":"n2","target":"10.203.0.2","maps":[["tcp",55702,55702],["udp",55701,443]]}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"iptables":         "#!/bin/sh\nexit 0\n",
+		"iptables-restore": "#!/bin/sh\ncat > \"$FORWARD_TEST_RULES\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(dir, "restore")
+	t.Setenv("FORWARD_TEST_RULES", out)
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	if err := Forward(context.Background(), path); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(rules)
+	for _, want := range []string{
+		"-A SXMFWD -i sxm+ -j RETURN",
+		"-A SXMFWD -d 10.203.0.0/24 -j RETURN",
+		"-A SXMFWD_POST -m addrtype --src-type LOCAL -j RETURN",
+		"--ctstate DNAT --ctorigdstport 55702 --ctdir ORIGINAL -d 10.203.0.2 --dport 55702 -j MASQUERADE",
+		"--ctstate DNAT --ctorigdstport 55701 --ctdir ORIGINAL -d 10.203.0.2 --dport 443 -j MASQUERADE",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing rule %q", want)
 		}
 	}
 }
