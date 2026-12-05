@@ -218,7 +218,7 @@ func (c *Controller) forwarding(extra string, on bool) ([]map[string]any, error)
 			continue
 		}
 		d, ok := c.enrolled[n]
-		if !ok || d.Slot == nil || !protocol.Overlay(d.Overlay) {
+		if !ok || !protocol.Name.MatchString(n) || d.Slot == nil || !protocol.Overlay(d.Overlay) {
 			return nil, errors.New("invalid relay inventory")
 		}
 		// The global map reserves stable numbers, but an exit must expose only
@@ -240,6 +240,7 @@ func (c *Controller) forwarding(extra string, on bool) ([]map[string]any, error)
 		}
 		rules = append(rules, map[string]any{"id": n, "target": d.Overlay, "maps": maps})
 	}
+	sort.Slice(rules, func(i, j int) bool { return rules[i]["id"].(string) < rules[j]["id"].(string) })
 	return rules, nil
 }
 func (c *Controller) pushForwards(extra string, on bool) error {
@@ -247,35 +248,107 @@ func (c *Controller) pushForwards(extra string, on bool) error {
 	if e != nil {
 		return e
 	}
-	b, _ := json.Marshal(map[string]any{"rules": rules})
-	entries := 0
-	for n, d := range c.enrolled {
+	// Validate the full delivery before changing the first entry. Each entry
+	// uses its own overlay as the source for precisely these exit mappings.
+	var entries []string
+	sources := map[string]bool{}
+	for name, d := range c.enrolled {
 		if d.Role != "entry" {
 			continue
 		}
-		entries++
+		if !protocol.Name.MatchString(name) || !protocol.Overlay(d.Overlay) || sources[d.Overlay] {
+			return errors.New("invalid relay entry identity")
+		}
+		sources[d.Overlay] = true
+		for _, rule := range rules {
+			if rule["target"] == d.Overlay {
+				return errors.New("relay target is the entry itself")
+			}
+		}
+		entries = append(entries, name)
+	}
+	sort.Strings(entries)
+	for _, n := range entries {
+		d := c.enrolled[n]
+		perEntry := make([]map[string]any, 0, len(rules))
+		for _, rule := range rules {
+			perEntry = append(perEntry, map[string]any{"id": rule["id"], "target": rule["target"], "maps": rule["maps"], "source": d.Overlay})
+		}
+		b, e := json.Marshal(map[string]any{"rules": perEntry})
+		if e != nil {
+			return e
+		}
 		if d.Transport == "embedded" {
 			if e = c.agentCall(n, "forward", json.RawMessage(b), nil); e != nil {
 				return e
 			}
 			continue
 		}
-		if e = c.put(n, "/etc/sharx-meshfwd/rules.json", b, "600"); e != nil {
+		if e = c.put(n, "/etc/systemd/system/sharx-mesh-fwd.service", []byte(sshForwardUnit), "600"); e != nil {
 			return e
 		}
-		unit := "[Unit]\nDescription=SharX mesh relay rules\nAfter=network-online.target docker.service sharx-mesh-agent.service\n[Service]\nType=oneshot\nExecStart=/usr/local/lib/sharx-mesh/sharx-mesh-agent forward\nRemainAfterExit=yes\n[Install]\nWantedBy=multi-user.target\n"
-		if e = c.put(n, "/etc/systemd/system/sharx-mesh-fwd.service", []byte(unit), "600"); e != nil {
-			return e
-		}
-		if _, e = c.remote(n, "systemctl daemon-reload && systemctl enable sharx-mesh-fwd >/dev/null && systemctl restart sharx-mesh-fwd", nil, 30*time.Second); e != nil {
+		if _, e = c.remote(n, installSSHForwards, b, 45*time.Second); e != nil {
 			return e
 		}
 	}
-	if entries == 0 {
+	if len(entries) == 0 {
 		return errors.New("нужна хотя бы одна входная mesh-нода")
 	}
 	return nil
 }
+
+// Type=simple on the mesh agent reports started before its first round assigns
+// the overlay to lo. Give the oneshot a bounded retry window during boot.
+const sshForwardUnit = `[Unit]
+Description=SharX mesh relay rules
+After=network-online.target docker.service sharx-mesh-agent.service
+StartLimitIntervalSec=180
+StartLimitBurst=20
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/sharx-mesh/sharx-mesh-agent forward
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=5s
+[Install]
+WantedBy=multi-user.target
+`
+
+// Accept the candidate on stdin. The original CLI reads only the installed
+// path. Keep a copy across its activation and restore it on failure.
+const installSSHForwards = `set -eu
+umask 077
+dir=/etc/sharx-meshfwd
+mkdir -p "$dir"
+cd "$dir"
+exec 9>.apply-lock
+flock -w 15 9
+staged=$(mktemp -d .apply-XXXXXX)
+rollback=false
+finish() {
+    rc=$?
+    trap - EXIT HUP INT TERM
+    if "$rollback"; then
+        mv -f "$staged/previous" rules.json && systemctl restart sharx-mesh-fwd || rc=2
+    fi
+    rm -rf -- "$staged"
+    exit "$rc"
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+cat > "$staged/new"
+if test -f rules.json; then
+    cp -p rules.json "$staged/previous"
+else
+    echo '{"rules":[]}' > "$staged/previous"
+fi
+systemctl daemon-reload
+systemctl enable sharx-mesh-fwd >/dev/null
+rollback=true
+mv -f "$staged/new" rules.json
+systemctl restart sharx-mesh-fwd
+rollback=false
+`
 
 // planPorts returns the port map of an exit node: the stable number of every
 // port of the mesh and the slot of the node.

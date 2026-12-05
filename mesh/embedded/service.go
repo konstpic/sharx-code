@@ -58,6 +58,7 @@ type Service struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	op        sync.Mutex
+	forwardMu sync.Mutex
 	mu        sync.Mutex
 	wg        sync.WaitGroup
 	stopAgent context.CancelFunc
@@ -102,8 +103,12 @@ func (s *Service) startAgent() {
 	go func() {
 		defer s.wg.Done()
 		defer close(done)
-		if _, e := os.Stat(s.path("forwards.json")); e == nil {
-			s.error(agent.Forward(ctx, s.path("forwards.json")))
+		// The first network round installs the overlay on lo. Restoring forwarding
+		// concurrently lets a cold container wait for that address to become local.
+		if _, e := os.Stat(s.path("forwards.json")); !os.IsNotExist(e) {
+			restored := make(chan struct{})
+			go func() { defer close(restored); s.restoreForwards(ctx) }()
+			defer func() { cancel(); <-restored }()
 		}
 		for ctx.Err() == nil {
 			s.mu.Lock()
@@ -468,20 +473,10 @@ func (s *Service) Call(ctx context.Context, q Request) (any, error) {
 		}
 		return agent.Probe(ctx, p)
 	case "forward":
-		if _, e := s.config(); e != nil {
-			return nil, errors.New("mesh disabled")
+		if len(q.Data) == 0 {
+			return nil, errors.New("missing forward rules")
 		}
-		if !json.Valid(q.Data) {
-			return nil, errors.New("invalid rules")
-		}
-		tmp := s.path("forwards.next.json")
-		if e := agent.Write(tmp, q.Data, 0600); e != nil {
-			return nil, e
-		}
-		if e := agent.Forward(ctx, tmp); e != nil {
-			return nil, e
-		}
-		return map[string]bool{"ok": true}, os.Rename(tmp, s.path("forwards.json"))
+		return map[string]bool{"ok": true}, s.syncForward(ctx, q.Data, agent.Forward)
 	case "etcd-prepare":
 		var p EtcdTLS
 		if e := json.Unmarshal(q.Data, &p); e != nil {
@@ -527,6 +522,9 @@ func (s *Service) Call(ctx context.Context, q Request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
+		if e = s.syncForward(ctx, []byte(emptyForwards), agent.Forward); e != nil {
+			return nil, e
+		}
 		s.haltAgent()
 		b, _ := os.ReadFile(cfg.NodesFile)
 		var nodes map[string]protocol.Node
@@ -537,13 +535,6 @@ func (s *Service) Call(ctx context.Context, q Request) (any, error) {
 			}
 		}
 		_, _ = run(ctx, "ip", "addr", "del", cfg.Overlay+"/32", "dev", "lo")
-		empty := []byte(`{"rules":[]}`)
-		if e = agent.Write(s.path("forwards.json"), empty, 0600); e != nil {
-			return nil, e
-		}
-		if e = agent.Forward(ctx, s.path("forwards.json")); e != nil {
-			return nil, e
-		}
 		return map[string]bool{"ok": true}, os.Remove(s.path("config.json"))
 	default:
 		return nil, errors.New("unknown mesh operation")
