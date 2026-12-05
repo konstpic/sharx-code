@@ -319,6 +319,9 @@ func assistantDecide(ctx context.Context, endpoint assistantEndpoint, msgs []Ass
 
 func assistantDecideSchema(ctx context.Context, endpoint assistantEndpoint, msgs []AssistantMessage, maxTokens int, name string, schema map[string]any, constrained bool) (assistantDecision, error) {
 	var out assistantDecision
+	if !assistantProviderURL(endpoint.url, endpoint.key != "") {
+		return out, errAssistantProviderTransport
+	}
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	objectFormat := map[string]any{"type": "json_object"}
 	schemaFormat := map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": name, "schema": schema}}

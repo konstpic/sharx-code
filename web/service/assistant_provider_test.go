@@ -169,3 +169,77 @@ func TestAssistantEnvironmentKeyStaysWithItsProvider(t *testing.T) {
 		t.Fatal("environment key crossed providers", err)
 	}
 }
+
+func TestAssistantProviderBearerTransport(t *testing.T) {
+	for _, tc := range []struct {
+		url          string
+		keyed, valid bool
+	}{
+		{"https://models.example/v1", true, true}, {"http://models.example/v1", true, false},
+		{"http://models.example/v1", false, true}, {"http://127.0.0.1:8080/v1", true, true},
+		{"http://[::1]:8080/v1", true, true}, {"http://127.0.0.1.example/v1", true, false},
+		{"http://127.0.0.1@models.example/v1", true, false},
+	} {
+		if assistantProviderURL(tc.url, tc.keyed) != tc.valid {
+			t.Fatal(tc.url)
+		}
+	}
+	t.Setenv("SHARX_ASSISTANT_BASE_URL", "http://models.example/v1")
+	t.Setenv("SHARX_ASSISTANT_MODEL", "qa")
+	t.Setenv("SHARX_ASSISTANT_API_KEY", "test-only")
+	e, ok := assistantEnvironment()
+	if ok {
+		t.Fatal("unsafe environment accepted")
+	}
+	if _, err := assistantDecide(context.Background(), e, nil, 8); err != errAssistantProviderTransport {
+		t.Fatal("expected transport rejection before provider I/O", err)
+	}
+}
+func TestAssistantProviderNeverForwardsRedirectedBearer(t *testing.T) {
+	for _, code := range []int{http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		dest := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("redirect followed") }))
+		hops := 0
+		src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hops++
+			if r.Header.Get("Authorization") != "Bearer test-only" {
+				t.Error("missing original bearer")
+			}
+			http.Redirect(w, r, dest.URL, code)
+		}))
+		_, err := assistantDecide(context.Background(), assistantEndpoint{src.URL, "test", "test-only"}, nil, 8)
+		src.Close()
+		dest.Close()
+		if hops != 1 || err == nil {
+			t.Fatalf("redirect %d (%d requests): %v", code, hops, err)
+		}
+	}
+}
+func TestAssistantProviderRejectsLegacyPlaintextBearer(t *testing.T) {
+	testdb.New(t)
+	a := &Assistant{}
+	cfg := AssistantConfig{Mode: "remote", BaseURL: "http://models.example/v1", Model: "test"}
+	key := "test-only"
+	if err := a.Configure(cfg, &key); err != errAssistantProviderTransport {
+		t.Fatal(err)
+	}
+	// An existing sealed record is rejected even before attempting decryption.
+	b, _ := json.Marshal(storedAssistantProvider{AssistantConfig: cfg, Sealed: "legacy-sealed-value"})
+	if err := (&SettingService{}).setString("assistantProvider", string(b)); err != nil {
+		t.Fatal(err)
+	}
+	st, err := a.Status()
+	if err != nil || st.Configured {
+		t.Fatal("legacy transport appears usable", err)
+	}
+	saved, _ := assistantConfig()
+	if _, _, err := a.endpoint(context.Background(), saved); err != errAssistantProviderTransport {
+		t.Fatal(err)
+	}
+	if err := a.Configure(cfg, nil); err != errAssistantProviderTransport {
+		t.Fatal("key retained on HTTP", err)
+	}
+	empty := ""
+	if err := a.Configure(cfg, &empty); err != nil {
+		t.Fatal("clearing legacy key failed", err)
+	}
+}

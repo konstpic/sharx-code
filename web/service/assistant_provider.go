@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -43,9 +44,25 @@ func assistantURL(raw string, httpsOnly bool) bool {
 	return len(raw) <= 2048 && err == nil && u.Hostname() != "" && u.User == nil && (httpsOnly || u.RawQuery == "") && u.Fragment == "" && (u.Scheme == "https" || !httpsOnly && u.Scheme == "http")
 }
 
+var errAssistantProviderTransport = errors.New("Use HTTPS for a provider with an API key, or an explicit loopback IP for a local provider")
+
+func assistantProviderURL(raw string, keyed bool) bool {
+	if !assistantURL(raw, false) {
+		return false
+	}
+	u, _ := url.Parse(raw)
+	if !keyed || u.Scheme == "https" {
+		return true
+	}
+	// A literal loopback address cannot be redirected by DNS and bypasses the
+	// default HTTP proxy. The built-in inference process binds to 127.0.0.1.
+	ip, err := netip.ParseAddr(u.Hostname())
+	return err == nil && ip.Unmap().IsLoopback()
+}
+
 func assistantEnvironment() (assistantEndpoint, bool) {
 	p := assistantEndpoint{strings.TrimRight(strings.TrimSpace(os.Getenv("SHARX_ASSISTANT_BASE_URL")), "/"), strings.TrimSpace(os.Getenv("SHARX_ASSISTANT_MODEL")), os.Getenv("SHARX_ASSISTANT_API_KEY")}
-	return p, assistantURL(p.url, false) && p.model != ""
+	return p, assistantProviderURL(p.url, p.key != "") && p.model != ""
 }
 
 func assistantConfig() (storedAssistantProvider, error) {
@@ -59,7 +76,7 @@ func assistantConfig() (storedAssistantProvider, error) {
 		return saved, err
 	}
 	saved.Mode = "builtin"
-	if _, ok := assistantEnvironment(); ok {
+	if e, _ := assistantEnvironment(); assistantURL(e.url, false) && e.model != "" {
 		saved.Mode = "env"
 	}
 	saved.ModelURL = assistantModelURL
@@ -92,7 +109,7 @@ func (a *Assistant) Status() (AssistantStatus, error) {
 		}
 	case "remote":
 		status.HasKey = cfg.Sealed != ""
-		status.Configured = assistantURL(cfg.BaseURL, false) && cfg.Model != ""
+		status.Configured = assistantProviderURL(cfg.BaseURL, status.HasKey) && cfg.Model != ""
 	case "env":
 		status.Configured = ok
 		status.Model = env.model
@@ -156,6 +173,9 @@ func (a *Assistant) Configure(cfg AssistantConfig, key *string) error {
 			}
 		}
 	}
+	if cfg.Mode == "remote" && !assistantProviderURL(cfg.BaseURL, next.Sealed != "") {
+		return errAssistantProviderTransport
+	}
 	b, err := json.Marshal(next)
 	if err != nil {
 		return err
@@ -188,6 +208,9 @@ func (a *Assistant) endpoint(ctx context.Context, cfg storedAssistantProvider) (
 		return a.local.start(ctx, cfg)
 	case "remote":
 		e := assistantEndpoint{url: cfg.BaseURL, model: cfg.Model}
+		if !assistantProviderURL(cfg.BaseURL, cfg.Sealed != "") {
+			return e, done, errAssistantProviderTransport
+		}
 		if cfg.Sealed != "" {
 			secret, err := (&SettingService{}).GetSecret()
 			if err != nil {

@@ -15,10 +15,10 @@ func TestAssistantPreparedWorkerTarget(t *testing.T) {
 	testdb.New(t)
 	t.Setenv("XUI_ASSISTANT_WORKER_NAME", "Bench Worker")
 	t.Setenv("XUI_ASSISTANT_WORKER_API_URL", "http://worker:8080/")
-	t.Setenv("XUI_ASSISTANT_WORKER_PUBLIC_HOST", "192.168.0.64")
+	t.Setenv("XUI_ASSISTANT_WORKER_PUBLIC_HOST", "192.0.2.64")
 	t.Setenv("XUI_ASSISTANT_WORKER_PUBLIC_PORT", "44455")
 	name, host, port, err := assistantPreparedWorkerTarget()
-	if err != nil || name != "Bench Worker" || host != "192.168.0.64" || port != 44455 {
+	if err != nil || name != "Bench Worker" || host != "192.0.2.64" || port != 44455 {
 		t.Fatalf("wrong configured worker: %v", err)
 	}
 	if _, _, err = registerAssistantPreparedWorker(context.Background(), "hallucinated name"); err == nil {
