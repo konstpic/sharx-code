@@ -39,7 +39,8 @@ COPY . .
 # Build node service with cache mounts
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod \
-    CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o /build/node-service ./node/main.go
+    CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o /build/node-service ./node/main.go && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o /build/awg-peer-probe ./node/awgprobecmd
 
 # Same Xray + geo files as the panel image (DockerInit.sh, v26.11.9).
 # Run with WORKDIR / so the script’s mkdir -p build/bin creates /build/bin (matches panel layout under /app).
@@ -77,6 +78,7 @@ WORKDIR /app
 
 # Copy binary from builder
 COPY --from=builder /build/node-service .
+COPY --from=builder /build/awg-peer-probe /usr/local/bin/awg-peer-probe
 
 # Copy XRAY binary and data files
 # Use wildcard to copy all files from bin directory
