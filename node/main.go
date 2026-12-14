@@ -128,7 +128,7 @@ func main() {
 
 	nodeCacheDir := filepath.Join(nodeDataDir, "node-cache")
 
-	xrayManager := xray.NewManager()
+	xrayManager := xray.NewManagerWithStatePath(filepath.Join(configDir, "xray-desired-state.json"))
 	telemtManager := telemt.NewManager()
 	telemtManager.SetCachePath(filepath.Join(nodeCacheDir, "telemt.json"))
 	if err := telemtManager.LoadAndApplyCache(); err != nil {
@@ -164,7 +164,7 @@ func main() {
 		}
 	}()
 	if panelURL != "" {
-		if xrayManager.IsRunning() {
+		if xrayManager.IsRunning() || !xrayManager.RecoveryAllowed() {
 			// Xray is already up from the local config cache: the pull is needed only
 			// to reconcile the host udphop NAT rules, so it must not block the node
 			// API from starting when the panel is slow/unreachable (up to 90s per
@@ -205,7 +205,7 @@ func main() {
 		}
 	case <-sigCh:
 		logger.Info("Shutting down...")
-		xrayManager.Stop()
+		xrayManager.Shutdown()
 		telemtManager.Stop()
 		amneziawgManager.Stop()
 		telemtWebManager.Stop()
@@ -227,7 +227,7 @@ func xrayCrashWatchdog(mgr *xray.Manager) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for range ticker.C {
-		if mgr == nil || mgr.IsRunning() {
+		if mgr == nil || !mgr.RecoveryAllowed() || mgr.IsRunning() {
 			continue
 		}
 		logger.Warningf("Xray watchdog: process not running, attempting reload from local config.json")
