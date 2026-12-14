@@ -124,7 +124,7 @@ func (s *ClientSessionService) GetOnlineSessionsForClient(userId, clientId int) 
 				defer cleanup()
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
-				xsSess, err := api.GetUserOnlineIPList(ctx, clientName, false)
+				xsSess, err := api.GetLiveSessions(ctx, clientName, xs.GetXrayVersion())
 				if err != nil {
 					logger.Warningf("local user online IP list: %v", err)
 					xrayErr = err.Error()

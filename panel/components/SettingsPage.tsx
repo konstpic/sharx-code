@@ -1071,7 +1071,7 @@ export function SettingsPage() {
                   label={t("pages.settings.ipLimitRecencyWindow", { defaultValue: "Online recency window (sec)" })}
                   hint={t("pages.settings.ipLimitRecencyWindowDesc", {
                     defaultValue:
-                      "An IP only counts toward the limit if seen within this many seconds. Xray never expires old IPs on its own, so without this a client whose carrier rotates IPs (mobile CGNAT) can eventually look like it has too many devices.",
+                      "This window applies to timestamp-based sources. Live Xray IPs count until their last connection closes.",
                   })}
                 >
                   <Input

@@ -97,3 +97,20 @@ func TestRankedSessionIPsFromResults_recencyIgnoresZeroLastSeen(t *testing.T) {
 		t.Fatalf("expected the LastSeen=0 synthetic row to survive recency filtering, got %+v", ranked)
 	}
 }
+
+func TestRankedLiveSessions(t *testing.T) {
+	results := []service.ClientSessionNodeResult{
+		{Sessions: []xray.OnlineIPSession{
+			{IP: "192.0.2.1", Live: true, LastSeen: 1},
+			{IP: "192.0.2.2", Live: true, ConnectedAt: 10, LastSeen: 9999},
+			{IP: "192.0.2.3", LastSeen: 11},
+			{IP: "2001:0db8::1", Live: true, LastSeen: 20},
+		}},
+		{Sessions: []xray.OnlineIPSession{{IP: "::ffff:192.0.2.1", Live: true, LastSeen: 1}, {IP: "2001:db8::1", Live: true, LastSeen: 20}}},
+		{IsOfflineBlockedGroup: true, Sessions: []xray.OnlineIPSession{{IP: "192.0.2.4"}}},
+	}
+	got := rankedSessionIPsFromResults(results, "newest", 10000, 600)
+	if len(got) != 3 || got[0].IP != "192.0.2.1" || got[1].IP != "192.0.2.2" || got[2].IP != "2001:db8::1" {
+		t.Fatal(got)
+	}
+}

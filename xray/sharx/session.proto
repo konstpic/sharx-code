@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package sharx.sessions.v1;
+option go_package = "github.com/xtls/xray-core/app/stats/command/sharx";
+
+service SessionService {
+  // Read-only, scoped to one statsUserOnline identity.
+  rpc ListSessions(ListRequest) returns (ListResponse);
+}
+message ListRequest { string email = 1; }
+message ListResponse { repeated Session sessions = 1; }
+message Session {
+  uint64 id = 1;
+  string ip = 2;
+  int64 connected_at = 3;
+  int64 last_activity = 4;
+  int64 uplink = 5;
+  int64 downlink = 6;
+  bool downlink_pending = 7;
+}

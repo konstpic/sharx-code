@@ -768,6 +768,9 @@ func (m *Manager) getUserOnlineSessionsLocked(email string, reset bool) ([]xray.
 	defer xrayAPI.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if !reset {
+		return xrayAPI.GetLiveSessions(ctx, email, m.process.GetVersion())
+	}
 	return xrayAPI.GetUserOnlineIPList(ctx, email, reset)
 }
 

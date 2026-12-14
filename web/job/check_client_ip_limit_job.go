@@ -1,6 +1,7 @@
 package job
 
 import (
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
@@ -124,12 +125,8 @@ type rankedSessionIP struct {
 // newest: ascending LastSeen — keep oldest connections, drop newest excess.
 // oldest: descending LastSeen — keep newest connections, drop oldest excess.
 //
-// Xray's user-online IP map (GetStatsOnlineIpList with reset=false) has no TTL: an IP an that
-// client used weeks ago and never returned to still sits in the map with its original LastSeen,
-// forever, until Xray restarts or something explicitly resets that stat. Without filtering by
-// recency, a client whose carrier rotates IPs (mobile CGNAT) accumulates one "online IP" per
-// rotation and eventually exceeds max_ips even though only one IP is genuinely active right now.
-// recencyWindowSec <= 0 disables the filter (all reported IPs count, matching old behavior).
+// A live snapshot is authoritative even when a download outlasts the
+// recency window. Only older timestamp-based sources need that filter.
 func rankedSessionIPsFromResults(results []service.ClientSessionNodeResult, excessPolicy string, nowUnix int64, recencyWindowSec int64) []rankedSessionIP {
 	type ipEntry struct {
 		ip       string
@@ -137,17 +134,26 @@ func rankedSessionIPsFromResults(results []service.ClientSessionNodeResult, exce
 	}
 	byIP := make(map[string]ipEntry)
 	for _, block := range results {
+		if block.IsOfflineBlockedGroup {
+			continue
+		}
 		for _, s := range block.Sessions {
 			ip := strings.TrimSpace(s.IP)
-			if ip == "" {
+			addr, err := netip.ParseAddr(ip)
+			if err != nil {
 				continue
 			}
-			if recencyWindowSec > 0 && s.LastSeen > 0 && nowUnix-s.LastSeen > recencyWindowSec {
+			ip = addr.Unmap().String()
+			if !s.Live && recencyWindowSec > 0 && s.LastSeen > 0 && nowUnix-s.LastSeen > recencyWindowSec {
 				continue
 			}
-			k := strings.ToLower(ip)
-			if e, ok := byIP[k]; !ok || s.LastSeen > e.lastSeen {
-				byIP[k] = ipEntry{ip: ip, lastSeen: s.LastSeen}
+			// Transfer progress must not reorder the oldest/newest connection policy.
+			ts := s.LastSeen
+			if s.ConnectedAt > 0 {
+				ts = s.ConnectedAt
+			}
+			if e, ok := byIP[ip]; !ok || ts > e.lastSeen {
+				byIP[ip] = ipEntry{ip: ip, lastSeen: ts}
 			}
 		}
 	}

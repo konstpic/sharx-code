@@ -1386,6 +1386,7 @@ type ClientSessionsResponse = {
     sessions: {
       ip: string;
       lastSeen: number;
+      flows?: { id: number; connectedAt: number; lastActivity: number; up: number; down: number; downlinkPending?: boolean }[];
       protocol?: string;
       remark?: string;
     }[];
@@ -5213,6 +5214,20 @@ export function ClientsPage() {
                               <span className="font-mono text-[11px]">
                                 {s.ip?.trim() ? s.ip : "—"}
                               </span>
+                              {s.flows?.length ? (
+                                <details>
+                                  <summary className="cursor-pointer text-xs">
+                                    {t("pages.clients.sessions.flows")} ({s.flows.length})
+                                  </summary>
+                                  {s.flows.map((flow) => (
+                                    <div key={flow.id} className="mt-1 border-t border-[var(--border)] py-1 text-[11px] tabular-nums">
+                                      <div>#{flow.id} · {sizeFormat(flow.up)} ↑ · {flow.downlinkPending ? "… (splice)" : sizeFormat(flow.down)} ↓</div>
+                                      <div>{t("pages.clients.sessions.connected")} · {new Date(flow.connectedAt * 1000).toLocaleString()}</div>
+                                      <div>{t("pages.clients.sessions.lastSeen")} · {flow.lastActivity > 0 ? new Date(flow.lastActivity * 1000).toLocaleString() : "—"}</div>
+                                    </div>
+                                  ))}
+                                </details>
+                              ) : null}
                               {s.protocol === "mtproto" ? (
                                 <span className="inline-flex w-fit rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
                                   {t("pages.clients.sessions.mtproto", {

@@ -7,11 +7,11 @@ import (
 )
 
 const (
-	IPLimitEnforcementDrop          = "drop"
-	IPLimitEnforcementBlock         = "block"
-	IPLimitEnforcementDropAndBlock  = "drop_and_block"
-	IPLimitExcessPolicyNewest       = "newest"
-	IPLimitExcessPolicyOldest       = "oldest"
+	IPLimitEnforcementDrop         = "drop"
+	IPLimitEnforcementBlock        = "block"
+	IPLimitEnforcementDropAndBlock = "drop_and_block"
+	IPLimitExcessPolicyNewest      = "newest"
+	IPLimitExcessPolicyOldest      = "oldest"
 )
 
 func clampIPLimitCheckSec(n int) int {
@@ -44,12 +44,8 @@ func clampIPLimitRecencyWindowSec(n int) int {
 	return n
 }
 
-// GetIPLimitRecencyWindowSec returns how many seconds back a session IP must have been last seen
-// to still count as "online" for limit purposes. Xray's user-online IP map (GetStatsOnlineIpList
-// with reset=false) has no TTL: it accumulates every IP ever seen since the last stats reset, so
-// without this filter a client whose carrier rotates IPs (mobile CGNAT) eventually exceeds
-// max_ips even with a single real device connected, since old IPs never leave the map on their
-// own. 0 = use default (600s / 10min).
+// GetIPLimitRecencyWindowSec filters historical IPs from legacy sources.
+// Live snapshots bypass the window. Zero selects the default of 600 seconds.
 func (s *SettingService) GetIPLimitRecencyWindowSec() (int, error) {
 	n, err := s.getInt("ipLimitRecencyWindowSec")
 	if err != nil {
