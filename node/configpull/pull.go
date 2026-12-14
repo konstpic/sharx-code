@@ -39,7 +39,8 @@ type pullOutcome struct {
 // keeps pullAndApplyOnce unit-testable without a real Xray process.
 type xrayApplier interface {
 	IsRunning() bool
-	ApplyConfig(configJSON []byte) error
+	RecoveryAllowed() bool
+	ApplyRecoveryConfig(configJSON []byte) (bool, error)
 }
 
 // pullNatRunner, when set, replaces the production netfilter runner in the
@@ -52,7 +53,7 @@ var pullNatRunner udphopnat.Runner
 // required to reconcile the host udphop NAT rules the cache knows nothing about.
 // Retries with backoff on transient errors; clears stale nodeId and retries by address after HTTP 401.
 func TryPullAndApply(panelURL, nodeAddress string, hmacKey [32]byte, mgr xrayApplier, telemtMgr *telemt.Manager, awgMgr *amneziawg.Manager, telemtWebMgr *telemtweb.Manager) {
-	if mgr == nil {
+	if mgr == nil || !mgr.RecoveryAllowed() {
 		return
 	}
 	for attempt, delay := range startupPullDelays {
@@ -60,7 +61,7 @@ func TryPullAndApply(panelURL, nodeAddress string, hmacKey [32]byte, mgr xrayApp
 			// Retries are pointless once Xray runs: pullAndApplyOnce on a live Xray
 			// only reconciles NAT and reports applied=true, but a running process
 			// means the startup burst already had its chance.
-			if mgr.IsRunning() {
+			if mgr.IsRunning() || !mgr.RecoveryAllowed() {
 				return
 			}
 			time.Sleep(delay)
@@ -80,7 +81,7 @@ func TryPullAndApply(panelURL, nodeAddress string, hmacKey [32]byte, mgr xrayApp
 				return
 			}
 		}
-		if mgr.IsRunning() {
+		if mgr.IsRunning() || !mgr.RecoveryAllowed() {
 			// Xray came up while we were pulling (another goroutine/watchdog):
 			// stop burning the remaining backoff slots.
 			return
@@ -104,7 +105,7 @@ func StartBackgroundPull(panelURL, nodeAddress string, hmacKey [32]byte, mgr xra
 		return
 	}
 	go func() {
-		if mgr.IsRunning() {
+		if mgr.IsRunning() || !mgr.RecoveryAllowed() {
 			return
 		}
 		ticker := time.NewTicker(60 * time.Second)
@@ -113,7 +114,7 @@ func StartBackgroundPull(panelURL, nodeAddress string, hmacKey [32]byte, mgr xra
 		for i := 0; i < maxTicks; i++ {
 			<-ticker.C
 			TryPullAndApply(panelURL, nodeAddress, hmacKey, mgr, telemtMgr, awgMgr, telemtWebMgr)
-			if mgr.IsRunning() {
+			if mgr.IsRunning() || !mgr.RecoveryAllowed() {
 				// Xray is up now: later ticks would only re-pull the same config.
 				return
 			}
@@ -136,7 +137,7 @@ func pullAndApplyOnce(
 	if panelURL == "" || nodeAddress == "" {
 		return pullOutcome{}
 	}
-	if mgr == nil {
+	if mgr == nil || !mgr.RecoveryAllowed() {
 		return pullOutcome{}
 	}
 	// NOTE: no early return on mgr.IsRunning() any more. The node may have
@@ -220,7 +221,7 @@ func pullAndApplyOnce(
 		return pullOutcome{statusCode: resp.StatusCode}
 	}
 
-	if mgr.IsRunning() {
+	if mgr.IsRunning() || !mgr.RecoveryAllowed() {
 		// Xray already runs from the local cache: keep its config untouched
 		// (the panel's config equals the cache in the steady state) — only the
 		// NAT rules above were reconciled.
@@ -228,9 +229,13 @@ func pullAndApplyOnce(
 		return pullOutcome{applied: true, statusCode: resp.StatusCode}
 	}
 
-	if err := mgr.ApplyConfig(envelope.Config); err != nil {
+	applied, err := mgr.ApplyRecoveryConfig(envelope.Config)
+	if err != nil {
 		logger.Warningf("Config pull: apply config: %v", err)
 		return pullOutcome{statusCode: resp.StatusCode}
+	}
+	if !applied {
+		return pullOutcome{applied: true, statusCode: resp.StatusCode}
 	}
 	logger.Infof("Config pull: applied Xray configuration from panel (%d bytes)", len(envelope.Config))
 
