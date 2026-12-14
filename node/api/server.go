@@ -1082,12 +1082,7 @@ func rollbackNodeGeofile(fileName string) error {
 }
 
 func (s *Server) restartXrayIfRunning() error {
-	st := s.xrayManager.GetStatus()
-	running, _ := st["running"].(bool)
-	if !running {
-		return nil
-	}
-	return s.xrayManager.ForceReload()
+	return s.xrayManager.ForceReloadIfRunning()
 }
 
 func (s *Server) uploadGeofile(c *gin.Context) {

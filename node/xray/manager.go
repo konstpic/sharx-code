@@ -22,6 +22,7 @@ import (
 	"github.com/konstpic/sharx-code/v2/config"
 	"github.com/konstpic/sharx-code/v2/conndrop"
 	"github.com/konstpic/sharx-code/v2/logger"
+	"github.com/konstpic/sharx-code/v2/node/nodecache"
 	"github.com/konstpic/sharx-code/v2/util/json_util"
 	"github.com/konstpic/sharx-code/v2/xray"
 )
@@ -103,6 +104,29 @@ type Manager struct {
 	process *xray.Process
 	lock    sync.Mutex
 	config  *xray.Config
+
+	// Protected by lock, including checks immediately before automatic startup.
+	recoveryBlocked bool
+	statePath       string
+}
+
+type desiredState struct {
+	Stopped bool `json:"stopped"`
+}
+
+func (m *Manager) setStoppedLocked(stopped bool) error {
+	if err := nodecache.Save(m.statePath, desiredState{Stopped: stopped}); err != nil {
+		return fmt.Errorf("persist Xray desired state: %w", err)
+	}
+	m.recoveryBlocked = stopped
+	return nil
+}
+
+// RecoveryAllowed reports whether automatic recovery is permitted.
+func (m *Manager) RecoveryAllowed() bool {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	return !m.recoveryBlocked
 }
 
 func inboundTagSet(cfg *xray.Config) map[string]struct{} {
@@ -138,7 +162,20 @@ func inboundTagDelta(oldCfg, newCfg *xray.Config) (added []string, removed []str
 
 // NewManager creates a new XRAY manager instance.
 func NewManager() *Manager {
-	m := &Manager{}
+	return NewManagerWithStatePath("")
+}
+
+// NewManagerWithStatePath restores the operator's desired state before loading
+// cached Xray configuration. The state belongs on the persistent data volume.
+func NewManagerWithStatePath(statePath string) *Manager {
+	m := &Manager{statePath: statePath}
+	var state desiredState
+	if _, err := nodecache.Load(statePath, &state); err != nil {
+		logger.Warningf("Xray desired state could not be loaded; automatic recovery blocked: %v", err)
+		m.recoveryBlocked = true
+	} else {
+		m.recoveryBlocked = state.Stopped
+	}
 	// Download geo files if missing
 	m.downloadGeoFiles()
 	// Try to load config from file on startup
@@ -228,6 +265,11 @@ func (m *Manager) downloadGeoFiles() {
 // LoadConfigFromFile attempts to load XRAY configuration from config.json file.
 // It checks multiple possible locations: bin/config.json, config/config.json, and ./config.json
 func (m *Manager) LoadConfigFromFile() error {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	if m.recoveryBlocked || (m.process != nil && m.process.IsRunning()) {
+		return nil
+	}
 	// Possible config file paths (in order of priority)
 	configPaths := []string{
 		"bin/config.json",
@@ -310,7 +352,7 @@ func (m *Manager) LoadConfigFromFile() error {
 
 	// Apply the loaded config (this will start XRAY)
 	logger.Infof("Loading XRAY configuration from %s", configPath)
-	if err := m.ApplyConfig(configData); err != nil {
+	if err := m.applyConfigLocked(configData, false, false); err != nil {
 		logger.Errorf("Failed to apply config from file: %v", err)
 		return fmt.Errorf("failed to apply config: %w", err)
 	}
@@ -382,6 +424,24 @@ func (m *Manager) ApplyConfigForce(configJSON []byte) error {
 func (m *Manager) applyConfig(configJSON []byte, forceRestart bool) error {
 	m.lock.Lock()
 	defer m.lock.Unlock()
+	return m.applyConfigLocked(configJSON, forceRestart, true)
+}
+
+// ApplyRecoveryConfig atomically checks operator intent and actual process state
+// before applying a background panel pull. A false result means no start needed.
+func (m *Manager) ApplyRecoveryConfig(configJSON []byte) (bool, error) {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	if m.recoveryBlocked || (m.process != nil && m.process.IsRunning()) {
+		return false, nil
+	}
+	if err := m.applyConfigLocked(configJSON, false, false); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (m *Manager) applyConfigLocked(configJSON []byte, forceRestart, explicit bool) error {
 	logger.Infof("ApplyConfig(manager): accepted config payload, bytes=%d force=%v", len(configJSON), forceRestart)
 
 	var newConfig xray.Config
@@ -391,6 +451,11 @@ func (m *Manager) applyConfig(configJSON []byte, forceRestart bool) error {
 	ensureNodeXrayLoggingDefaults(&newConfig)
 	xray.EnsureAPIServicesRoutingService(&newConfig)
 	xray.EnsureAPIRoutingOutbound(&newConfig)
+	if explicit && m.recoveryBlocked {
+		if err := m.setStoppedLocked(false); err != nil {
+			return err
+		}
+	}
 
 	logger.Infof("ApplyConfig(manager): parsed config, inbound_count=%d", len(newConfig.InboundConfigs))
 
@@ -477,7 +542,25 @@ func (m *Manager) Reload() error {
 func (m *Manager) ForceReload() error {
 	m.lock.Lock()
 	defer m.lock.Unlock()
+	if m.recoveryBlocked {
+		if err := m.setStoppedLocked(false); err != nil {
+			return err
+		}
+	}
+	return m.forceReloadLocked()
+}
 
+// ForceReloadIfRunning is for automatic maintenance, not operator start commands.
+func (m *Manager) ForceReloadIfRunning() error {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	if m.recoveryBlocked || m.process == nil || !m.process.IsRunning() {
+		return nil
+	}
+	return m.forceReloadLocked()
+}
+
+func (m *Manager) forceReloadLocked() error {
 	// Stop XRAY if it's running (even if hung)
 	if m.process != nil {
 		// Try to stop gracefully, but don't fail if it's hung
@@ -571,11 +654,26 @@ func (m *Manager) ForceReload() error {
 	return nil
 }
 
-// Stop stops the XRAY process.
+// Stop records an intentional operator stop and stops the Xray process.
 func (m *Manager) Stop() error {
 	m.lock.Lock()
 	defer m.lock.Unlock()
 
+	// Block recovery in memory even if the persistent volume is unavailable.
+	m.recoveryBlocked = true
+	stateErr := m.setStoppedLocked(true)
+	return errors.Join(stateErr, m.stopLocked())
+}
+
+// Shutdown stops Xray for agent termination without changing persisted intent.
+func (m *Manager) Shutdown() error {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	m.recoveryBlocked = true
+	return m.stopLocked()
+}
+
+func (m *Manager) stopLocked() error {
 	if m.process == nil || !m.process.IsRunning() {
 		m.process = nil
 		return nil

@@ -37,9 +37,10 @@ type fakeXray struct {
 }
 
 func (f *fakeXray) IsRunning() bool { return f.running }
-func (f *fakeXray) ApplyConfig(configJSON []byte) error {
+func (f *fakeXray) RecoveryAllowed() bool { return true }
+func (f *fakeXray) ApplyRecoveryConfig(configJSON []byte) (bool, error) {
 	f.applied++
-	return nil
+	return true, nil
 }
 
 func TestApplyUDPHopNatFromEnvelope(t *testing.T) {
