@@ -1,0 +1,55 @@
+name: Build, scan and publish an amd64 image
+description: Promote the local image that passed Trivy to both Harbor tags.
+inputs:
+  dockerfile:
+    description: Dockerfile relative to the repository root
+    required: true
+  repository:
+    description: Harbor image repository without a tag
+    required: true
+  version-tag:
+    description: Full versioned image reference
+    required: true
+  channel-tag:
+    description: Full channel image reference
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Build once and load into Docker
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        file: ${{ inputs.dockerfile }}
+        platforms: linux/amd64
+        push: false
+        load: true
+        tags: release-scan:ci
+        cache-from: type=registry,ref=${{ inputs.repository }}:buildcache
+        cache-to: type=registry,ref=${{ inputs.repository }}:buildcache,mode=max
+
+    - name: Record local image ID
+      id: local
+      shell: bash
+      run: echo "id=$(docker image inspect --format '{{.Id}}' release-scan:ci)" >> "$GITHUB_OUTPUT"
+
+    - name: Scan local image
+      uses: ./.github/actions/trivy-scan
+      with:
+        image: release-scan:ci
+
+    - name: Push the scanned image to Harbor
+      shell: bash
+      env:
+        IMAGE_ID: ${{ steps.local.outputs.id }}
+        VERSION_TAG: ${{ inputs.version-tag }}
+        CHANNEL_TAG: ${{ inputs.channel-tag }}
+      run: |
+        set -euo pipefail
+        test -n "$IMAGE_ID"
+        test "$(docker image inspect --format '{{.Id}}' release-scan:ci)" = "$IMAGE_ID"
+        for tag in "$VERSION_TAG" "$CHANNEL_TAG"; do
+          docker tag "$IMAGE_ID" "$tag"
+          docker push "$tag"
+        done

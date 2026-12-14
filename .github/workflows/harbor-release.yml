@@ -17,6 +17,10 @@ permissions:
 jobs:
   # Release gates: preserve the tests and dependency audit before any image build.
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [other, 1, 2, 3]
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -34,8 +38,17 @@ jobs:
           cache: true
       - name: Run Go tests with PostgreSQL
         env:
-          SHARX_TEST_DB: host=127.0.0.1 port=${{ job.services.postgres.ports[5432] }} user=postgres password=postgres dbname=postgres sslmode=disable
-        run: go test ./... -count=1
+          SHARX_TEST_DB: host=127.0.0.1 port=${{ job.services.postgres.ports['5432'] }} user=postgres password=postgres dbname=postgres sslmode=disable
+        run: bash .github/test-shard.sh "${{ matrix.shard }}" "$(( ${{ strategy.job-total }} - 1 ))"
+
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
       - run: go test -race ./mesh/agent -run '^TestProbeRetainsBothPathsForEveryExit$' -count=10
 
   audit:
@@ -54,7 +67,7 @@ jobs:
         working-directory: panel
 
   prepare:
-    needs: [test, audit]
+    needs: [test, race, audit]
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -222,45 +235,13 @@ jobs:
           echo "SHARX_TAG_VERSION=$SHARX_TAG_VERSION" >> $GITHUB_ENV
           echo "SHARX_TAG_LATEST=$SHARX_TAG_LATEST" >> $GITHUB_ENV
 
-      - name: Build sharx image (local, not pushed yet)
-        uses: docker/build-push-action@v6
+      - name: Build, scan and publish sharx
+        uses: ./.github/actions/publish-image
         with:
-          context: .
-          file: ./Dockerfile
-          push: false
-          load: true
-          tags: sharx-scan:ci
-          # Build only for amd64 by default for faster builds
-          # Change to "linux/amd64,linux/arm64,linux/arm/v7" for multi-arch
-          platforms: linux/amd64
-          cache-from: |
-            type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharx:buildcache
-          build-args: |
-            BUILDKIT_INLINE_CACHE=1
-
-      - name: Scan the sharx image (Trivy)
-        uses: ./.github/actions/trivy-scan
-        with:
-          image: sharx-scan:ci
-
-      - name: Build and push sharx image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./Dockerfile
-          push: true
-          tags: |
-            ${{ env.SHARX_TAG_VERSION }}
-            ${{ env.SHARX_TAG_LATEST }}
-          # Build only for amd64 by default for faster builds
-          # Change to "linux/amd64,linux/arm64,linux/arm/v7" for multi-arch
-          platforms: linux/amd64
-          cache-from: |
-            type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharx:buildcache
-          cache-to: |
-            type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharx:buildcache,mode=max
-          build-args: |
-            BUILDKIT_INLINE_CACHE=1
+          dockerfile: ./Dockerfile
+          repository: ${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharx
+          version-tag: ${{ env.SHARX_TAG_VERSION }}
+          channel-tag: ${{ env.SHARX_TAG_LATEST }}
 
   build-sharxnode:
     needs: [prepare, telemt-prebuilt]
@@ -305,45 +286,13 @@ jobs:
           echo "SHARXNODE_TAG_VERSION=$SHARXNODE_TAG_VERSION" >> $GITHUB_ENV
           echo "SHARXNODE_TAG_LATEST=$SHARXNODE_TAG_LATEST" >> $GITHUB_ENV
 
-      - name: Build sharxnode image (local, not pushed yet)
-        uses: docker/build-push-action@v6
+      - name: Build, scan and publish sharxnode
+        uses: ./.github/actions/publish-image
         with:
-          context: .
-          file: ./node/Dockerfile
-          push: false
-          load: true
-          tags: sharxnode-scan:ci
-          # Build only for amd64 by default for faster builds
-          # Change to "linux/amd64,linux/arm64,linux/arm/v7" for multi-arch
-          platforms: linux/amd64
-          cache-from: |
-            type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxnode:buildcache
-          build-args: |
-            BUILDKIT_INLINE_CACHE=1
-
-      - name: Scan the sharxnode image (Trivy)
-        uses: ./.github/actions/trivy-scan
-        with:
-          image: sharxnode-scan:ci
-
-      - name: Build and push sharxnode image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./node/Dockerfile
-          push: true
-          tags: |
-            ${{ env.SHARXNODE_TAG_VERSION }}
-            ${{ env.SHARXNODE_TAG_LATEST }}
-          # Build only for amd64 by default for faster builds
-          # Change to "linux/amd64,linux/arm64,linux/arm/v7" for multi-arch
-          platforms: linux/amd64
-          cache-from: |
-            type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxnode:buildcache
-          cache-to: |
-            type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxnode:buildcache,mode=max
-          build-args: |
-            BUILDKIT_INLINE_CACHE=1
+          dockerfile: ./node/Dockerfile
+          repository: ${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxnode
+          version-tag: ${{ env.SHARXNODE_TAG_VERSION }}
+          channel-tag: ${{ env.SHARXNODE_TAG_LATEST }}
 
   build-sharxbalancer:
     needs: [prepare]
@@ -377,34 +326,13 @@ jobs:
             *)    echo "SHARXBALANCER_TAG_LATEST=$HARBOR_HOST/$HARBOR_PROJECT/sharxbalancer:latest" >> $GITHUB_ENV ;;
           esac
 
-      - name: Build sharxbalancer image (local, not pushed yet)
-        uses: docker/build-push-action@v6
+      - name: Build, scan and publish sharxbalancer
+        uses: ./.github/actions/publish-image
         with:
-          context: .
-          file: ./balancer/Dockerfile
-          push: false
-          load: true
-          tags: sharxbalancer-scan:ci
-          platforms: linux/amd64
-          cache-from: type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxbalancer:buildcache
-
-      - name: Scan the sharxbalancer image (Trivy)
-        uses: ./.github/actions/trivy-scan
-        with:
-          image: sharxbalancer-scan:ci
-
-      - name: Build and push sharxbalancer image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./balancer/Dockerfile
-          push: true
-          tags: |
-            ${{ env.SHARXBALANCER_TAG_VERSION }}
-            ${{ env.SHARXBALANCER_TAG_LATEST }}
-          platforms: linux/amd64,linux/arm64
-          cache-from: type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxbalancer:buildcache
-          cache-to: type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxbalancer:buildcache,mode=max
+          dockerfile: ./balancer/Dockerfile
+          repository: ${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxbalancer
+          version-tag: ${{ env.SHARXBALANCER_TAG_VERSION }}
+          channel-tag: ${{ env.SHARXBALANCER_TAG_LATEST }}
 
   postgres:
     needs: prepare
