@@ -82,3 +82,6 @@ test/
 tmp/
 temp/
 *.tmp
+
+# Trivy downloads its databases between the scan and publish builds.
+.cache/

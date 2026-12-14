@@ -120,7 +120,9 @@ RUN apk upgrade --no-cache && apk add --no-cache --update "busybox>=1.37.0-r21" 
   conntrack-tools
 
 COPY --from=builder /app/build/mesh/ /opt/sharx-mesh/
-COPY --from=builder /app/build/ /app/
+COPY --from=builder /app/build/bin/ /app/bin/
+COPY --from=builder /app/build/x-ui /app/x-ui
+RUN ln -s /opt/sharx-mesh /app/mesh
 COPY --from=builder /app/DockerEntrypoint.sh /app/
 COPY --from=builder /app/scripts/ensure-dev-net-tun.sh /app/scripts/ensure-dev-net-tun.sh
 
@@ -133,8 +135,7 @@ RUN rm -f /etc/fail2ban/jail.d/alpine-ssh.conf \
 
 RUN chmod +x \
   /app/DockerEntrypoint.sh \
-  /app/scripts/ensure-dev-net-tun.sh \
-  /app/x-ui
+  /app/scripts/ensure-dev-net-tun.sh
 
 ENV XUI_ENABLE_FAIL2BAN="true"
 EXPOSE 2053

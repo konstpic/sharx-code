@@ -235,7 +235,6 @@ jobs:
           platforms: linux/amd64
           cache-from: |
             type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharx:buildcache
-            type=gha
           build-args: |
             BUILDKIT_INLINE_CACHE=1
 
@@ -258,10 +257,8 @@ jobs:
           platforms: linux/amd64
           cache-from: |
             type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharx:buildcache
-            type=gha
           cache-to: |
             type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharx:buildcache,mode=max
-            type=gha,mode=max
           build-args: |
             BUILDKIT_INLINE_CACHE=1
 
@@ -321,7 +318,6 @@ jobs:
           platforms: linux/amd64
           cache-from: |
             type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxnode:buildcache
-            type=gha
           build-args: |
             BUILDKIT_INLINE_CACHE=1
 
@@ -344,10 +340,8 @@ jobs:
           platforms: linux/amd64
           cache-from: |
             type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxnode:buildcache
-            type=gha
           cache-to: |
             type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxnode:buildcache,mode=max
-            type=gha,mode=max
           build-args: |
             BUILDKIT_INLINE_CACHE=1
 
@@ -392,7 +386,7 @@ jobs:
           load: true
           tags: sharxbalancer-scan:ci
           platforms: linux/amd64
-          cache-from: type=gha
+          cache-from: type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxbalancer:buildcache
 
       - name: Scan the sharxbalancer image (Trivy)
         uses: ./.github/actions/trivy-scan
@@ -409,8 +403,8 @@ jobs:
             ${{ env.SHARXBALANCER_TAG_VERSION }}
             ${{ env.SHARXBALANCER_TAG_LATEST }}
           platforms: linux/amd64,linux/arm64
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxbalancer:buildcache
+          cache-to: type=registry,ref=${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxbalancer:buildcache,mode=max
 
   postgres:
     needs: prepare
