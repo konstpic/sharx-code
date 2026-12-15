@@ -1,55 +1,23 @@
-name: Build, scan and publish an amd64 image
-description: Promote the local image that passed Trivy to both Harbor tags.
+name: Publish scanned release images
+description: Verify the shared image artifacts and push versioned tags before channel aliases.
 inputs:
-  dockerfile:
-    description: Dockerfile relative to the repository root
+  prefix:
+    description: Registry and namespace, without trailing slash
     required: true
-  repository:
-    description: Harbor image repository without a tag
+  version:
+    description: Validated release version without the v prefix
     required: true
-  version-tag:
-    description: Full versioned image reference
-    required: true
-  channel-tag:
-    description: Full channel image reference
-    required: true
-
 runs:
   using: composite
   steps:
-    - name: Build once and load into Docker
-      uses: docker/build-push-action@v6
+    - uses: actions/download-artifact@v4
       with:
-        context: .
-        file: ${{ inputs.dockerfile }}
-        platforms: linux/amd64
-        push: false
-        load: true
-        tags: release-scan:ci
-        cache-from: type=registry,ref=${{ inputs.repository }}:buildcache
-        cache-to: type=registry,ref=${{ inputs.repository }}:buildcache,mode=max
-
-    - name: Record local image ID
-      id: local
-      shell: bash
-      run: echo "id=$(docker image inspect --format '{{.Id}}' release-scan:ci)" >> "$GITHUB_OUTPUT"
-
-    - name: Scan local image
-      uses: ./.github/actions/trivy-scan
-      with:
-        image: release-scan:ci
-
-    - name: Push the scanned image to Harbor
+        pattern: scanned-*
+        merge-multiple: true
+        path: ${{ runner.temp }}/images
+    - name: Publish to this registry
       shell: bash
       env:
-        IMAGE_ID: ${{ steps.local.outputs.id }}
-        VERSION_TAG: ${{ inputs.version-tag }}
-        CHANNEL_TAG: ${{ inputs.channel-tag }}
-      run: |
-        set -euo pipefail
-        test -n "$IMAGE_ID"
-        test "$(docker image inspect --format '{{.Id}}' release-scan:ci)" = "$IMAGE_ID"
-        for tag in "$VERSION_TAG" "$CHANNEL_TAG"; do
-          docker tag "$IMAGE_ID" "$tag"
-          docker push "$tag"
-        done
+        REGISTRY_PREFIX: ${{ inputs.prefix }}
+        VERSION: ${{ inputs.version }}
+      run: bash "$GITHUB_ACTION_PATH/publish.sh" "$RUNNER_TEMP/images"

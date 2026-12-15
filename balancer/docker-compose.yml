@@ -5,7 +5,7 @@ services:
     build:
       context: ..
       dockerfile: balancer/Dockerfile
-    # image: harbor.sharxconnect.app/sharx/sharxbalancer:latest
+    # image: docker.io/konstpic/sharxbalancer:latest
     container_name: sharx-balancer
     restart: unless-stopped
     network_mode: host

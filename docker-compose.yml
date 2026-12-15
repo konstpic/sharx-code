@@ -9,11 +9,8 @@
 # Image: beatkind/watchtower (containrrr image breaks on Docker Engine 29+: API 1.44 minimum).
 # Docs: https://github.com/beatkind/watchtower
 services:
-  # sharx: dev uses `build:` so the local image is named e.g. `sharx-code-sharx` (project_service).
-  # Watchtower pulls by image name; that name is not a registry path — Docker falls back to Docker Hub
-  # (`library/sharx-code-sharx`) and pull fails. For in-panel/Watchtower updates, use a Harbor image
-  # instead: comment out `build` and set e.g. `image: harbor.sharxconnect.app/sharx/sharx:1.1.2`, then
-  # `docker login harbor.sharxconnect.app` and recreate the container.
+  # For Watchtower updates, replace the build block with the following image.
+  # image: docker.io/konstpic/sharx:latest
   sharx:
     build:
       context: .

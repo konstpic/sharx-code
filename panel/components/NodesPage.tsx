@@ -141,8 +141,8 @@ type ClientNodeMatrixPayload = {
   rows?: ClientNodeMatrixRow[];
 };
 
-/** Harbor-style path (same as published images); self-hosters may replace host/project. */
-const NODE_DOCKER_IMAGE = "harbor.sharxconnect.app/sharx/sharxnode:latest";
+/** Stable Docker Hub image. Self-hosters may use their own mirror. */
+const NODE_DOCKER_IMAGE = "docker.io/konstpic/sharxnode:latest";
 const REGISTER_HANDSHAKE_PREVIEW_MS = 3500;
 
 type PendingRegistration = {

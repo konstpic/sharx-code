@@ -36,7 +36,7 @@ docker compose up -d
 ```
 
 `network_mode: host`: порты пулов открываются прямо на сервере. В файрволе сервера откройте порт агента (по умолчанию
-**8080**) для панели и порты пулов для клиентов. Образ: `harbor.sharxconnect.app/sharx/sharxbalancer:latest`, собирается
+**8080**) для панели и порты пулов для клиентов. Образ: `docker.io/konstpic/sharxbalancer:latest`, собирается
 вместе с релизом. Из исходников: `docker build -f balancer/Dockerfile -t sharxbalancer .` (или `docker compose build` в
 этом каталоге).
 

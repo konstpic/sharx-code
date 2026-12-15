@@ -29,8 +29,8 @@ import {
   useToast,
 } from "@/components/ui";
 
-/** Harbor-style path (same as published images); self-hosters may replace host/project. */
-const BALANCER_DOCKER_IMAGE = "harbor.sharxconnect.app/sharx/sharxbalancer:latest";
+/** Stable Docker Hub image. Self-hosters may use their own mirror. */
+const BALANCER_DOCKER_IMAGE = "docker.io/konstpic/sharxbalancer:latest";
 
 type Engine = "haproxy" | "nginx";
 type SubMode = "replace" | "prepend" | "append";

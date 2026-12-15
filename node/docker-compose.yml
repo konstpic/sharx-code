@@ -6,7 +6,7 @@ services:
     build:
       context: ..
       dockerfile: node/Dockerfile
-    # image: harbor.sharxconnect.app/sharx/sharxnode:latest
+    # image: docker.io/konstpic/sharxnode:latest
     container_name: sharx-node
     restart: unless-stopped
     labels:

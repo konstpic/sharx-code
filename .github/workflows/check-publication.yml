@@ -1,0 +1,40 @@
+name: Check SharX publication
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/actions/publish-image/**
+      - .github/workflows/harbor-release.yml
+      - .github/workflows/check-publication.yml
+      - .github/test-publication.sh
+permissions:
+  contents: read
+
+jobs:
+  release-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash .github/test-publication.sh
+
+  check-dockerhub:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: konstpic
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Verify that all stable tags resolve to the release on main
+        run: |
+          version=$(cat config/version)
+          for image in sharx sharxnode sharxbalancer; do
+            ref="docker.io/konstpic/$image"
+            docker pull "$ref:$version"
+            docker pull "$ref:latest"
+            test "$(docker image inspect -f '{{.Id}}' "$ref:$version")" = "$(docker image inspect -f '{{.Id}}' "$ref:latest")"
+          done

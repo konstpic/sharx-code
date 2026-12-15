@@ -105,9 +105,9 @@ const nodeSSHProvisionDefaultNodePort = 8080
 // balancer and a node installed on the same host don't fight over the same loopback port.
 const balancerSSHProvisionDefaultWatchtowerPort = 8082
 
-const nodeProvisionDockerImage = "harbor.sharxconnect.app/sharx/sharxnode:latest"
+const nodeProvisionDockerImage = "docker.io/konstpic/sharxnode:latest"
 
-const balancerProvisionDockerImage = "harbor.sharxconnect.app/sharx/sharxbalancer:latest"
+const balancerProvisionDockerImage = "docker.io/konstpic/sharxbalancer:latest"
 const balancerProvisionDefaultInstallDir = "/opt/sharxbalancer"
 
 // BalancerRole is NodeSSHProvisionRequest.Role for installing the balancer agent.

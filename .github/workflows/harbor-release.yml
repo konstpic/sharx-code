@@ -1,4 +1,4 @@
-name: Build and Push to Harbor
+name: Release SharX to Docker Hub and Harbor
 
 on:
   push:
@@ -11,8 +11,7 @@ on:
       - "*.*.*-dev"
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   # Release gates: preserve the tests and dependency audit before any image build.
@@ -67,6 +66,8 @@ jobs:
         working-directory: panel
 
   prepare:
+    permissions:
+      contents: write
     needs: [test, race, audit]
     runs-on: ubuntu-latest
     outputs:
@@ -87,6 +88,10 @@ jobs:
           TAG=${GITHUB_REF#refs/tags/}
           # Remove 'v' prefix if present
           VERSION=${TAG#v}
+          if [[ ! "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-(beta|dev))?$ ]]; then
+            echo "::error::Unsupported release tag"
+            exit 1
+          fi
           if [[ "$VERSION" == *"-beta" ]]; then
             RELEASE_CHANNEL=beta
             IS_PRERELEASE=true
@@ -164,7 +169,7 @@ jobs:
           fi
           
           # Go back to tag for build
-          git checkout ${{ github.ref }}
+          git checkout "$GITHUB_REF"
 
   telemt-prebuilt:
     needs: prepare
@@ -188,158 +193,125 @@ jobs:
           path: third_party/telemt-sharx/prebuilt/linux-amd64/telemt
 
 
-  build-sharx:
+  build:
     needs: [prepare, telemt-prebuilt]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: sharx
+            dockerfile: ./Dockerfile
+          - image: sharxnode
+            dockerfile: ./node/Dockerfile
+          - image: sharxbalancer
+            dockerfile: ./balancer/Dockerfile
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Download Telemt SharX prebuilt
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        if: matrix.image != 'sharxbalancer'
         with:
           name: telemt-sharx-linux-amd64
           path: third_party/telemt-sharx/prebuilt/linux-amd64/
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to Harbor
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ secrets.HARBOR_HOST }}
-          username: ${{ secrets.HARBOR_USER }}
-          password: ${{ secrets.HARBOR_PASSWORD }}
-
-      - name: Update version file
-        run: |
-          echo "${{ needs.prepare.outputs.version_for_file }}" > config/version
-
-      - name: Determine image tags
+      - uses: docker/setup-buildx-action@v3
+      - name: Set build version
         env:
-          HARBOR_HOST: ${{ secrets.HARBOR_HOST }}
-          HARBOR_PROJECT: ${{ secrets.HARBOR_PROJECT }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          RELEASE_CHANNEL: ${{ needs.prepare.outputs.release_channel }}
-        run: |
-          SHARX_TAG_VERSION="$HARBOR_HOST/$HARBOR_PROJECT/sharx:$VERSION"
-          case "$RELEASE_CHANNEL" in
-            beta) SHARX_TAG_LATEST="$HARBOR_HOST/$HARBOR_PROJECT/sharx:latest-beta" ;;
-            dev)  SHARX_TAG_LATEST="$HARBOR_HOST/$HARBOR_PROJECT/sharx:latest-dev" ;;
-            *)    SHARX_TAG_LATEST="$HARBOR_HOST/$HARBOR_PROJECT/sharx:latest" ;;
-          esac
-          
-          echo "✅ SharX tags: $SHARX_TAG_VERSION, $SHARX_TAG_LATEST"
-          
-          echo "SHARX_TAG_VERSION=$SHARX_TAG_VERSION" >> $GITHUB_ENV
-          echo "SHARX_TAG_LATEST=$SHARX_TAG_LATEST" >> $GITHUB_ENV
-
-      - name: Build, scan and publish sharx
-        uses: ./.github/actions/publish-image
+          VERSION: ${{ needs.prepare.outputs.version_for_file }}
+        run: echo "$VERSION" > config/version
+      - name: Build once for both registries
+        uses: docker/build-push-action@v6
         with:
-          dockerfile: ./Dockerfile
-          repository: ${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharx
-          version-tag: ${{ env.SHARX_TAG_VERSION }}
-          channel-tag: ${{ env.SHARX_TAG_LATEST }}
-
-  build-sharxnode:
-    needs: [prepare, telemt-prebuilt]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Download Telemt SharX prebuilt
-        uses: actions/download-artifact@v4
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: release-scan/${{ matrix.image }}:ci
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=max,ignore-error=true
+      - name: Record local image ID
+        id: local
+        run: echo "id=$(docker image inspect --format '{{.Id}}' release-scan/${{ matrix.image }}:ci)" >> "$GITHUB_OUTPUT"
+      - name: Scan local image
+        uses: ./.github/actions/trivy-scan
         with:
-          name: telemt-sharx-linux-amd64
-          path: third_party/telemt-sharx/prebuilt/linux-amd64/
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to Harbor
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ secrets.HARBOR_HOST }}
-          username: ${{ secrets.HARBOR_USER }}
-          password: ${{ secrets.HARBOR_PASSWORD }}
-
-      - name: Determine image tags
+          image: release-scan/${{ matrix.image }}:ci
+      - name: Export only the scanned image
         env:
-          HARBOR_HOST: ${{ secrets.HARBOR_HOST }}
-          HARBOR_PROJECT: ${{ secrets.HARBOR_PROJECT }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          RELEASE_CHANNEL: ${{ needs.prepare.outputs.release_channel }}
+          IMAGE: ${{ matrix.image }}
+          IMAGE_ID: ${{ steps.local.outputs.id }}
         run: |
-          SHARXNODE_TAG_VERSION="$HARBOR_HOST/$HARBOR_PROJECT/sharxnode:$VERSION"
-          case "$RELEASE_CHANNEL" in
-            beta) SHARXNODE_TAG_LATEST="$HARBOR_HOST/$HARBOR_PROJECT/sharxnode:latest-beta" ;;
-            dev)  SHARXNODE_TAG_LATEST="$HARBOR_HOST/$HARBOR_PROJECT/sharxnode:latest-dev" ;;
-            *)    SHARXNODE_TAG_LATEST="$HARBOR_HOST/$HARBOR_PROJECT/sharxnode:latest" ;;
-          esac
-          
-          echo "✅ SharXNode tags: $SHARXNODE_TAG_VERSION, $SHARXNODE_TAG_LATEST"
-          
-          echo "SHARXNODE_TAG_VERSION=$SHARXNODE_TAG_VERSION" >> $GITHUB_ENV
-          echo "SHARXNODE_TAG_LATEST=$SHARXNODE_TAG_LATEST" >> $GITHUB_ENV
-
-      - name: Build, scan and publish sharxnode
-        uses: ./.github/actions/publish-image
+          test -n "$IMAGE_ID"
+          test "$(docker image inspect --format '{{.Id}}' "release-scan/$IMAGE:ci")" = "$IMAGE_ID"
+          mkdir -p "$RUNNER_TEMP/images"
+          echo "$IMAGE_ID" > "$RUNNER_TEMP/images/$IMAGE.id"
+          docker save "release-scan/$IMAGE:ci" -o "$RUNNER_TEMP/images/$IMAGE.tar"
+      - uses: actions/upload-artifact@v4
         with:
-          dockerfile: ./node/Dockerfile
-          repository: ${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxnode
-          version-tag: ${{ env.SHARXNODE_TAG_VERSION }}
-          channel-tag: ${{ env.SHARXNODE_TAG_LATEST }}
+          name: scanned-${{ matrix.image }}
+          path: ${{ runner.temp }}/images/
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+          compression-level: 1
 
-  build-sharxbalancer:
-    needs: [prepare]
+  dockerhub:
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+    concurrency: dockerhub-${{ needs.prepare.outputs.release_channel }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+      - uses: docker/login-action@v3
+        with:
+          registry: docker.io
+          username: konstpic
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: ./.github/actions/publish-image
+        with:
+          prefix: docker.io/konstpic
+          version: ${{ needs.prepare.outputs.version }}
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to Harbor
-        uses: docker/login-action@v3
+  harbor:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    concurrency: harbor-${{ needs.prepare.outputs.release_channel }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check Harbor configuration
+        env:
+          HOST: ${{ secrets.HARBOR_HOST }}
+          PROJECT: ${{ secrets.HARBOR_PROJECT }}
+        run: test -n "$HOST" && test -n "$PROJECT"
+      - uses: docker/login-action@v3
         with:
           registry: ${{ secrets.HARBOR_HOST }}
           username: ${{ secrets.HARBOR_USER }}
           password: ${{ secrets.HARBOR_PASSWORD }}
-
-      - name: Determine image tags
-        env:
-          HARBOR_HOST: ${{ secrets.HARBOR_HOST }}
-          HARBOR_PROJECT: ${{ secrets.HARBOR_PROJECT }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          RELEASE_CHANNEL: ${{ needs.prepare.outputs.release_channel }}
-        run: |
-          echo "SHARXBALANCER_TAG_VERSION=$HARBOR_HOST/$HARBOR_PROJECT/sharxbalancer:$VERSION" >> $GITHUB_ENV
-          case "$RELEASE_CHANNEL" in
-            beta) echo "SHARXBALANCER_TAG_LATEST=$HARBOR_HOST/$HARBOR_PROJECT/sharxbalancer:latest-beta" >> $GITHUB_ENV ;;
-            dev)  echo "SHARXBALANCER_TAG_LATEST=$HARBOR_HOST/$HARBOR_PROJECT/sharxbalancer:latest-dev" >> $GITHUB_ENV ;;
-            *)    echo "SHARXBALANCER_TAG_LATEST=$HARBOR_HOST/$HARBOR_PROJECT/sharxbalancer:latest" >> $GITHUB_ENV ;;
-          esac
-
-      - name: Build, scan and publish sharxbalancer
-        uses: ./.github/actions/publish-image
+      - uses: ./.github/actions/publish-image
         with:
-          dockerfile: ./balancer/Dockerfile
-          repository: ${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}/sharxbalancer
-          version-tag: ${{ env.SHARXBALANCER_TAG_VERSION }}
-          channel-tag: ${{ env.SHARXBALANCER_TAG_LATEST }}
+          prefix: ${{ secrets.HARBOR_HOST }}/${{ secrets.HARBOR_PROJECT }}
+          version: ${{ needs.prepare.outputs.version }}
 
   postgres:
     needs: prepare
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
-      - name: Login to Harbor
-        uses: docker/login-action@v3
+      - name: Check Harbor configuration
+        env:
+          HOST: ${{ secrets.HARBOR_HOST }}
+          PROJECT: ${{ secrets.HARBOR_PROJECT }}
+        run: test -n "$HOST" && test -n "$PROJECT"
+      - uses: docker/login-action@v3
         with:
           registry: ${{ secrets.HARBOR_HOST }}
           username: ${{ secrets.HARBOR_USER }}
@@ -363,60 +335,24 @@ jobs:
           echo "✅ Postgres image pushed successfully"
 
   release:
-    needs: [prepare, build-sharx, build-sharxnode, build-sharxbalancer, postgres]
+    needs: [prepare, dockerhub, harbor]
+    if: >-
+      ${{ !cancelled() && needs.prepare.result == 'success' &&
+          (needs.dockerhub.result == 'success' || needs.harbor.result == 'success') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Determine image tags
-        id: tags
-        run: |
-          HARBOR_HOST="${{ secrets.HARBOR_HOST }}"
-          HARBOR_PROJECT="${{ secrets.HARBOR_PROJECT }}"
-          VERSION="${{ needs.prepare.outputs.version }}"
-          RELEASE_CHANNEL="${{ needs.prepare.outputs.release_channel }}"
-          
-          SHARX_TAG_VERSION="$HARBOR_HOST/$HARBOR_PROJECT/sharx:$VERSION"
-          SHARXNODE_TAG_VERSION="$HARBOR_HOST/$HARBOR_PROJECT/sharxnode:$VERSION"
-          case "$RELEASE_CHANNEL" in
-            beta)
-              SHARX_TAG_LATEST="$HARBOR_HOST/$HARBOR_PROJECT/sharx:latest-beta"
-              SHARXNODE_TAG_LATEST="$HARBOR_HOST/$HARBOR_PROJECT/sharxnode:latest-beta"
-              ;;
-            dev)
-              SHARX_TAG_LATEST="$HARBOR_HOST/$HARBOR_PROJECT/sharx:latest-dev"
-              SHARXNODE_TAG_LATEST="$HARBOR_HOST/$HARBOR_PROJECT/sharxnode:latest-dev"
-              ;;
-            *)
-              SHARX_TAG_LATEST="$HARBOR_HOST/$HARBOR_PROJECT/sharx:latest"
-              SHARXNODE_TAG_LATEST="$HARBOR_HOST/$HARBOR_PROJECT/sharxnode:latest"
-              ;;
-          esac
-          
-          echo "sharx_tag_version=$SHARX_TAG_VERSION" >> $GITHUB_OUTPUT
-          echo "sharx_tag_latest=$SHARX_TAG_LATEST" >> $GITHUB_OUTPUT
-          echo "sharxnode_tag_version=$SHARXNODE_TAG_VERSION" >> $GITHUB_OUTPUT
-          echo "sharxnode_tag_latest=$SHARXNODE_TAG_LATEST" >> $GITHUB_OUTPUT
-
-      - name: Render release notes from repository
+      - uses: actions/checkout@v5
+      - name: Render release notes for the registries that succeeded
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ON_HUB: ${{ needs.dockerhub.result == 'success' }}
+          ON_HARBOR: ${{ needs.harbor.result == 'success' }}
           HARBOR_HOST: ${{ secrets.HARBOR_HOST }}
           HARBOR_PROJECT: ${{ secrets.HARBOR_PROJECT }}
-          SHARX_TAG_VERSION: ${{ steps.tags.outputs.sharx_tag_version }}
-          SHARX_TAG_LATEST: ${{ steps.tags.outputs.sharx_tag_latest }}
-          SHARXNODE_TAG_VERSION: ${{ steps.tags.outputs.sharxnode_tag_version }}
-          SHARXNODE_TAG_LATEST: ${{ steps.tags.outputs.sharxnode_tag_latest }}
-        run: |
-          python3 - <<'PYNOTES'
-          import os
-          from pathlib import Path
-          text = Path('release-notes', os.environ['RELEASE_TAG'] + '.md').read_text()
-          for key in ('HARBOR_HOST', 'HARBOR_PROJECT', 'SHARX_TAG_VERSION', 'SHARX_TAG_LATEST', 'SHARXNODE_TAG_VERSION', 'SHARXNODE_TAG_LATEST'):
-              text = text.replace('{{' + key + '}}', os.environ[key])
-          Path(os.environ['RUNNER_TEMP'], 'release-notes.md').write_text(text)
-          PYNOTES
+        run: python3 .github/render-release.py
 
       - name: Create GitHub Release in sharx-code
         uses: softprops/action-gh-release@v2
@@ -429,131 +365,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Create GitHub Release in SharX repository
+      - name: Create or update GitHub Release in SharX
         if: needs.prepare.outputs.release_channel != 'dev'
+        env:
+          GH_TOKEN: ${{ secrets.SHARX_REPO_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
         run: |
-          # Check if token is available
-          if [ -z "${{ secrets.SHARX_REPO_TOKEN }}" ]; then
-            echo "⚠️  SHARX_REPO_TOKEN not set, skipping release creation in SharX repository"
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::warning::SHARX_REPO_TOKEN missing, skipping konstpic/SharX"
             exit 0
           fi
-          
-          TAG="${{ needs.prepare.outputs.tag }}"
-          VERSION="${{ needs.prepare.outputs.version }}"
-          IS_PRERELEASE="${{ needs.prepare.outputs.is_prerelease }}"
-          
-          # Set variables needed for release body (used in both if and else blocks)
-          HARBOR_HOST="${{ secrets.HARBOR_HOST }}"
-          HARBOR_PROJECT="${{ secrets.HARBOR_PROJECT }}"
-          SHARX_TAG_VERSION="${{ steps.tags.outputs.sharx_tag_version }}"
-          SHARX_TAG_LATEST="${{ steps.tags.outputs.sharx_tag_latest }}"
-          SHARXNODE_TAG_VERSION="${{ steps.tags.outputs.sharxnode_tag_version }}"
-          SHARXNODE_TAG_LATEST="${{ steps.tags.outputs.sharxnode_tag_latest }}"
-          
-          # Try to load release notes from release-notes/ directory
-          RELEASE_NOTES_FILE="release-notes/$TAG.md"
-          
-          if [ -f "$RELEASE_NOTES_FILE" ]; then
-            echo "📄 Found release notes file: $RELEASE_NOTES_FILE"
-            # Use temporary file to avoid shell parsing issues with special characters
-            TEMP_FILE=$(mktemp)
-            cat "$RELEASE_NOTES_FILE" > "$TEMP_FILE"
-            
-            # Replace common placeholders using sed with proper escaping
-            sed -i "s|{{HARBOR_HOST}}|$HARBOR_HOST|g" "$TEMP_FILE"
-            sed -i "s|{{HARBOR_PROJECT}}|$HARBOR_PROJECT|g" "$TEMP_FILE"
-            sed -i "s|{{SHARX_TAG_VERSION}}|$SHARX_TAG_VERSION|g" "$TEMP_FILE"
-            sed -i "s|{{SHARX_TAG_LATEST}}|$SHARX_TAG_LATEST|g" "$TEMP_FILE"
-            sed -i "s|{{SHARXNODE_TAG_VERSION}}|$SHARXNODE_TAG_VERSION|g" "$TEMP_FILE"
-            sed -i "s|{{SHARXNODE_TAG_LATEST}}|$SHARXNODE_TAG_LATEST|g" "$TEMP_FILE"
-            
-            # Read file content and escape for JSON using jq
-            RELEASE_BODY_JSON=$(jq -Rs . < "$TEMP_FILE")
-            rm -f "$TEMP_FILE"
+          args=( "$TAG" --repo konstpic/SharX --title "Release $TAG" --notes-file "$RUNNER_TEMP/release-notes.md" "--prerelease=$PRERELEASE" )
+          if gh release view "$TAG" --repo konstpic/SharX >/dev/null 2>&1; then
+            gh release edit "${args[@]}"
           else
-            echo "⚠️  Release notes file not found: $RELEASE_NOTES_FILE, using default description"
-            # Prepare default release body (variables already set above)
-            # Use printf without backticks to avoid shell parsing issues
-            TEMP_FILE=$(mktemp)
-            printf '## Release %s\n\n### 🐳 Docker Images\n\nImages are available in Harbor:\n\n- **sharx**: %s / %s\n- **sharxnode**: %s / %s\n- **postgres**: %s/%s/postgres:16-alpine / %s/%s/postgres:latest\n\n### 📦 Quick Start\n\nUpdate your docker-compose.yml:\n\n```yaml\nservices:\n  sharx:\n    image: %s\n  sharxnode:\n    image: %s\n  postgres:\n    image: %s/%s/postgres:latest\n```\n\n### 📝 Installation\n\nFor detailed installation instructions, see the [README](https://github.com/konstpic/SharX#quick-start--быстрый-старт).\n\n### 🔄 Changes\n\nSee commit history for detailed changes.' \
-              "$TAG" \
-              "$SHARX_TAG_VERSION" "$SHARX_TAG_LATEST" \
-              "$SHARXNODE_TAG_VERSION" "$SHARXNODE_TAG_LATEST" \
-              "$HARBOR_HOST" "$HARBOR_PROJECT" "$HARBOR_HOST" "$HARBOR_PROJECT" \
-              "$SHARX_TAG_LATEST" "$SHARXNODE_TAG_LATEST" \
-              "$HARBOR_HOST" "$HARBOR_PROJECT" > "$TEMP_FILE"
-            
-            # Read file content and escape for JSON using jq
-            RELEASE_BODY_JSON=$(jq -Rs . < "$TEMP_FILE")
-            rm -f "$TEMP_FILE"
-          fi
-          
-          # Create release using GitHub API
-          # Use jq to build the complete JSON payload to avoid shell parsing issues
-          JSON_PAYLOAD=$(jq -n \
-            --arg tag "$TAG" \
-            --arg name "Release $TAG" \
-            --argjson body "$RELEASE_BODY_JSON" \
-            --argjson draft false \
-            --argjson prerelease "$IS_PRERELEASE" \
-            '{tag_name: $tag, name: $name, body: $body, draft: $draft, prerelease: $prerelease}')
-          
-          RESPONSE=$(curl -s -w "\n%{http_code}" -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${{ secrets.SHARX_REPO_TOKEN }}" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            -H "Content-Type: application/json" \
-            https://api.github.com/repos/konstpic/SharX/releases \
-            -d "$JSON_PAYLOAD")
-          
-          HTTP_CODE=$(echo "$RESPONSE" | tail -n1)
-          RESPONSE_BODY=$(echo "$RESPONSE" | sed '$d')
-          
-          if [ "$HTTP_CODE" -eq 201 ]; then
-            echo "✅ Release created successfully in konstpic/SharX"
-            echo "$RESPONSE_BODY" | jq -r '.html_url'
-          elif [ "$HTTP_CODE" -eq 422 ]; then
-            echo "⚠️ Release already exists, attempting to update..."
-            # Get release ID
-            RELEASE_ID=$(curl -s \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer ${{ secrets.SHARX_REPO_TOKEN }}" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              "https://api.github.com/repos/konstpic/SharX/releases/tags/$TAG" | jq -r '.id')
-            
-            if [ "$RELEASE_ID" != "null" ] && [ -n "$RELEASE_ID" ]; then
-              # Update existing release
-              # Use jq to build the complete JSON payload to avoid shell parsing issues
-              UPDATE_JSON_PAYLOAD=$(jq -n \
-                --arg name "Release $TAG" \
-                --argjson body "$RELEASE_BODY_JSON" \
-                --argjson draft false \
-                --argjson prerelease "$IS_PRERELEASE" \
-                '{name: $name, body: $body, draft: $draft, prerelease: $prerelease}')
-              
-              UPDATE_RESPONSE=$(curl -s -w "\n%{http_code}" -X PATCH \
-                -H "Accept: application/vnd.github+json" \
-                -H "Authorization: Bearer ${{ secrets.SHARX_REPO_TOKEN }}" \
-                -H "X-GitHub-Api-Version: 2022-11-28" \
-                -H "Content-Type: application/json" \
-                "https://api.github.com/repos/konstpic/SharX/releases/$RELEASE_ID" \
-                -d "$UPDATE_JSON_PAYLOAD")
-              
-              UPDATE_CODE=$(echo "$UPDATE_RESPONSE" | tail -n1)
-              if [ "$UPDATE_CODE" -eq 200 ]; then
-                echo "✅ Release updated successfully in konstpic/SharX"
-                echo "$UPDATE_RESPONSE" | sed '$d' | jq -r '.html_url'
-              else
-                echo "❌ Failed to update release. HTTP code: $UPDATE_CODE"
-                echo "$UPDATE_RESPONSE" | sed '$d'
-                exit 1
-              fi
-            else
-              echo "❌ Release exists but could not get release ID"
-              exit 1
-            fi
-          else
-            echo "❌ Failed to create release. HTTP code: $HTTP_CODE"
-            echo "$RESPONSE_BODY"
-            exit 1
+            gh release create "${args[@]}"
           fi
