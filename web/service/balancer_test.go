@@ -88,3 +88,23 @@ func TestRttWeightIsCoarse(t *testing.T) {
 		t.Error("bucket edges")
 	}
 }
+
+func TestBalancerBackend(t *testing.T) {
+	mesh := map[int]string{7: "10.8.0.8"}
+	m := model.BalancerPoolMember{NodeId: 7, NodeAddr: "203.0.113.8"}
+	check := func(host string, port int) {
+		t.Helper()
+		h, p := balancerBackend(m, 443, mesh)
+		if h != host || p != port {
+			t.Fatalf("backend = %s:%d, want %s:%d", h, p, host, port)
+		}
+	}
+	check("10.8.0.8", 443)
+	m.PortOverride = 8443
+	check("10.8.0.8", 8443)
+	m.AddressOverride = " backup.example.org "
+	check("backup.example.org", 8443)
+	m.AddressOverride = ""
+	m.NodeId = 8
+	check("203.0.113.8", 8443)
+}

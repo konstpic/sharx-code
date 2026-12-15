@@ -4,6 +4,7 @@ import { Activity, Copy, FileText, Pencil, Plus, RefreshCw, Scale, Send, Termina
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getJson, postJson } from "@/lib/api";
+import { memberHealth, type LiveMember } from "@/lib/balancerHealth";
 import { copyTextToClipboard } from "@/lib/copyToClipboard";
 import { panel } from "@/lib/paths";
 import { useCan } from "@/lib/rbac";
@@ -46,6 +47,8 @@ type Member = {
   portOverride: number;
   nodeName?: string;
   nodeAddr?: string;
+  backendHost?: string;
+  backendPort?: number;
   nodeStatus?: string;
 };
 
@@ -94,7 +97,6 @@ function DiagLine({ d }: { d: LiveDiag }) {
   );
 }
 
-type LiveMember = { host: string; port: number; up: boolean | null; sessions: number; total: number };
 type LivePool = { id: number; port: number; proto: string; listening: boolean | null; members: LiveMember[] };
 
 type Balancer = {
@@ -523,20 +525,18 @@ export function BalancersPage() {
                               </span>
                             ) : (
                               (p.members ?? []).map((m) => {
-                                const host = m.addressOverride || m.nodeAddr;
-                                const lm = live?.members?.find((x) => x.host === host);
-                                const state = !m.enable || m.nodeStatus === "disabled" ? null : lm ? lm.up : null;
+                                const { host, up, total } = memberHealth(m, p, live?.members);
                                 return (
                                   <span
                                     key={m.nodeId}
                                     className={`inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] px-2 py-1 text-xs ${m.enable ? "text-[var(--fg-muted)]" : "opacity-50"}`}
                                     title={host}
                                   >
-                                    <Dot up={state} />
+                                    <Dot up={up} />
                                     {m.nodeName}
                                     {m.weight !== 1 ? <span className="text-[var(--fg-subtle)]">×{m.weight}</span> : null}
                                     {m.backup ? <span className="text-[var(--fg-subtle)]">{t("pages.balancers.backup", { defaultValue: "backup" })}</span> : null}
-                                    {lm && lm.total > 0 ? <span className="text-[var(--fg-subtle)]">· {lm.total}</span> : null}
+                                    {total > 0 ? <span className="text-[var(--fg-subtle)]">· {total}</span> : null}
                                   </span>
                                 );
                               })

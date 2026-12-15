@@ -428,6 +428,35 @@ func (s *BalancerService) BuildSpec(id int) (spec.Spec, error) {
 	return s.buildSpecFor(b), nil
 }
 
+// balancerBackend is shared by the rendered spec and the panel's live status view.
+// The frontend listen port can differ from the port on the upstream node.
+func balancerBackend(m model.BalancerPoolMember, inboundPort int, meshAddresses map[int]string) (string, int) {
+	host := strings.TrimSpace(m.AddressOverride)
+	if host == "" {
+		host = meshAddresses[m.NodeId]
+		if host == "" {
+			host = m.NodeAddr
+		}
+	}
+	port := m.PortOverride
+	if port == 0 {
+		port = inboundPort
+	}
+	return host, port
+}
+
+// PopulateBackendEndpoints enriches the response without replacing the public
+// address or writing the current Mesh mapping back into manual overrides.
+func (s *BalancerService) PopulateBackendEndpoints(b *model.Balancer) {
+	meshAddresses := meshAddressesForBalancer(b.Id)
+	for _, p := range b.Pools {
+		for i := range p.Members {
+			m := &p.Members[i]
+			m.BackendHost, m.BackendPort = balancerBackend(*m, p.InboundPort, meshAddresses)
+		}
+	}
+}
+
 func (s *BalancerService) buildSpecFor(b *model.Balancer) spec.Spec {
 	out := spec.Spec{Engine: b.Engine, Pools: []spec.Pool{}}
 	meshDisabled := meshPoolDisabled()
@@ -448,17 +477,7 @@ func (s *BalancerService) buildSpecFor(b *model.Balancer) spec.Spec {
 			if !m.Enable || m.NodeStatus == "disabled" || meshDisabled[fmt.Sprint("pool-", p.Id)][fmt.Sprint("node-", m.NodeId)] {
 				continue
 			}
-			host := strings.TrimSpace(m.AddressOverride)
-			if host == "" {
-				host = m.NodeAddr
-				if overlay := meshAddresses[m.NodeId]; overlay != "" {
-					host = overlay
-				}
-			}
-			bport := m.PortOverride
-			if bport == 0 {
-				bport = p.InboundPort
-			}
+			host, bport := balancerBackend(m, p.InboundPort, meshAddresses)
 			if host == "" || bport == 0 {
 				continue
 			}

@@ -44,7 +44,11 @@ type balancerView struct {
 }
 
 func (a *BalancerController) view(b *model.Balancer) balancerView {
-	return balancerView{Balancer: b, Live: a.svc.LiveStatus(b.Id)}
+	live := a.svc.LiveStatus(b.Id)
+	if live != nil && len(b.Pools) > 0 {
+		a.svc.PopulateBackendEndpoints(b)
+	}
+	return balancerView{Balancer: b, Live: live}
 }
 
 func balancerID(c *gin.Context) (int, bool) {

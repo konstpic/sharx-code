@@ -926,6 +926,10 @@ type BalancerPoolMember struct {
 	NodeName   string `json:"nodeName,omitempty" gorm:"-"`
 	NodeAddr   string `json:"nodeAddr,omitempty" gorm:"-"`
 	NodeStatus string `json:"nodeStatus,omitempty" gorm:"-"`
+
+	// Resolved agent endpoint for health and counters. Never persisted.
+	BackendHost string `json:"backendHost,omitempty" gorm:"-"`
+	BackendPort int    `json:"backendPort,omitempty" gorm:"-"`
 }
 
 func (BalancerPoolMember) TableName() string { return "balancer_pool_members" }
