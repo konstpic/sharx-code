@@ -36,6 +36,7 @@ type SubstitutionVars = {
   firstLink: string;
   happEncrypted: string;
   v2raytunEncrypted: string;
+  incyEncrypted: string;
 };
 
 function substitute(template: string, vars: SubstitutionVars): string {
@@ -47,7 +48,8 @@ function substitute(template: string, vars: SubstitutionVars): string {
     .replace(/\{urlJsonEncoded\}/g, vars.urlJsonEncoded)
     .replace(/\{firstLink\}/g, vars.firstLink)
     .replace(/\{happEncrypted\}/g, vars.happEncrypted)
-    .replace(/\{v2raytunEncrypted\}/g, vars.v2raytunEncrypted);
+    .replace(/\{v2raytunEncrypted\}/g, vars.v2raytunEncrypted)
+    .replace(/\{incyEncrypted\}/g, vars.incyEncrypted);
 }
 
 /** Build substitution context for a given block from the public sub payload. */
@@ -56,6 +58,7 @@ function makeSubstitutionVars(opts: {
   subscriptionJsonUrl?: string;
   happEncryptedUrl?: string;
   v2raytunEncryptedUrl?: string;
+  incyEncryptedUrl?: string;
   preferJsonUrl?: boolean;
   app?: AppButton["app"];
   links?: string[];
@@ -73,6 +76,7 @@ function makeSubstitutionVars(opts: {
     firstLink: firstLink ?? "",
     happEncrypted: opts.happEncryptedUrl ?? "",
     v2raytunEncrypted: opts.v2raytunEncryptedUrl ?? "",
+    incyEncrypted: opts.incyEncryptedUrl ?? "",
   };
 }
 
@@ -144,6 +148,18 @@ function renderButtons(
         },
       ];
     }
+    if (button.app === "incy" && vars.incyEncrypted) {
+      return [
+        {
+          id: button.id,
+          label,
+          href: vars.incyEncrypted,
+          iconUrl,
+          platforms: button.platforms,
+          badge: "E2E",
+        },
+      ];
+    }
   }
 
   const template =
@@ -172,6 +188,7 @@ export type AddToAppData = {
   subscriptionJsonUrl?: string;
   happEncryptedUrl?: string;
   v2raytunEncryptedUrl?: string;
+  incyEncryptedUrl?: string;
   links?: string[];
 };
 
@@ -193,6 +210,7 @@ export function resolveAddToAppButtons(block: BlockAddToApp, data: AddToAppData,
         subscriptionJsonUrl: data.subscriptionJsonUrl,
         happEncryptedUrl: data.happEncryptedUrl,
         v2raytunEncryptedUrl: data.v2raytunEncryptedUrl,
+        incyEncryptedUrl: data.incyEncryptedUrl,
         preferJsonUrl: normalized.preferJsonUrl,
         app: b.app,
         links,

@@ -11,6 +11,7 @@ export type LayoutData = {
   subscriptionJsonUrl?: string;
   happEncryptedUrl?: string;
   v2raytunEncryptedUrl?: string;
+  incyEncryptedUrl?: string;
   links?: string[];
   mtProtoLinks?: string[];
   user?: Record<string, unknown>;
@@ -23,6 +24,8 @@ export type ContextOptions = {
   preview?: boolean;
   /** "mobile" | "tablet" | "desktop" while editing, "" on the public page. */
   device?: string;
+  /** Visitor operating system (see lib/subLayout/platform): exposed as `page.platform`. */
+  platform?: string;
   vars?: Record<string, string>;
   branding?: { title?: string; logoUrl?: string; brandText?: string; supportUrl?: string };
   pageUrl?: string;
@@ -88,7 +91,8 @@ export function appDeepLink(app: SubscriptionApp, d: LayoutData): string {
     .replace(/\{urlJsonEncoded\}/g, d.subscriptionJsonUrl ? encodeURIComponent(d.subscriptionJsonUrl) : "")
     .replace(/\{firstLink\}/g, first.trim())
     .replace(/\{happEncrypted\}/g, d.happEncryptedUrl ?? "")
-    .replace(/\{v2raytunEncrypted\}/g, d.v2raytunEncryptedUrl ?? "");
+    .replace(/\{v2raytunEncrypted\}/g, d.v2raytunEncryptedUrl ?? "")
+    .replace(/\{incyEncrypted\}/g, d.incyEncryptedUrl ?? "");
 }
 
 const num = (v: unknown): number => {
@@ -112,6 +116,7 @@ export function buildLayoutContext(d: LayoutData, opts: ContextOptions = {}): Ct
   const dev = d.devices ?? {};
   const items = (dev.items ?? []).map((it, index) => ({
     index,
+    id: num(it.id),
     number: index + 1,
     os: String(it.os ?? ""),
     model: String(it.model ?? ""),
@@ -130,7 +135,7 @@ export function buildLayoutContext(d: LayoutData, opts: ContextOptions = {}): Ct
   if (opts.addToApp) {
     const rendered = resolveAddToAppButtons(
       opts.addToApp,
-      { subscriptionUrl: d.subscriptionUrl, subscriptionJsonUrl: d.subscriptionJsonUrl, happEncryptedUrl: d.happEncryptedUrl, v2raytunEncryptedUrl: d.v2raytunEncryptedUrl, links: d.links },
+      { subscriptionUrl: d.subscriptionUrl, subscriptionJsonUrl: d.subscriptionJsonUrl, happEncryptedUrl: d.happEncryptedUrl, v2raytunEncryptedUrl: d.v2raytunEncryptedUrl, incyEncryptedUrl: d.incyEncryptedUrl, links: d.links },
       d.mtProtoLinks ?? [],
     );
     for (const r of rendered) {
@@ -174,6 +179,7 @@ export function buildLayoutContext(d: LayoutData, opts: ContextOptions = {}): Ct
       pageUrl: d.subscriptionPageUrl ?? d.subscriptionUrl ?? "",
       happUrl: d.happEncryptedUrl ?? "",
       v2raytunUrl: d.v2raytunEncryptedUrl ?? "",
+      incyUrl: d.incyEncryptedUrl ?? "",
     },
     links,
     mtProto,
@@ -181,7 +187,7 @@ export function buildLayoutContext(d: LayoutData, opts: ContextOptions = {}): Ct
     apps: appList,
     app,
     branding: { title: opts.branding?.title ?? "", logoUrl: opts.branding?.logoUrl ?? "", brandText: opts.branding?.brandText ?? "", supportUrl: opts.branding?.supportUrl ?? "" },
-    page: { url: opts.pageUrl ?? d.subscriptionPageUrl ?? "", preview: opts.preview === true, device: opts.device ?? "", lang: opts.lang ?? "en" },
+    page: { url: opts.pageUrl ?? d.subscriptionPageUrl ?? "", preview: opts.preview === true, device: opts.device ?? "", lang: opts.lang ?? "en", platform: opts.platform || "other" },
     vars: opts.vars ?? {},
     tr: dictFor(opts.i18n, opts.lang ?? "en", opts.bundledTr),
     now: Date.now(),
@@ -223,6 +229,7 @@ export const VARIABLE_CATALOG: VariableInfo[] = [
   { path: "subscription.pageUrl", hint: "This page's URL", group: "subscription" },
   { path: "subscription.happUrl", hint: "Encrypted Happ link", group: "subscription" },
   { path: "subscription.v2raytunUrl", hint: "Encrypted v2rayTun link", group: "subscription" },
+  { path: "subscription.incyUrl", hint: "Obfuscated INCY crypt1 link", group: "subscription" },
   { path: "devices.enabled", hint: "Device limit is on", group: "devices" },
   { path: "devices.count", hint: "Devices connected", group: "devices" },
   { path: "devices.max", hint: "Device limit (0 = unlimited)", group: "devices" },
@@ -235,6 +242,7 @@ export const VARIABLE_CATALOG: VariableInfo[] = [
   { path: "branding.title", hint: "Page title", group: "page" },
   { path: "branding.supportUrl", hint: "Support URL", group: "page" },
   { path: "page.lang", hint: "Language of the visitor", group: "page" },
+  { path: "page.platform", hint: "Visitor OS: android, ios, windows, macos, linux or other", group: "page" },
   { path: "now", hint: "Current time", group: "page" },
 ];
 
@@ -253,6 +261,7 @@ export const LIST_ITEM_FIELDS: Record<string, { path: string; hint: string }[]> 
     { path: "number", hint: "Position, from 1" },
   ],
   "devices.items": [
+    { path: "id", hint: "Device id (for delete-device buttons)" },
     { path: "name", hint: "Model · OS" },
     { path: "model", hint: "Device model" },
     { path: "os", hint: "Operating system" },

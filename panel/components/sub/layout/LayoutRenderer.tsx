@@ -18,6 +18,8 @@ import { cleanCss } from "@/lib/subLayout/sanitizeHtml";
 import { evalCondition, evalExpr, parseExpression, renderTemplate, safeUrl, type Ctx } from "@/lib/subLayout/template";
 import type { LNode, LayoutDoc, Motion, OnClick, ParamDef } from "@/lib/subLayout/types";
 import { HtmlEmbed } from "./HtmlEmbed";
+import { panel } from "@/lib/paths";
+import { visitorPlatform } from "@/lib/subLayout/platform";
 import { NodeIcon } from "./icons";
 import { AppsNode } from "./AppsNode";
 import { SceneNode } from "./SceneNode";
@@ -414,6 +416,31 @@ function ButtonView({ node, common, scope }: { node: LNode; common: Record<strin
   );
   const attrs = { className: common.className as string, "data-lnode": common["data-lnode"] as string, "data-ltype": "button", style };
 
+  if (action === "delete-device") {
+    const run = async () => {
+      if (edit || !env.interactive || !value) return;
+      const ok = window.confirm(env.t("pages.publicSub.removeDeviceConfirm", { defaultValue: "Remove this device? It will need to be added again the next time it connects." }));
+      if (!ok) return;
+      try {
+        const res = await fetch(panel("api/public/subscription/device/delete"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "omit",
+          body: JSON.stringify({ subId: env.data.user?.shortUuid ?? "", deviceId: Number(value) }),
+        });
+        const body = (await res.json()) as { success?: boolean; msg?: string };
+        if (!res.ok || !body.success) throw new Error(body.msg || "delete failed");
+        window.location.reload();
+      } catch {
+        window.alert(env.t("pages.publicSub.removeDeviceError", { defaultValue: "Could not remove the device. Please try again." }));
+      }
+    };
+    return (
+      <button type="button" {...attrs} onClick={() => void run()}>
+        {inner}
+      </button>
+    );
+  }
   if (action === "copy") {
     return (
       <button type="button" {...attrs} onClick={() => !edit && env.interactive && value && env.onCopy(value)}>
@@ -487,6 +514,10 @@ export function LayoutRenderer({ doc, data, config, mode = "view", interactive =
   );
 
   const bundledTr = useCatalogLocale(lang);
+  const [platform, setPlatform] = useState("other");
+  useEffect(() => {
+    setPlatform(visitorPlatform());
+  }, []);
   const addToAppBlock = useMemo(() => (config?.blocks ?? []).find((b) => b.kind === "add-to-app" && b.enabled !== false) as BlockAddToApp | undefined, [config?.blocks]);
   const ctx = useMemo(
     () =>
@@ -494,6 +525,7 @@ export function LayoutRenderer({ doc, data, config, mode = "view", interactive =
         lang,
         preview: mode === "edit",
         device,
+        platform,
         vars: doc.vars,
         branding,
         enabledApps: config?.deepLinks?.enabledApps,
@@ -501,7 +533,7 @@ export function LayoutRenderer({ doc, data, config, mode = "view", interactive =
         i18n: doc.i18n,
         bundledTr,
       }), ...context}),
-    [data, lang, mode, device, doc.vars, doc.i18n, bundledTr, branding, config?.deepLinks?.enabledApps, addToAppBlock, context],
+    [data, lang, mode, device, platform, doc.vars, doc.i18n, bundledTr, branding, config?.deepLinks?.enabledApps, addToAppBlock, context],
   );
 
   const [pageState, setPageState] = useState<PageState>({});

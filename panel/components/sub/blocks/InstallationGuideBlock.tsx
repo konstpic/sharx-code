@@ -251,6 +251,7 @@ type DetailProps = {
   onShowQr: (url: string, title: string) => void;
   happEncryptedUrl?: string;
   v2raytunEncryptedUrl?: string;
+  incyEncryptedUrl?: string;
   /** Parsed `tg://proxy…` lines from the subscription (Telemt). */
   tgProxyLinks: string[];
   t: BlockRenderContext["t"];
@@ -678,6 +679,7 @@ function SelectedAppDetail(props: DetailProps) {
     onShowQr,
     happEncryptedUrl,
     v2raytunEncryptedUrl,
+    incyEncryptedUrl,
     tgProxyLinks,
     t,
     stepsView,
@@ -710,6 +712,9 @@ function SelectedAppDetail(props: DetailProps) {
       isEncrypted = true;
     } else if (entry.app === "v2raytun" && v2raytunEncryptedUrl) {
       addHref = v2raytunEncryptedUrl;
+      isEncrypted = true;
+    } else if (entry.app === "incy" && incyEncryptedUrl) {
+      addHref = incyEncryptedUrl;
       isEncrypted = true;
     }
   } else if (isSingBox && !subscriptionJsonUrl) {
@@ -1020,6 +1025,7 @@ type PlatformContentProps = {
   onShowQr: (url: string, title: string) => void;
   happEncryptedUrl?: string;
   v2raytunEncryptedUrl?: string;
+  incyEncryptedUrl?: string;
   mtProtoLinks: string[];
   t: BlockRenderContext["t"];
   appView: AppViewMode;
@@ -1040,6 +1046,7 @@ function PlatformContent(props: PlatformContentProps) {
     onShowQr,
     happEncryptedUrl,
     v2raytunEncryptedUrl,
+    incyEncryptedUrl,
     mtProtoLinks,
     t,
     appView,
@@ -1086,6 +1093,7 @@ function PlatformContent(props: PlatformContentProps) {
           onShowQr={onShowQr}
           happEncryptedUrl={happEncryptedUrl}
           v2raytunEncryptedUrl={v2raytunEncryptedUrl}
+          incyEncryptedUrl={incyEncryptedUrl}
           tgProxyLinks={mtProtoLinks}
           t={t}
           stepsView={stepsView}
@@ -1113,6 +1121,7 @@ type GuideProps = {
   onShowQr: (url: string, title: string) => void;
   happEncryptedUrl?: string;
   v2raytunEncryptedUrl?: string;
+  incyEncryptedUrl?: string;
   t: BlockRenderContext["t"];
   platformView: PlatformViewMode;
   appView: AppViewMode;
@@ -1412,6 +1421,7 @@ export function InstallationGuideBlock({
   const onShowQr = ctx.onShowQr;
   const happEncryptedUrl = data.happEncryptedUrl;
   const v2raytunEncryptedUrl = data.v2raytunEncryptedUrl;
+  const incyEncryptedUrl = data.incyEncryptedUrl;
 
   const { platformView, appView, stepsView } = resolveModes(normalized);
 
@@ -1435,6 +1445,7 @@ export function InstallationGuideBlock({
     onShowQr,
     happEncryptedUrl,
     v2raytunEncryptedUrl,
+    incyEncryptedUrl,
     t,
     platformView,
     appView,

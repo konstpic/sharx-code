@@ -26,6 +26,8 @@ export type PublicSubUser = {
 };
 
 export type PublicSubDevice = {
+  /** Row id in the panel database (used by delete-device buttons). */
+  id?: number;
   os: string;
   model: string;
   osVersion: string;
@@ -56,7 +58,9 @@ export type PublicSubPayload = {
   happEncryptedUrl?: string;
   /** Optional deep-link URL for v2rayTun (v2raytun://crypt/...). */
   v2raytunEncryptedUrl?: string;
-  /** HWID devices of the client (the device id itself is never sent). */
+  /** Optional obfuscated deep-link URL for INCY (incy://crypt1/...). */
+  incyEncryptedUrl?: string;
+  /** HWID devices of the client (the hardware ID string itself is never sent; each row carries only its db id). */
   devices?: PublicSubDevices;
   /**
    * Telemt MTProto share links (tg://proxy?... or tg://webproxy?...) for the HTML page only.
