@@ -29,7 +29,7 @@ type Props = {
 };
 
 const TEMPLATE_HELP =
-  "{url} {urlEncoded} {b64Url} {urlJson} {urlJsonEncoded} {happEncrypted} {v2raytunEncrypted}";
+  "{url} {urlEncoded} {b64Url} {urlJson} {urlJsonEncoded} {happEncrypted} {v2raytunEncrypted} {incyEncrypted}";
 
 export function AddToAppEditor({ block, onChange }: Props) {
   const { t } = useTranslation();

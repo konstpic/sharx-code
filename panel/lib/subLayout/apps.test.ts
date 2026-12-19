@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveAddToAppButtons } from "../addToAppButtons";
-import { buildAppsBlock, defaultAppsProps, readApps } from "./apps";
+import { buildAppsBlock, defaultAppsProps, filterAppsByPlatform, readApps } from "./apps";
 import { newNode } from "./tree";
 
 import { subscriptionUrlForApp } from "../sharxSubpageConfig";
@@ -33,5 +33,19 @@ describe("apps node", () => {
   it("skips disabled apps and returns nothing without a subscription url", () => {
     expect(resolveAddToAppButtons(buildAppsBlock([{ app: "happ", enabled: false }]), { subscriptionUrl: "https://x/y" }, [])).toEqual([]);
     expect(resolveAddToAppButtons(buildAppsBlock([{ app: "happ" }]), {}, [])).toEqual([]);
+  });
+});
+
+describe("filterAppsByPlatform", () => {
+  const list = ["happ", "v2rayng", "shadowrocket", "flclash"].map((app) => ({ app })) as { app: "happ" | "v2rayng" | "shadowrocket" | "flclash" }[];
+  it("keeps apps compatible with the visitor platform", () => {
+    expect(filterAppsByPlatform(list as never, "android").map((a) => a.app)).toEqual(["happ", "v2rayng", "flclash"]);
+    expect(filterAppsByPlatform(list as never, "ios").map((a) => a.app)).toEqual(["happ", "shadowrocket"]);
+    expect(filterAppsByPlatform(list as never, "windows").map((a) => a.app)).toEqual(["happ", "flclash"]);
+  });
+  it("shows everything for other/unknown platforms", () => {
+    expect(filterAppsByPlatform(list as never, "other")).toHaveLength(4);
+    expect(filterAppsByPlatform(list as never, "unknown")).toHaveLength(4);
+    expect(filterAppsByPlatform(list as never, "")).toHaveLength(4);
   });
 });

@@ -76,6 +76,7 @@ func registerPublicSubscriptionRoutes(g *gin.RouterGroup, ss *service.SettingSer
 	pub := g.Group("/panel/api/public")
 	pub.Use(publicSubscriptionRateLimit())
 	pub.GET("/subscription", publicSubscriptionGet(ss))
+	pub.POST("/subscription/device/delete", publicSubscriptionDeviceDelete())
 	pub.GET("/appMeta", publicAppMeta(ss))
 	pub.GET("/pageIcon", publicPageIcon())
 }
@@ -234,6 +235,7 @@ func publicSubscriptionGet(ss *service.SettingService) gin.HandlerFunc {
 					activeDevices++
 				}
 				hwidItems = append(hwidItems, gin.H{
+					"id":          h.Id,
 					"os":          h.DeviceOS,
 					"model":       h.DeviceModel,
 					"osVersion":   h.OSVersion,
@@ -293,10 +295,51 @@ func publicSubscriptionGet(ss *service.SettingService) gin.HandlerFunc {
 		if v2raytunEncrypted, err := crypto.EncryptForV2RayTun(feedURL); err == nil {
 			out["v2raytunEncryptedUrl"] = "v2raytun://crypt/" + v2raytunEncrypted
 		}
+		if incyEncrypted, err := crypto.EncryptForIncy(feedURL); err == nil {
+			out["incyEncryptedUrl"] = "incy://crypt1/" + incyEncrypted
+		}
 		if pageURL != "" && pageURL != feedURL {
 			out["subscriptionPageUrl"] = pageURL
 		}
 
 		c.JSON(http.StatusOK, gin.H{"success": true, "obj": out})
+	}
+}
+
+type publicDeviceDeleteForm struct {
+	SubID    string `json:"subId" form:"subId"`
+	DeviceID int    `json:"deviceId" form:"deviceId"`
+}
+
+// publicSubscriptionDeviceDelete removes a device (HWID) from the subscription owner's client.
+// The device must belong to the client resolved by the subscription id; the HWID string itself
+// is never accepted or returned.
+func publicSubscriptionDeviceDelete() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var form publicDeviceDeleteForm
+		if err := c.ShouldBind(&form); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "msg": "invalid request"})
+			return
+		}
+		subID := strings.TrimSpace(form.SubID)
+		if subID == "" || form.DeviceID <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "msg": "subId and deviceId are required"})
+			return
+		}
+		var client model.ClientEntity
+		if err := database.GetDB().Where("sub_id = ?", subID).First(&client).Error; err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"success": false, "msg": "subscription not found"})
+			return
+		}
+		var hw model.ClientHWID
+		if err := database.GetDB().Where("id = ? AND client_id = ? AND (blocked_at IS NULL OR blocked_at <= 0)", form.DeviceID, client.Id).First(&hw).Error; err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"success": false, "msg": "device not found"})
+			return
+		}
+		if err := (&service.ClientHWIDService{}).RemoveHWID(hw.Id); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "msg": "could not remove device"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"success": true, "msg": "", "obj": nil})
 	}
 }

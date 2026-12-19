@@ -13,6 +13,8 @@ export type AppsProps = {
   showIcon: boolean;
   showBadge: boolean;
   cols?: number;
+  /** Show only apps whose catalog platforms include the visitor's OS (page.platform). */
+  filterByPlatform: boolean;
 };
 
 export const DEFAULT_APP_IDS: SubscriptionApp[] = ["happ", "v2raytun", "hiddify", "clash-meta"];
@@ -56,6 +58,7 @@ export function readApps(props: Record<string, unknown>): AppsProps {
     showIcon: props.showIcon !== false,
     showBadge: props.showBadge !== false,
     cols: Number.isFinite(cols) && cols > 0 ? Math.min(6, Math.floor(cols)) : undefined,
+    filterByPlatform: props.filterByPlatform === true,
   };
 }
 
@@ -77,6 +80,18 @@ export function buildAppsBlock(list: AppsNodeApp[]): BlockAddToApp {
       useEncrypted: a.useEncrypted === true,
     })),
   };
+}
+
+/** Keeps the apps compatible with the visitor's platform; unknown/empty platforms show everything. */
+const KNOWN_PLATFORMS = new Set(["ios", "android", "windows", "macos", "linux"]);
+
+export function filterAppsByPlatform(list: AppsNodeApp[], platform: string): AppsNodeApp[] {
+  const p = (platform || "").toLowerCase();
+  if (!KNOWN_PLATFORMS.has(p)) return list;
+  return list.filter((a) => {
+    const platforms = APP_CATALOG[a.app]?.platforms;
+    return !platforms || platforms.length === 0 || (platforms as readonly string[]).includes(p);
+  });
 }
 
 export type AppsItem = { id: string; label: string; href: string; iconUrl: string; badge: string };

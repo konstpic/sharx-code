@@ -78,7 +78,7 @@ export type AppCatalogEntry = {
   platforms: SupportedPlatform[];
   /** Template used when admin leaves the per-button template empty. */
   deepLinkTemplate: string;
-  /** True when app supports encrypted deeplinks (happEncryptedUrl / v2raytunEncryptedUrl). */
+  /** True when app supports encrypted/obfuscated deeplinks (happEncryptedUrl / v2raytunEncryptedUrl / incyEncryptedUrl). */
   supportsEncrypted: boolean;
   /** Default icon URL; empty string means built-in Smartphone icon. */
   iconUrl: string;
@@ -100,6 +100,7 @@ export type AppCatalogEntry = {
  *   {firstLink}       — first vless/vmess/trojan/ss/vpn:// line (AmneziaVPN)
  *   {happEncrypted}   — server-provided happ://crypt4/... URL
  *   {v2raytunEncrypted}
+ *   {incyEncrypted}   — server-provided incy://crypt1/... URL
  */
 export function subscriptionUrlForApp(app: SubscriptionApp | undefined, url: string, jsonUrl?: string, preferJson = false): string {
   if (jsonUrl && (preferJson || (app && APP_CATALOG[app]?.preferJsonUrl))) return jsonUrl;
@@ -133,7 +134,7 @@ export const APP_CATALOG: Record<SubscriptionApp, AppCatalogEntry> = {
     label: "INCY",
     platforms: ["ios", "android", "windows", "macos", "linux"],
     deepLinkTemplate: "incy://import/{url}",
-    supportsEncrypted: false,
+    supportsEncrypted: true,
     iconUrl: appFaviconUrl("incy.app"),
   },
   v2rayng: {
@@ -618,7 +619,7 @@ export const appButtonSchema = z.object({
   /**
    * Override the deep-link template for this button. Empty → catalog default.
    * Variables: {url} {urlEncoded} {b64Url} {urlJson} {urlJsonEncoded}
-   *            {happEncrypted} {v2raytunEncrypted}
+   *            {happEncrypted} {v2raytunEncrypted} {incyEncrypted}
    */
   deepLinkTemplate: z.string().default(""),
   /**
