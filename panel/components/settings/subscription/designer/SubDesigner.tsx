@@ -7,6 +7,7 @@ import { MOCK_SUB_DATA, type PublicSubPayload } from "@/components/sub/types";
 import { panel } from "@/lib/paths";
 import type { BlockAddToApp, SharxSubpageConfigV2 } from "@/lib/sharxSubpageConfig";
 import { buildLayoutContext } from "@/lib/subLayout/context";
+import { visitorPlatform } from "@/lib/subLayout/platform";
 import { presetDocI18n } from "@/lib/subLayout/presets";
 import { useCatalogLocale } from "@/lib/subLayout/useCatalogLocale";
 import { PAGE_TEMPLATES, type PageTemplate } from "@/lib/subLayout/templates";
@@ -118,7 +119,7 @@ export function SubDesigner({ config: config0, onClose, onSave, onChange }: Prop
   const bundledTr = useCatalogLocale(lang);
   const addToAppBlock = useMemo(() => config.blocks.find((b) => b.kind === "add-to-app" && b.enabled !== false) as BlockAddToApp | undefined, [config.blocks]);
   const ctx = useMemo(
-    () => buildLayoutContext(data as never, { lang, preview: true, device, vars: doc.vars, branding, enabledApps: config.deepLinks?.enabledApps, addToApp: addToAppBlock, i18n: doc.i18n, bundledTr }),
+    () => buildLayoutContext(data as never, { lang, preview: true, device, platform: visitorPlatform(), vars: doc.vars, branding, enabledApps: config.deepLinks?.enabledApps, addToApp: addToAppBlock, i18n: doc.i18n, bundledTr }),
     [data, lang, device, doc.vars, doc.i18n, bundledTr, branding, config.deepLinks?.enabledApps, addToAppBlock],
   );
 

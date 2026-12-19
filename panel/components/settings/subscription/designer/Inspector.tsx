@@ -243,8 +243,8 @@ function ContentSection({ node, doc, ctx, lang, d, setProps, str, commit }: { no
           <Row label={d("c.action", "Action")}>
             <Pick
               value={action}
-              onChange={(v) => setProps({ action: v, value: v === "deeplink" ? "happ" : str("value") })}
-              options={[{ id: "link", label: d("act.link", "Open a link") }, { id: "copy", label: d("act.copy", "Copy text") }, { id: "qr", label: d("act.qr", "Show a QR code") }, { id: "deeplink", label: d("act.deeplink", "Add to an app") }, { id: "toggle", label: d("act.toggle", "Toggle a state (state.<key>)") }]}
+              onChange={(v) => setProps({ action: v, value: v === "deeplink" ? "happ" : v === "delete-device" ? "{{ item.id }}" : str("value") })}
+              options={[{ id: "link", label: d("act.link", "Open a link") }, { id: "copy", label: d("act.copy", "Copy text") }, { id: "qr", label: d("act.qr", "Show a QR code") }, { id: "deeplink", label: d("act.deeplink", "Add to an app") }, { id: "toggle", label: d("act.toggle", "Toggle a state (state.<key>)") }, { id: "delete-device", label: d("act.deleteDevice", "Delete a device") }]}
             />
           </Row>
           {action === "deeplink" ? (
@@ -252,7 +252,7 @@ function ContentSection({ node, doc, ctx, lang, d, setProps, str, commit }: { no
               <AppPick value={str("value") || "happ"} onChange={(v) => setProps({ value: v })} />
             </Row>
           ) : (
-            T(action === "link" ? d("c.url", "URL") : action === "toggle" ? d("st.key", "State key") : d("c.value", "Text"), "value", { placeholder: action === "link" ? "https://…" : action === "toggle" ? "faq1" : "{{ subscription.url }}" })
+            T(action === "link" ? d("c.url", "URL") : action === "toggle" ? d("st.key", "State key") : action === "delete-device" ? d("c.deviceId", "Device id") : d("c.value", "Text"), "value", { placeholder: action === "link" ? "https://…" : action === "toggle" ? "faq1" : action === "delete-device" ? "{{ item.id }}" : "{{ subscription.url }}" })
           )}
           <Row label={d("c.variant", "Style")}>
             <Seg value={String(P.variant ?? "solid")} onChange={(v) => setProps({ variant: v })} items={[{ id: "solid", label: d("v.solid", "Solid") }, { id: "outline", label: d("v.outline", "Outline") }, { id: "ghost", label: d("v.ghost", "Ghost") }]} />

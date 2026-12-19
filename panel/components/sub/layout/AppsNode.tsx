@@ -2,7 +2,7 @@
 
 import { useMemo, type CSSProperties } from "react";
 import { resolveMtProtoLinks, type PublicSubPayload } from "../types";
-import { readApps, resolveNodeApps, type AppsItem } from "@/lib/subLayout/apps";
+import { filterAppsByPlatform, readApps, resolveNodeApps, type AppsItem } from "@/lib/subLayout/apps";
 import { safeUrl, type Ctx } from "@/lib/subLayout/template";
 import { NodeIcon } from "./icons";
 
@@ -35,10 +35,11 @@ function AppIcon({ item, size }: { item: AppsItem; size: number }) {
 /** Hand-picked (or config-mirrored) app buttons with real per-client deep links. */
 export function AppsNode({ props, scope, data, edit, interactive, emptyLabel, common, css }: Props) {
   const p = useMemo(() => readApps(props), [props]);
-  const items = useMemo(
-    () => resolveNodeApps(p, { subscriptionUrl: data.subscriptionUrl, subscriptionJsonUrl: data.subscriptionJsonUrl, happEncryptedUrl: data.happEncryptedUrl, v2raytunEncryptedUrl: data.v2raytunEncryptedUrl, links: data.links }, resolveMtProtoLinks(data), scope.apps),
-    [p, data, scope.apps],
-  );
+  const platform = String((scope.page as Record<string, unknown> | undefined)?.platform ?? "");
+  const items = useMemo(() => {
+    const shown = !edit && p.source === "manual" && p.filterByPlatform ? { ...p, apps: filterAppsByPlatform(p.apps, platform) } : p;
+    return resolveNodeApps(shown, { subscriptionUrl: data.subscriptionUrl, subscriptionJsonUrl: data.subscriptionJsonUrl, happEncryptedUrl: data.happEncryptedUrl, v2raytunEncryptedUrl: data.v2raytunEncryptedUrl, incyEncryptedUrl: data.incyEncryptedUrl, links: data.links }, resolveMtProtoLinks(data), scope.apps);
+  }, [p, platform, data, scope.apps]);
 
   if (items.length === 0) {
     if (!edit) return null;

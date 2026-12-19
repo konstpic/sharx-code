@@ -113,6 +113,9 @@ export function AppsInspector({ nodeId, props, ctx, d, setProps }: Props) {
         ) : null}
         <Check checked={p.showIcon} onChange={(v) => setProps({ showIcon: v })} label={d("apps.showIcon", "Show app icons")} />
         <Check checked={p.showBadge} onChange={(v) => setProps({ showBadge: v })} label={d("apps.showBadge", "Show the E2E badge")} />
+        {p.source === "manual" ? (
+          <Check checked={p.filterByPlatform} onChange={(v) => setProps({ filterByPlatform: v })} label={d("apps.platformFilter", "Show only apps for the visitor's OS (page.platform)")} />
+        ) : null}
       </Section>
     </>
   );

@@ -244,11 +244,11 @@ export interface LayoutDoc {
 
 export type TextProps = { text: string; tag?: "p" | "span" | "h1" | "h2" | "h3" | "h4" };
 export type ImageProps = { src: string; alt?: string; fit?: "cover" | "contain" | "fill" };
-export type ButtonAction = "link" | "copy" | "qr" | "deeplink" | "toggle";
+export type ButtonAction = "link" | "copy" | "qr" | "deeplink" | "toggle" | "delete-device";
 export type ButtonProps = {
   label: string;
   action?: ButtonAction;
-  /** link: URL, copy / qr: the text, deeplink: app id (see APP_CATALOG). */
+  /** link: URL, copy / qr: the text, deeplink: app id (see APP_CATALOG), delete-device: device id (`{{ item.id }}`). */
   value?: string;
   variant?: "solid" | "outline" | "ghost";
   newTab?: boolean;
