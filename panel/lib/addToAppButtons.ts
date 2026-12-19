@@ -156,7 +156,7 @@ function renderButtons(
           href: vars.incyEncrypted,
           iconUrl,
           platforms: button.platforms,
-          badge: "E2E",
+          badge: "crypt1",
         },
       ];
     }

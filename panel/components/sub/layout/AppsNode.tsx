@@ -39,7 +39,7 @@ export function AppsNode({ props, scope, data, edit, interactive, emptyLabel, co
   const items = useMemo(() => {
     const shown = !edit && p.source === "manual" && p.filterByPlatform ? { ...p, apps: filterAppsByPlatform(p.apps, platform) } : p;
     return resolveNodeApps(shown, { subscriptionUrl: data.subscriptionUrl, subscriptionJsonUrl: data.subscriptionJsonUrl, happEncryptedUrl: data.happEncryptedUrl, v2raytunEncryptedUrl: data.v2raytunEncryptedUrl, incyEncryptedUrl: data.incyEncryptedUrl, links: data.links }, resolveMtProtoLinks(data), scope.apps);
-  }, [p, platform, data, scope.apps]);
+  }, [p, platform, data, scope.apps, edit]);
 
   if (items.length === 0) {
     if (!edit) return null;

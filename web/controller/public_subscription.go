@@ -326,18 +326,18 @@ func publicSubscriptionDeviceDelete() gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"success": false, "msg": "subId and deviceId are required"})
 			return
 		}
-		var client model.ClientEntity
-		if err := database.GetDB().Where("sub_id = ?", subID).First(&client).Error; err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"success": false, "msg": "subscription not found"})
-			return
-		}
-		var hw model.ClientHWID
-		if err := database.GetDB().Where("id = ? AND client_id = ? AND (blocked_at IS NULL OR blocked_at <= 0)", form.DeviceID, client.Id).First(&hw).Error; err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"success": false, "msg": "device not found"})
-			return
-		}
-		if err := (&service.ClientHWIDService{}).RemoveHWID(hw.Id); err != nil {
+		db := database.GetDB()
+		// Match the first client used by publicSubscriptionGet and enforce the block
+		// at deletion time, even if an administrator just changed it.
+		owner := db.Model(&model.ClientEntity{}).Select("id").Where("sub_id = ?", subID).Order("id").Limit(1)
+		result := db.Where("id = ? AND client_id = (?) AND (blocked_at IS NULL OR blocked_at <= 0)", form.DeviceID, owner).
+			Delete(&model.ClientHWID{})
+		if result.Error != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "msg": "could not remove device"})
+			return
+		}
+		if result.RowsAffected == 0 {
+			c.JSON(http.StatusNotFound, gin.H{"success": false, "msg": "device not found"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"success": true, "msg": "", "obj": nil})

@@ -275,7 +275,7 @@ function resolveStepActions(
     downloadUrl?: string;
     showDeeplinks: boolean;
     addHref: string;
-    isEncrypted: boolean;
+    linkBadge?: string;
     subscriptionUrl: string;
     onCopyLink: (url: string) => void;
     t: BlockRenderContext["t"];
@@ -312,7 +312,7 @@ function resolveStepActions(
         href: opts.addHref,
         icon: <Zap className="size-3.5" />,
         primary: true,
-        badge: opts.isEncrypted ? "E2E" : undefined,
+        badge: opts.linkBadge,
       };
     }
     if (i === 1 && opts.step1DownloadConf) {
@@ -702,20 +702,19 @@ function SelectedAppDetail(props: DetailProps) {
     firstLink,
   };
   let addHref = isAmneziaWg ? "" : expandTemplate(deepLinkTemplate, templateVars);
-  let isEncrypted = false;
+  let linkBadge: string | undefined;
   if (entry.app === "telegram") {
     addHref = isTelegramMulti ? "" : tgProxyLinks[0] ?? "";
-    isEncrypted = false;
   } else if (entry.useEncrypted && supportsEncrypted) {
     if (entry.app === "happ" && happEncryptedUrl) {
       addHref = happEncryptedUrl;
-      isEncrypted = true;
+      linkBadge = "E2E";
     } else if (entry.app === "v2raytun" && v2raytunEncryptedUrl) {
       addHref = v2raytunEncryptedUrl;
-      isEncrypted = true;
+      linkBadge = "E2E";
     } else if (entry.app === "incy" && incyEncryptedUrl) {
       addHref = incyEncryptedUrl;
-      isEncrypted = true;
+      linkBadge = "crypt1";
     }
   } else if (isSingBox && !subscriptionJsonUrl) {
     addHref = "";
@@ -750,7 +749,7 @@ function SelectedAppDetail(props: DetailProps) {
     downloadUrl: entry.downloadUrl,
     showDeeplinks: effectiveShowDeeplinks,
     addHref,
-    isEncrypted,
+    linkBadge,
     subscriptionUrl,
     onCopyLink,
     t,
@@ -830,9 +829,9 @@ function SelectedAppDetail(props: DetailProps) {
           )}
         </span>
         <span className="text-sm font-semibold text-[var(--sub-fg-strong,#fff)]">{label}</span>
-        {isEncrypted ? (
+        {linkBadge ? (
           <span className="rounded-full border border-[color-mix(in_oklab,var(--sub-accent)_35%,transparent)] bg-[var(--sub-accent-soft,rgba(34,211,238,0.14))] px-1.5 py-[1px] text-[9px] font-semibold tracking-wider text-[var(--sub-accent,#22d3ee)]">
-            E2E
+            {linkBadge}
           </span>
         ) : null}
       </div>
