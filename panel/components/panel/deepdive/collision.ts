@@ -49,6 +49,17 @@ export function resolveCircle(pos: THREE.Vector3, r: number, boxes: Box[]): bool
   return hit;
 }
 
+/** Never let a single movement step reach the far face of a barrier.
+ * Resolving each small displacement preserves sliding along walls. */
+export function moveCircle(pos: THREE.Vector3, dx: number, dz: number, radius: number, boxes: Box[]) {
+  const steps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / (radius * 0.5)));
+  for (let i = 0; i < steps; i++) {
+    pos.x += dx / steps;
+    pos.z += dz / steps;
+    resolveCircle(pos, radius, boxes);
+  }
+}
+
 export function pointInBoxes(x: number, z: number, boxes: Box[], pad = 0, ignoreLow = false): Box | null {
   for (const b of boxes) {
     if (!b.active || (ignoreLow && b.lowCover)) continue;

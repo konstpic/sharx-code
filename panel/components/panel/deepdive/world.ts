@@ -178,6 +178,7 @@ export class Door {
 
   setOpen(o: boolean) {
     this.open = o;
+    if (!o) this.box.active = true;
   }
 
   snap(o: boolean) {
@@ -188,7 +189,7 @@ export class Door {
 
   private apply() {
     this.shutter.position.y = WALL_H / 2 - (WALL_H + 0.15) * this.t;
-    this.box.active = this.t < 0.85;
+    this.box.active = !this.open || this.t < 0.85;
     this.strip.color.set(this.open ? 0x4ade80 : 0xff3355).multiplyScalar(2.4 + Math.sin(this.tt * 6) * 0.3 * (this.open ? 0 : 1));
   }
 

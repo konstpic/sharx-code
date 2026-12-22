@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { PLAYER, BUFFS, BuffId, PlayerStats, baseStats } from "./config";
-import { resolveCircle } from "./collision";
+import { moveCircle } from "./collision";
 import { buildSupportDrone } from "./models";
 import { HeroModel } from "./hero";
 import { clamp, damp, TAU } from "./util";
@@ -196,9 +196,7 @@ export class Player {
         g.fovKick = 1;
       }
     }
-    this.pos.x += this.vel.x * dt;
-    this.pos.z += this.vel.z * dt;
-    resolveCircle(this.pos, this.radius, g.world.colliders);
+    moveCircle(this.pos, this.vel.x * dt, this.vel.z * dt, this.radius, g.world.colliders);
     this.model.root.position.copy(this.pos);
 
     // shooting
