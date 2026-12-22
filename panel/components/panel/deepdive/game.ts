@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { BUFF_IDS, BuffId, ENCOUNTERS, ENEMY, EnemyType, UPGRADES, Upgrade, WaveDef } from "./config";
-import { pointInBoxes } from "./collision";
+import { pointInBoxes, spawnPosition } from "./collision";
 import { Input, detectTouchDevice } from "./input";
 import { TouchControls } from "./touch";
 import { Player } from "./player";
@@ -276,6 +276,11 @@ export class Game {
   /* ------------------------------ enemies / combat API ------------------------------ */
 
   spawnEnemy(type: EnemyType, x: number, z: number, enc: Encounter | null, opts?: { shooter?: boolean; hp?: number }): Enemy {
+    const room = enc?.room ?? this.world.room("start");
+    const pos = spawnPosition(room.inner, this.world.colliders, ENEMY[type].radius, x, z);
+    if (!pos) throw new Error("No playable floor in " + room.def.id);
+    x = pos.x;
+    z = pos.z;
     let e: Enemy;
     switch (type) {
       case "sniffer":

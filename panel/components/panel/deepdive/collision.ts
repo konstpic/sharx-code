@@ -87,3 +87,33 @@ export function segmentFirstHit(ax: number, az: number, bx: number, bz: number, 
   }
   return best;
 }
+
+/** Project into the encounter room before constructing the model, effects or physics body. */
+export function spawnPosition(room: Omit<Box, "active">, boxes: Box[], radius: number, x: number, z: number) {
+  // Keep the entire arrival ring and the enemy's collision circle on the floor.
+  const inset = Math.max(2.6, radius + 0.1);
+  const pad = radius + 0.1;
+  const left = room.minX + inset, right = room.maxX - inset;
+  const top = room.minZ + inset, bottom = room.maxZ - inset;
+  if (left > right || top > bottom) return null;
+  x = Math.max(left, Math.min(right, x));
+  z = Math.max(top, Math.min(bottom, z));
+  if (!pointInBoxes(x, z, boxes, pad)) return { x, z };
+
+  // With rectangular obstacles the nearest free point lies on a projected
+  // face or an intersection of faces. No further random retries are needed.
+  const xs = new Set([x, left, right]), zs = new Set([z, top, bottom]);
+  for (const b of boxes) {
+    if (!b.active) continue;
+    for (const v of [b.minX - pad, b.maxX + pad]) if (v >= left && v <= right) xs.add(v);
+    for (const v of [b.minZ - pad, b.maxZ + pad]) if (v >= top && v <= bottom) zs.add(v);
+  }
+  let best = null, distance = Infinity;
+  for (const px of xs) for (const pz of zs) {
+    const d = (px - x) ** 2 + (pz - z) ** 2;
+    if (d >= distance || pointInBoxes(px, pz, boxes, pad)) continue;
+    best = { x: px, z: pz };
+    distance = d;
+  }
+  return best;
+}
