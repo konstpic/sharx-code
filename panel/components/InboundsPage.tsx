@@ -4190,6 +4190,14 @@ export function InboundsPage() {
                             {t("pages.inbounds.xhttpAddHeader", { defaultValue: "Add" })}
                           </Button>
                         </div>
+                        <label className="mb-2 flex items-center gap-2 text-xs">
+                          <input type="checkbox" checked={form.streamForm.xhttpShareHeaders}
+                            onChange={e => setStreamFormField("xhttpShareHeaders", e.target.checked)} />
+                          {t("pages.inbounds.xhttpShareHeaders", { defaultValue: "Include request headers in XHTTP share links" })}
+                        </label>
+                        <p className="mb-2 text-xs text-[var(--fg-muted)]">
+                          {t("pages.inbounds.xhttpShareHint", { defaultValue: "Subscribers can read these values. Never enter secrets. Xray JSON subscriptions already include headers. Set Host separately." })}
+                        </p>
                         <div className="space-y-2">
                           {form.streamForm.xhttpHeaders.map((row, index) => (
                             <div key={index} className="flex gap-2">

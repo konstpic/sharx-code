@@ -88,6 +88,7 @@ function serverLayout(raw: Rec, protocol: string): { base: Path; user: Path } {
     const flat = typeof st.address === "string" && !Array.isArray(st.servers);
     return flat ? { base: ["settings"], user: ["settings"] } : { base: ["settings", "servers", 0], user: ["settings", "servers", 0] };
   }
+  if (typeof st.address === "string" && !Array.isArray(st.servers)) return { base: ["settings"], user: ["settings"] };
   return { base: ["settings", "servers", 0], user: ["settings", "servers", 0, "users", 0] };
 }
 
@@ -104,6 +105,7 @@ export function OutboundEditor({ raw, onRaw, protocol, readOnly, t, otherOutboun
   }
 
   if (protocol === "freedom") {
+    const rulesField = Array.isArray(st.firewall) ? "firewall" : "finalRules";
     const frag = isRec(st.fragment) ? st.fragment : null;
     return (
       <div className="space-y-4">
@@ -127,9 +129,9 @@ export function OutboundEditor({ raw, onRaw, protocol, readOnly, t, otherOutboun
           disabled={readOnly}
           onChange={(on) => set(["settings", "fragment"], on ? { packets: "tlshello", length: "100-200", interval: "10-20" } : undefined)}
         />
-        <Disclosure label="finalRules (JSON)">
-          <JsonArea value={st.finalRules} disabled={readOnly} placeholder='[{"action":"block","ip":["geoip:private"],"delay":"1-3","logLevel":"warning"}]'
-            onCommit={v => set(["settings", "finalRules"], v)} />
+        <Disclosure label={rulesField + " (JSON)"}>
+          <JsonArea value={st[rulesField]} disabled={readOnly} placeholder='[{"action":"block","ip":["geoip:private"],"delay":"1-3","logLevel":"warning"}]'
+            onCommit={v => set(["settings", rulesField], v)} />
         </Disclosure>
         {frag ? (
           <FieldGrid>
@@ -253,6 +255,8 @@ function ProxyOutbound({
   otherOutboundTags: string[];
 }) {
   const { base, user } = serverLayout(raw, protocol);
+  const nativeMux = getPath(raw, ["settings", "multiplex"]);
+  const hasNativeMux = (protocol === "vmess" || protocol === "vless") && isRec(nativeMux);
   const set = (path: Path, value: unknown) => onRaw(setPath(raw, path, value));
   const setStr = (path: Path, v: string) => set(path, v === "" ? undefined : v);
   const at = (p: Path, k: string) => [...p, k] as Path;
@@ -448,14 +452,21 @@ function ProxyOutbound({
             disabled={readOnly}
             onChange={(on) => set(["streamSettings", "sockopt", "tcpFastOpen"], on ? true : undefined)}
           />
-          <ToggleRow
+          {hasNativeMux ? (
+            <Field label="settings.multiplex">
+              <JsonArea value={nativeMux} disabled={readOnly} onCommit={v => {
+                const next = setPath(raw, ["settings", "multiplex"], v);
+                onRaw(setPath(next, ["mux"], undefined));
+              }} />
+            </Field>
+          ) : <ToggleRow
             label={tr("obMux", "Multiplexing (mux)")}
             hint={tr("obMuxHint", "Carries several connections over one. Not compatible with XTLS flow.")}
             checked={getPath(raw, ["mux", "enabled"]) === true}
             disabled={readOnly}
             onChange={(on) => set(["mux"], on ? { enabled: true, concurrency: 8 } : undefined)}
-          />
-          {getPath(raw, ["mux", "enabled"]) === true ? (
+          />}
+          {!hasNativeMux && getPath(raw, ["mux", "enabled"]) === true ? (
             <FieldGrid>
               <Field label="concurrency">
                 <NumberField value={getPath(raw, ["mux", "concurrency"])} min={-1} disabled={readOnly} onChange={(v) => set(["mux", "concurrency"], v)} />

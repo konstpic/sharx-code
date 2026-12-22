@@ -457,6 +457,9 @@ func (s *SubJsonService) streamData(stream string) map[string]any {
 		}
 	}
 	delete(streamSettings, "sockopt")
+	if xh, ok := streamSettings["xhttpSettings"].(map[string]any); ok {
+		delete(xh, "shareHeaders")
+	}
 
 	if s.fragment != "" {
 		streamSettings["sockopt"] = json_util.RawMessage(`{"dialerProxy": "fragment", "tcpKeepAliveIdle": 100, "tcpMptcp": true, "penetrate": true}`)
@@ -532,6 +535,9 @@ func (s *SubJsonService) genVnext(inbound *model.Inbound, streamSettings json_ut
 		"address": inbound.Listen, "port": inbound.Port, "id": client.ID, "email": client.Email, "security": client.Security,
 	}
 
+	if native := xray.NativeMultiplex(outbound.Mux); native != nil {
+		outbound.Settings["multiplex"] = native
+	}
 	result, _ := json.MarshalIndent(outbound, "", "  ")
 	return result
 }
@@ -578,6 +584,9 @@ func (s *SubJsonService) genVless(inbound *model.Inbound, streamSettings json_ut
 	}
 
 	outbound.Settings = settings
+	if native := xray.NativeMultiplex(outbound.Mux); native != nil {
+		outbound.Settings["multiplex"] = native
+	}
 	result, _ := json.MarshalIndent(outbound, "", "  ")
 	return result
 }

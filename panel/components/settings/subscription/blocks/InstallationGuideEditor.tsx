@@ -1,5 +1,9 @@
 "use client";
 
+import { AppLogoField } from "../AppLogoField";
+
+import { CustomAppPreview } from "../CustomAppPreview";
+
 import {
   ArrowDown,
   ArrowUp,
@@ -297,7 +301,7 @@ function PlatformGroupCard({
 
   const setApps = (apps: InstallationAppEntry[]) => onChange({ apps });
   const addApp = (app: SubscriptionApp) => {
-    if (group.apps.some((e) => e.app === app)) return;
+    if (app !== "custom" && group.apps.some((e) => e.app === app)) return;
     setApps([...group.apps, { app, enabled: true, label: "", downloadUrl: "", steps: [], deepLinkTemplate: "", useEncrypted: APP_CATALOG[app]?.supportsEncrypted === true }]);
   };
   const removeAppAt = (i: number) => setApps(group.apps.filter((_, j) => j !== i));
@@ -316,13 +320,15 @@ function PlatformGroupCard({
 
   const usedApps = new Set(group.apps.map((e) => e.app));
   const platformApps = subscriptionApps.filter((app) => {
-    if (app === "custom") return false;
+    if (app === "custom") return true;
     if (usedApps.has(app)) return false;
     return APP_CATALOG[app]?.platforms.includes(group.platform);
   });
   const [newApp, setNewApp] = useState<SubscriptionApp>(
     (platformApps[0] ?? "custom") as SubscriptionApp,
   );
+
+  const selectedApp = platformApps.includes(newApp) ? newApp : platformApps[0] ?? "custom";
 
   return (
     <li className="rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)]">
@@ -412,13 +418,13 @@ function PlatformGroupCard({
                 </div>
                 <SelectNative
                   inputSize="sm"
-                  value={newApp}
+                  value={selectedApp}
                   onChange={(e) => setNewApp(e.target.value as SubscriptionApp)}
                   className="max-w-[12rem]"
                 >
                   {platformApps.map((app) => (
                     <option key={app} value={app}>
-                      {APP_CATALOG[app]?.label ?? app}
+                      {app === "custom" ? t("subBuilder.customApps.title", { defaultValue: "Custom app" }) : APP_CATALOG[app]?.label ?? app}
                     </option>
                   ))}
                 </SelectNative>
@@ -426,7 +432,7 @@ function PlatformGroupCard({
                   type="button"
                   variant="secondary"
                   className="!h-7 !px-2.5 !text-[11px]"
-                  onClick={() => addApp(newApp)}
+                  onClick={() => addApp(selectedApp)}
                 >
                   <Plus size={12} />
                   {t("add", { defaultValue: "Add" })}
@@ -458,7 +464,7 @@ function AppEntryCard({
   onMoveDown?: () => void;
 }) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(entry.app === "custom" && !entry.label);
   const catalog = APP_CATALOG[entry.app];
   const label = entry.label?.trim() || catalog?.label || entry.app;
 
@@ -550,6 +556,7 @@ function AppEntryCard({
             </label>
           </div>
 
+          <AppLogoField value={entry.iconUrl} fallback={catalog?.iconUrl} onChange={(iconUrl) => onChange({ iconUrl })} />
           <label className="block">
             <span className="mb-0.5 block text-[10px] font-medium uppercase tracking-wide text-[var(--fg-subtle)]">
               {t("subBuilder.install.deepLinkTemplate", {
@@ -563,6 +570,7 @@ function AppEntryCard({
             />
           </label>
 
+          {entry.app === "custom" && <CustomAppPreview template={entry.deepLinkTemplate} />}
           {catalog?.supportsEncrypted ? (
             <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm text-[var(--fg)]">
               <span className="min-w-0">

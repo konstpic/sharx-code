@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/goccy/go-json"
+	"golang.org/x/net/http/httpguts"
 
 	"github.com/konstpic/sharx-code/v2/database"
 	"github.com/konstpic/sharx-code/v2/database/model"
@@ -1413,6 +1414,27 @@ var xhttpStringExtras = []string{
 // placement and keys, uplink chunk size) into dst. Unset fields are skipped, so links of inbounds that do not use them
 // stay byte-for-byte the same.
 func applyXhttpTransportExtras(xhttp map[string]any, dst map[string]any) {
+	// Existing profiles keep their original share links unless explicitly opted in.
+	if xhttp["shareHeaders"] == true {
+		headers, _ := xhttp["headers"].(map[string]any)
+		out := make(map[string]string)
+		for name, value := range headers {
+			v, ok := value.(string)
+			if !ok || !httpguts.ValidHeaderFieldName(name) || !httpguts.ValidHeaderFieldValue(v) || strings.TrimSpace(v) == "" {
+				continue
+			}
+			key := strings.ToLower(name)
+			switch key {
+			case "host", "authorization", "proxy-authorization", "cookie", "set-cookie", "connection", "content-length", "transfer-encoding", "upgrade", "te", "trailer", "proxy-connection", "keep-alive", "x-api-key", "x-auth-token":
+				continue
+			}
+			out[name] = v
+		}
+		if len(out) > 0 {
+			dst["headers"] = out
+		}
+	}
+
 	// Inbounds saved by older panels hold the legacy session* names, which the core ignores: map them to sessionID*.
 	for legacy, current := range map[string]string{"sessionPlacement": "sessionIDPlacement", "sessionKey": "sessionIDKey"} {
 		if v, ok := xhttp[legacy].(string); ok && strings.TrimSpace(v) != "" {

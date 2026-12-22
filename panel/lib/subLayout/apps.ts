@@ -2,7 +2,7 @@ import { resolveAddToAppButtons, type AddToAppData } from "../addToAppButtons";
 import { APP_CATALOG, subscriptionApps, type BlockAddToApp, type SubscriptionApp } from "../sharxSubpageConfig";
 
 /** One hand-picked app of an `apps` node (an AppButton without the block bookkeeping). */
-export type AppsNodeApp = { app: SubscriptionApp; label?: string; iconUrl?: string; deepLinkTemplate?: string; useEncrypted?: boolean; enabled?: boolean };
+export type AppsNodeApp = { id?: string; app: SubscriptionApp; label?: string; iconUrl?: string; deepLinkTemplate?: string; useEncrypted?: boolean; enabled?: boolean };
 export type AppsView = "buttons" | "tiles" | "list";
 export type AppsVariant = "solid" | "outline" | "ghost";
 export type AppsProps = {
@@ -38,10 +38,15 @@ export function readApps(props: Record<string, unknown>): AppsProps {
   for (const raw of Array.isArray(props.apps) ? props.apps : []) {
     if (!raw || typeof raw !== "object") continue;
     const r = raw as Record<string, unknown>;
-    if (!isKnownApp(r.app) || seen.has(r.app)) continue;
-    seen.add(r.app);
+    if (!isKnownApp(r.app)) continue;
+    const custom = r.app === "custom";
+    let key = custom ? str(r.id) ?? `custom-${apps.length}` : r.app;
+    if (!custom && seen.has(key)) continue;
+    while (seen.has(key)) key += "-copy";
+    seen.add(key);
     apps.push({
       app: r.app,
+      ...(custom ? { id: key } : {}),
       label: str(r.label),
       iconUrl: str(r.iconUrl),
       deepLinkTemplate: str(r.deepLinkTemplate),
@@ -70,7 +75,7 @@ export function buildAppsBlock(list: AppsNodeApp[]): BlockAddToApp {
     kind: "add-to-app",
     preferJsonUrl: false,
     buttons: list.map((a, i) => ({
-      id: `apps-${i}-${a.app}`,
+      id: a.id ?? `apps-${i}-${a.app}`,
       app: a.app,
       enabled: a.enabled !== false,
       label: a.label ?? "",

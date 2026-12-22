@@ -108,7 +108,7 @@ if [ -n "$TELEMT_ARCH_DL" ]; then
 fi
 
 # AmneziaWG-go + awg (userspace sidecar; build from source — no release tarball).
-AMNEZIAWG_GO_REF="${AMNEZIAWG_GO_REF:-v3.1.20261116}"
+AMNEZIAWG_GO_REF="${AMNEZIAWG_GO_REF:-v3.1.20261221}"
 AMNEZIAWG_TOOLS_REF="${AMNEZIAWG_TOOLS_REF:-v3.1.20260812}"
 if command -v git >/dev/null 2>&1 && command -v make >/dev/null 2>&1; then
     echo "DockerInit: building amneziawg-go (${AMNEZIAWG_GO_REF})..."
@@ -119,7 +119,8 @@ if command -v git >/dev/null 2>&1 && command -v make >/dev/null 2>&1; then
         && chmod +x build/bin/amneziawg-go; then
         echo "DockerInit: amneziawg-go -> build/bin/amneziawg-go"
     else
-        echo "DockerInit: WARNING — amneziawg-go build failed (AmneziaWG sidecar unavailable)"
+        echo "DockerInit: ERROR — amneziawg-go build failed" >&2
+        exit 1
     fi
     rm -rf "${AWG_GO_TMP}"
 

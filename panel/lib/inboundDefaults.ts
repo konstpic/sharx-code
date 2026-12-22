@@ -1105,6 +1105,7 @@ export type StreamFormState = {
   xhttpPath: string;
   xhttpHost: string;
   xhttpHeaders: XhttpHeaderRow[];
+  xhttpShareHeaders: boolean;
   xhttpScMaxBufferedPosts: number;
   xhttpScMaxEachPostBytes: string;
   xhttpScStreamUpServerSecs: string;
@@ -1248,6 +1249,7 @@ export function defaultStreamForm(): StreamFormState {
     xhttpPath: "/",
     xhttpHost: "",
     xhttpHeaders: [],
+    xhttpShareHeaders: false,
     xhttpScMaxBufferedPosts: 30,
     xhttpScMaxEachPostBytes: "1000000",
     xhttpScStreamUpServerSecs: "20-80",
@@ -1946,6 +1948,7 @@ export function parseStreamSettingsToForm(
           base.xhttpH2Params = xh.h2Params as Record<string, unknown>;
         }
         base.xhttpHeaders = xhttpHeadersFromXrayJson(xh.headers);
+        base.xhttpShareHeaders = xh.shareHeaders === true;
         if (typeof xh.scMaxBufferedPosts === "number" && xh.scMaxBufferedPosts >= 0) {
           base.xhttpScMaxBufferedPosts = Math.round(xh.scMaxBufferedPosts);
         }
@@ -2134,6 +2137,7 @@ export function buildStreamSettingsFromForm(
       path: state.xhttpPath.trim() || "/",
       host: state.xhttpHost.trim(),
       headers: xhttpHeadersToV2Map(state.xhttpHeaders),
+      ...(state.xhttpShareHeaders ? { shareHeaders: true } : {}),
       scMaxBufferedPosts: Math.max(0, Math.round(Number(state.xhttpScMaxBufferedPosts)) || 30),
       scMaxEachPostBytes: state.xhttpScMaxEachPostBytes.trim() || "1000000",
       scStreamUpServerSecs: state.xhttpScStreamUpServerSecs.trim() || "20-80",

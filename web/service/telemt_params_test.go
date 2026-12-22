@@ -320,10 +320,10 @@ func TestValidateTelemtParamsWithBinary(t *testing.T) {
 	if st, err := os.Stat(telemtinstall.ResolveBinaryPath()); err != nil || st.IsDir() {
 		t.Skip("no telemt binary")
 	}
-	if err := validateTelemtParamsWithBinary(rawParams(t, `{"general.rpc_proxy_req_every": 5}`), nil); err == nil || !strings.Contains(err.Error(), "rpc_proxy_req_every") {
+	if err := validateTelemtCandidate(testTelemtInbound(t, `{"telemt":{"params":{"general.rpc_proxy_req_every": 5}}}`)); err == nil || !strings.Contains(err.Error(), "rpc_proxy_req_every") {
 		t.Errorf("out-of-range value must be rejected by Telemt: %v", err)
 	}
-	if err := validateTelemtParamsWithBinary(rawParams(t, `{"general.rpc_proxy_req_every": 30, "web.timeouts.long_poll_secs": 30}`), nil); err != nil {
+	if err := validateTelemtCandidate(testTelemtInbound(t, `{"telemt":{"params":{"general.rpc_proxy_req_every": 30, "web.timeouts.long_poll_secs": 30}}}`)); err != nil {
 		t.Errorf("valid values must pass: %v", err)
 	}
 }

@@ -30,3 +30,11 @@ describe("freedom: allow private networks", () => {
     expect(FREEDOM_LAN_ALLOW_IPS).not.toContain("169.254.0.0/16");
   });
 });
+
+it("edits a December firewall without dropping its custom rules", () => {
+  const block = { action: "block", ip: ["192.0.2.1/32"] };
+  const enabled = withFreedomLanAllowed({ firewall: [block] }, true);
+  expect(freedomAllowsLan(enabled)).toBe(true);
+  expect(withFreedomLanAllowed(enabled, false)).toEqual({ firewall: [block] });
+  expect(withFreedomLanAllowed({ ...enabled, finalRules: [] }, false)).toEqual({ firewall: [block], finalRules: [block] });
+});

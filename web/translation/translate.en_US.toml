@@ -728,6 +728,8 @@ pickDc = "Select a DC row to see its details."
 legendMedia = "DC<n> media = media datacenter, DC203 CDN = CDN cluster"
 
 [pages.inbounds]
+xhttpShareHeaders = "Include request headers in XHTTP share links"
+xhttpShareHint = "Subscribers can read these values. Never enter secrets. Xray JSON subscriptions already include headers. Set Host separately."
 tunHint = "Requires /dev/net/tun and NET_ADMIN on Linux. Set a unique tag. Configure routes manually."
 masqueHint = "Use certificate paths on the Xray host. Assign users in Clients after saving. Log in with the client name and password."
 xdriveSubscription = "The Xray JSON profile and XDRIVE share link include the storage credentials. Configure VLESS Encryption in Authentication."
@@ -4687,6 +4689,7 @@ remarkHint = "Visible only in the panel."
   "apps.template" = "Deep link"
   "apps.encrypted" = "Encrypted link (E2E)"
   "apps.enabled" = "Shown"
+  "apps.custom" = "Custom app"
   "apps.add" = "Add an app…"
   "apps.fill" = "Fill from the Add-to-app block"
   "apps.listHint" = "Deep links are built for each visitor from their own subscription."
@@ -6469,3 +6472,17 @@ maxIPs = "Maximum simultaneous IPs"
 [assistant.measurement]
 baseline = "Baseline"
 recheck = "Recheck"
+
+[subBuilder.appLogo]
+title = "App logo"
+upload = "Choose file"
+reset = "Reset logo"
+hint = "PNG, JPEG or WebP up to 2 MB. Resized to fit 128 × 128 px."
+url = "Logo URL"
+error = "Check the image format, size or URL."
+
+[subBuilder.customApps]
+title = "Custom app"
+hint = "Enter the app’s scheme and import template. An empty field opens the subscription URL."
+preview = "Example with sample data"
+invalid = "Check the scheme and placeholders. Invalid links are hidden."

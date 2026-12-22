@@ -99,7 +99,9 @@ function buildStreamSettings(
       if (mode) xhttpSettings.mode = mode;
       const extra = q.get("extra");
       if (extra) {
-        try { xhttpSettings.extra = JSON.parse(decodeURIComponent(extra)); } catch { /* ignore */ }
+        try { xhttpSettings.extra = JSON.parse(extra); } catch {
+          try { xhttpSettings.extra = JSON.parse(decodeURIComponent(extra)); } catch { /* malformed extra */ }
+        }
       }
       stream.xhttpSettings = xhttpSettings;
       break;
@@ -151,13 +153,7 @@ function parseVless(link: string): ParsedOutbound | null {
         protocol: "vless",
         tag: remark,
         settings: {
-          vnext: [
-            {
-              address: host,
-              port,
-              users: [{ id: uuid, encryption: "none", flow }],
-            },
-          ],
+          address: host, port, id: uuid, encryption: q.get("encryption") || "none", flow,
         },
         streamSettings,
       },
@@ -191,6 +187,11 @@ function parseVmess(link: string): ParsedOutbound | null {
       stream.security = "none";
     }
     switch (network) {
+      case "xhttp":
+      case "splithttp":
+        stream.xhttpSettings = { path: v.path || "/", mode: v.mode || "auto", host: v.host || "",
+          ...(v.headers && typeof v.headers === "object" ? { headers: v.headers } : {}) };
+        break;
       case "ws":
         stream.wsSettings = {
           path: v.path || "/",
@@ -216,13 +217,7 @@ function parseVmess(link: string): ParsedOutbound | null {
         protocol: "vmess",
         tag: remark,
         settings: {
-          vnext: [
-            {
-              address: host,
-              port,
-              users: [{ id: uuid, alterId, security: cipher }],
-            },
-          ],
+          address: host, port, id: uuid, alterId, security: cipher,
         },
         streamSettings: stream,
       },
@@ -252,7 +247,7 @@ function parseTrojan(link: string): ParsedOutbound | null {
         protocol: "trojan",
         tag: remark,
         settings: {
-          servers: [{ address: host, port, password }],
+          address: host, port, password,
         },
         streamSettings,
       },
@@ -317,7 +312,7 @@ function parseSS(link: string): ParsedOutbound | null {
         protocol: "shadowsocks",
         tag: remark,
         settings: {
-          servers: [{ address: host, port, method, password, level: 0 }],
+          address: host, port, method, password, level: 0,
         },
         streamSettings: { network: "tcp", security: "none" },
       },

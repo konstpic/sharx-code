@@ -1,5 +1,6 @@
 "use client";
 
+import { appLogoSrc } from "@/lib/subscriptionAppIcons";
 import { useMemo, type CSSProperties } from "react";
 import { resolveMtProtoLinks, type PublicSubPayload } from "../types";
 import { filterAppsByPlatform, readApps, resolveNodeApps, type AppsItem } from "@/lib/subLayout/apps";
@@ -26,7 +27,7 @@ function variantCss(v: string): CSSProperties {
 }
 
 function AppIcon({ item, size }: { item: AppsItem; size: number }) {
-  const src = item.iconUrl ? safeUrl(item.iconUrl) : "";
+  const src = appLogoSrc(item.iconUrl);
   // eslint-disable-next-line @next/next/no-img-element
   if (src) return <img src={src} alt="" width={size} height={size} style={{ width: size, height: size, borderRadius: size * 0.22, objectFit: "contain", flexShrink: 0 }} />;
   return <NodeIcon name="smartphone" size={size} />;

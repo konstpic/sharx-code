@@ -2,103 +2,108 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
-	"github.com/konstpic/sharx-code/v2/logger"
+	"github.com/konstpic/sharx-code/v2/database/model"
 	telemtinstall "github.com/konstpic/sharx-code/v2/telemt/install"
+	toml "github.com/pelletier/go-toml/v2"
 )
 
-var ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*m`)
-
-// telemtValidateBase is a minimal valid Telemt config the operator's extra parameters are merged
-// into for validation. WEB pieces are only added when a web.* key is being set.
-const telemtValidateBase = `[general]
-use_middle_proxy = false
-
-[server]
-port = %d
-
-[access.users]
-validate = "0123456789abcdef0123456789abcdef"
-`
-
-const telemtValidateWeb = `
-[[server.listeners]]
-ip = "127.0.0.1"
-port = %d
-proxy_protocol = false
-transport = "web"
-web_trusted_proxy_cidrs = ["127.0.0.1/32"]
-
-[web]
-enabled = true
-
-[[web.vhosts]]
-host = "validate.example.com"
-public_addr = "203.0.113.10:443"
-
-[web.vhosts.decoy]
-mode = "http_upstream"
-upstream = "http://127.0.0.1:80"
-
-[[web.vhosts.profiles]]
-user = "validate"
-secret_mode = "dd"
-`
-
-// validateTelemtParamsWithBinary runs the operator's extra parameters through the real Telemt
-// binary's config loader, so a bad value (out of range, wrong relation between two limits, ...)
-// is rejected with Telemt's own message when the inbound is saved instead of leaving the process
-// unable to start on the node. Only "Config error" results are treated as failures; the binary is
-// killed right after startup, and a missing binary (or any non-config failure) is not an error.
-func validateTelemtParamsWithBinary(params map[string]json.RawMessage, upstreams []map[string]json.RawMessage) error {
-	if len(params) == 0 && len(upstreams) == 0 {
-		return nil
-	}
-	bin := telemtinstall.ResolveBinaryPath()
-	if st, err := os.Stat(bin); err != nil || st.IsDir() {
-		return nil
-	}
-	port := 41000 + rand.Intn(20000)
-	base := fmt.Sprintf(telemtValidateBase, port)
-	for id := range params {
-		if strings.HasPrefix(id, "web.") {
-			base += fmt.Sprintf(telemtValidateWeb, port+1)
-			break
-		}
-	}
-	merged, err := ApplyTelemtExtras(base, params, upstreams)
+// Validate the structured fields and extra parameters together, without loading
+// customer credentials or looking up a WEB address on the panel's DNS server.
+// Binding, DNS and per-node overrides are resolved when the node is configured.
+func validateTelemtCandidate(in *model.Inbound) error {
+	candidate := *in
+	candidate.Tag = "validate"
+	users := []TelemtAccessUser{{Username: "validate", Secret: "0123456789abcdef0123456789abcdef", Enable: true}}
+	raw, err := buildTelemtToml(&candidate, users, "", 0, "", func(_ string, port int) (string, error) {
+		return fmt.Sprintf("203.0.113.10:%d", port), nil
+	})
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("", "telemt-validate-")
+	var doc map[string]any
+	if err := toml.Unmarshal([]byte(raw), &doc); err != nil {
+		return fmt.Errorf("telemt: invalid generated TOML: %w", err)
+	}
+	// Never expand node-side include files on the panel.
+	if _, ok := doc["include"]; ok {
+		return nil
+	}
+	server, _ := doc["server"].(map[string]any)
+	api, _ := server["api"].(map[string]any)
+	if api == nil {
+		return fmt.Errorf("telemt: missing server.api section")
+	}
+	// healthcheck parses and validates the file before checking this flag. When
+	// disabled it returns immediately, without binding sockets or probing an API.
+	api["enabled"] = false
+	delete(api, "auth_header")
+	data, err := toml.Marshal(doc)
+	if err != nil {
+		return fmt.Errorf("telemt: cannot prepare configuration for validation")
+	}
+	return checkTelemtSource(telemtinstall.ResolveBinaryPath(), data)
+}
+
+func checkTelemtSource(bin string, data []byte) error {
+	path, err := filepath.Abs(bin)
 	if err != nil {
 		return nil
 	}
-	defer os.RemoveAll(dir)
-	cfgPath := filepath.Join(dir, "config.toml")
-	if err := os.WriteFile(cfgPath, []byte(merged), 0o600); err != nil {
+	if st, err := os.Stat(path); err != nil || st.IsDir() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "--data-path", dir, "run", cfgPath)
-	out, _ := cmd.CombinedOutput() // killed by the context after startup; exit status is irrelevant
-	text := ansiRe.ReplaceAllString(string(out), "")
-	for _, line := range strings.Split(text, "\n") {
-		if i := strings.Index(line, "Config error:"); i >= 0 {
-			msg := strings.TrimSpace(line[i+len("Config error:"):])
-			logger.Debugf("telemt validate: %s", msg)
-			return fmt.Errorf("telemt config rejected by Telemt: %s", msg)
-		}
+	// Unknown commands can start the daemon on old builds. Never try the
+	// subcommand unless the local version supports it. The catalog and the
+	// existing node-version checks still apply even without a local executable.
+	version, err := exec.CommandContext(ctx, path, "--version").Output()
+	if err != nil {
+		return nil
 	}
-	return nil
+	v := strings.TrimSpace(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(string(version))), "telemt"))
+	if _, ok := telemtVersionParts(v); !ok || telemtVersionLess(v, "3.4.10") {
+		return nil
+	}
+	dir, err := os.MkdirTemp("", "telemt-validate-")
+	if err != nil {
+		return fmt.Errorf("telemt: cannot create validation directory: %w", err)
+	}
+	defer os.RemoveAll(dir)
+	cfgPath := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(cfgPath, data, 0600); err != nil {
+		return fmt.Errorf("telemt: cannot write validation file: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, path, "healthcheck", cfgPath)
+	cmd.Dir = dir
+	text, err := cmd.CombinedOutput()
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("telemt: configuration validation timed out")
+	}
+	// Rust TOML diagnostics can include source lines with upstream credentials.
+	// Return only catalog keys, never the command's raw output.
+	msg := string(text)
+	if strings.Contains(msg, "config load failed:") {
+		key := ""
+		for _, param := range TelemtParamCatalog() {
+			if len(param.Key) > len(key) && strings.Contains(msg, param.Key) {
+				key = param.Key
+			}
+		}
+		if key != "" {
+			return fmt.Errorf("telemt: configuration rejected by %s (check %s)", v, key)
+		}
+		return fmt.Errorf("telemt: configuration rejected by %s", v)
+	}
+	return fmt.Errorf("telemt: configuration validation failed: %w", err)
 }

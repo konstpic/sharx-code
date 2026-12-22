@@ -108,27 +108,17 @@ function defaultSettingsFor(protocol: string): Record<string, unknown> {
     case "dns":
       return { network: "tcp", address: "1.1.1.1", port: 53 };
     case "http":
-      return { servers: [{ uri: "http://127.0.0.1:0" }] };
+      return { address: "127.0.0.1", port: 8080 };
     case "socks":
-      return { servers: [{ address: "127.0.0.1", port: 1080 }], userLevel: 0 };
+      return { address: "127.0.0.1", port: 1080, level: 0 };
     case "shadowsocks":
-      return { servers: [{ address: "127.0.0.1", port: 443, method: "aes-256-gcm", password: "" }] };
+      return { address: "127.0.0.1", port: 443, method: "aes-256-gcm", password: "" };
     case "vmess":
-      return {
-        vnext: [
-          { address: "127.0.0.1", port: 443, users: [{ id: "", alterId: 0, security: "auto" }] },
-        ],
-      };
+      return { address: "127.0.0.1", port: 443, id: "", security: "auto" };
     case "vless":
-      return {
-        vnext: [
-          { address: "127.0.0.1", port: 443, users: [{ id: "", encryption: "none", flow: "" }] },
-        ],
-      };
+      return { address: "127.0.0.1", port: 443, id: "", encryption: "none", flow: "" };
     case "trojan":
-      return {
-        servers: [{ address: "127.0.0.1", port: 443, password: "" }],
-      };
+      return { address: "127.0.0.1", port: 443, password: "" };
     case "wireguard":
       return {
         address: "10.0.0.2",
@@ -252,15 +242,22 @@ function isLanAllowRule(rule: unknown): boolean {
 
 /** Whether the freedom outbound settings carry the panel's "allow private networks" rule. */
 export function freedomAllowsLan(settings: Record<string, unknown>): boolean {
-  return Array.isArray(settings.finalRules) && settings.finalRules.some(isLanAllowRule);
+  const rules = settings.firewall ?? settings.finalRules;
+  return Array.isArray(rules) && rules.some(isLanAllowRule);
 }
 
 /** Adds or removes the "allow private networks" rule; other finalRules are kept. */
 export function withFreedomLanAllowed(settings: Record<string, unknown>, on: boolean): Record<string, unknown> {
-  const others = (Array.isArray(settings.finalRules) ? settings.finalRules : []).filter((r) => !isLanAllowRule(r));
+  const field = Array.isArray(settings.firewall) ? "firewall" : "finalRules";
+  const current = settings[field];
+  const others = (Array.isArray(current) ? current : []).filter((r) => !isLanAllowRule(r));
   const rules = on ? [...others, { action: "allow", ip: [...FREEDOM_LAN_ALLOW_IPS] }] : others;
   const next: Record<string, unknown> = { ...settings };
-  if (rules.length > 0) next.finalRules = rules;
-  else delete next.finalRules;
+  if (rules.length > 0) next[field] = rules;
+  else delete next[field];
+  if (field === "firewall" && "finalRules" in next) {
+    if (rules.length) next.finalRules = rules;
+    else delete next.finalRules;
+  }
   return next;
 }

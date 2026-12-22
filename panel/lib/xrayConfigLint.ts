@@ -150,7 +150,9 @@ function lintNewXrayFeatures(root: Record<string, unknown>, version: string | nu
               if (!user.encryption || user.encryption === "none") report("XDRIVE requires VLESS encryption");
               if (user.flow || user.testpre) report("XDRIVE does not support flow or testpre");
               const mux = isRecord(item.mux) ? item.mux : {};
-              if (!user.reverse && (!mux.enabled || Number(mux.concurrency) < 0 || Number(mux.xudpConcurrency) < 0 || mux.xudpProxyUDP443 === "skip")) {
+              const native = isRecord(settings.multiplex) ? settings.multiplex : null;
+              if (!user.reverse && native && native.xudpProxyUDP443 === "skip") report("XDRIVE does not support xudpProxyUDP443 skip");
+              if (!user.reverse && !native && xrayVersionAtLeast(version, "26.12.22") !== true && (!mux.enabled || Number(mux.concurrency) < 0 || Number(mux.xudpConcurrency) < 0 || mux.xudpProxyUDP443 === "skip")) {
                 report("XDRIVE requires enabled mux with non-negative concurrency and xudpProxyUDP443 other than skip");
               }
             }

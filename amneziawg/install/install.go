@@ -12,6 +12,7 @@ import (
 	"runtime"
 )
 
+const defaultGoRef = "v3.1.20261221"
 const defaultRepo = "https://github.com/amnezia-vpn/amneziawg-go.git"
 
 // ResolveBinaryPath returns the amneziawg-go executable path used by panel and worker.
@@ -85,7 +86,7 @@ func BuildFromSource(destPath, gitRef string) error {
 		destPath = ResolveBinaryPath()
 	}
 	if gitRef == "" {
-		gitRef = "v3.1.20261116"
+		gitRef = defaultGoRef
 	}
 	tmp := filepath.Join(os.TempDir(), "amneziawg-go-build")
 	_ = os.RemoveAll(tmp)

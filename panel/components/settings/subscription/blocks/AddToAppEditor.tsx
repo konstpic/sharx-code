@@ -1,5 +1,9 @@
 "use client";
 
+import { AppLogoField } from "../AppLogoField";
+
+import { CustomAppPreview } from "../CustomAppPreview";
+
 import {
   ArrowDown,
   ArrowUp,
@@ -168,7 +172,7 @@ export function AddToAppEditor({ block, onChange }: Props) {
           >
             {subscriptionApps.map((app) => (
               <option key={app} value={app}>
-                {APP_CATALOG[app]?.label ?? app}
+                {app === "custom" ? t("subBuilder.customApps.title", { defaultValue: "Custom app" }) : APP_CATALOG[app]?.label ?? app}
               </option>
             ))}
           </SelectNative>
@@ -210,7 +214,7 @@ function ButtonCard({
   onMoveDown?: () => void;
 }) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(button.app === "custom" && !button.label);
   const entry = APP_CATALOG[button.app];
   const displayLabel = button.label?.trim() || entry?.label || button.app;
   const defaultPlatforms = entry?.platforms ?? [];
@@ -286,16 +290,7 @@ function ButtonCard({
               onChange={(e) => onChange({ label: e.target.value })}
             />
           </label>
-          <label className="block">
-            <span className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-[var(--fg-subtle)]">
-              {t("subBuilder.addToApp.iconUrl", { defaultValue: "Icon URL (optional)" })}
-            </span>
-            <Input
-              value={button.iconUrl ?? ""}
-              placeholder="https://…/icon.svg"
-              onChange={(e) => onChange({ iconUrl: e.target.value })}
-            />
-          </label>
+          <AppLogoField value={button.iconUrl} fallback={entry?.iconUrl} onChange={(iconUrl) => onChange({ iconUrl })} />
           <label className="block sm:col-span-2">
             <span className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-[var(--fg-subtle)]">
               {t("subBuilder.addToApp.template", { defaultValue: "Deep link template" })}
@@ -306,6 +301,7 @@ function ButtonCard({
               onChange={(e) => onChange({ deepLinkTemplate: e.target.value })}
             />
           </label>
+          {button.app === "custom" && <CustomAppPreview template={button.deepLinkTemplate} />}
           <div className="sm:col-span-2">
             <span className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-[var(--fg-subtle)]">
               {t("subBuilder.addToApp.platforms", { defaultValue: "Platforms" })}

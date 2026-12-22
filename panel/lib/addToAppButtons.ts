@@ -1,3 +1,5 @@
+import { appLogoSrc } from "@/lib/subscriptionAppIcons";
+import { customAppLink } from "./customAppLink";
 import {
   APP_CATALOG,
   subscriptionUrlForApp,
@@ -64,7 +66,7 @@ function makeSubstitutionVars(opts: {
   links?: string[];
 }): SubstitutionVars {
   const base = subscriptionUrlForApp(opts.app, opts.subscriptionUrl, opts.subscriptionJsonUrl, opts.preferJsonUrl);
-  const firstLink = firstAmneziaVpnImportLink(opts.links ?? []);
+  const firstLink = opts.app === "custom" ? opts.links?.[0] : firstAmneziaVpnImportLink(opts.links ?? []);
   return {
     url: base,
     urlEncoded: encodeURIComponent(base),
@@ -91,7 +93,7 @@ function renderButtons(
   if (button.enabled === false) return [];
   const catalog = APP_CATALOG[button.app];
   const label = button.label?.trim() || catalog?.label || button.app;
-  const iconUrl = button.iconUrl?.trim() || catalog?.iconUrl || "";
+  const iconUrl = appLogoSrc(button.iconUrl) || catalog?.iconUrl || "";
 
   if (button.app === "amneziawg") {
     return [];
@@ -169,7 +171,7 @@ function renderButtons(
   if (button.app === "sing-box" && !subscriptionJsonUrl) {
     return [];
   }
-  const href = substitute(template, vars);
+  const href = button.app === "custom" ? customAppLink(template, vars) : substitute(template, vars);
   if (!href) return [];
   return [
     {

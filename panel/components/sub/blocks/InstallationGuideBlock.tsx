@@ -1,5 +1,8 @@
 "use client";
 
+import { appLogoSrc } from "@/lib/subscriptionAppIcons";
+import { customAppLink } from "@/lib/customAppLink";
+
 import { Copy, Download, QrCode, Smartphone, Zap } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -229,7 +232,7 @@ function getAppMeta(entry: InstallationAppEntry) {
   const label = entry.label?.trim() || catalog?.label || entry.app;
   const deepLinkTemplate =
     entry.deepLinkTemplate?.trim() || catalog?.deepLinkTemplate || "";
-  const iconUrl = catalog?.iconUrl?.trim() || "";
+  const iconUrl = appLogoSrc(entry.iconUrl) || catalog?.iconUrl?.trim() || "";
   const supportsEncrypted = catalog?.supportsEncrypted === true;
   return { label, deepLinkTemplate, iconUrl, supportsEncrypted };
 }
@@ -701,7 +704,15 @@ function SelectedAppDetail(props: DetailProps) {
     urlJson: subscriptionJsonUrl,
     firstLink,
   };
-  let addHref = isAmneziaWg ? "" : expandTemplate(deepLinkTemplate, templateVars);
+  let addHref = entry.app === "custom"
+    ? customAppLink(deepLinkTemplate, {
+        ...templateVars,
+        firstLink: links[0] || "",
+        happEncrypted: happEncryptedUrl || "",
+        v2raytunEncrypted: v2raytunEncryptedUrl || "",
+        incyEncrypted: incyEncryptedUrl || "",
+      })
+    : isAmneziaWg ? "" : expandTemplate(deepLinkTemplate, templateVars);
   let linkBadge: string | undefined;
   if (entry.app === "telegram") {
     addHref = isTelegramMulti ? "" : tgProxyLinks[0] ?? "";

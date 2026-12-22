@@ -504,6 +504,14 @@ function outboundSettingsSchema(d: TLike): object {
         "Protocol-specific outbound settings. VLESS/VMess: vnext[] with address, port, users. Trojan/Shadowsocks: servers[]. WireGuard: secretKey, address[], peers. HTTP: servers. freedom: domainStrategy (AsIs, UseIP, …), redirect, noises. blackhole: response type. dns: network, address. loopback: inboundTag.",
     }),
     properties: {
+      firewall: { type: "array", items: { type: "object" }, description: "Freedom filtering rules (26.12.22+). Older cores use finalRules." },
+      multiplex: { type: "object", properties: {
+        maxInnerConns: { type: "integer", minimum: 0 },
+        xudpMaxInnerConns: { type: "integer", minimum: 0 },
+        xudpProxyUDP443: { enum: ["reject", "allow", "skip"] },
+        maxReuseTimes: { type: "integer", minimum: 0 },
+        xudpMaxReuseTimes: { type: "integer", minimum: 0 },
+      } },
       finalRules: { type: "array", items: { type: "object", properties: {
         delay: { type: ["integer", "string"], description: "Delay for block rules" },
         logLevel: { type: "string", enum: ["debug", "info", "warning", "error", "none"] },

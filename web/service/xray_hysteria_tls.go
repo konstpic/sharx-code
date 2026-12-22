@@ -226,6 +226,9 @@ func BuildInboundXrayConfig(inbound *model.Inbound, defaultCertFile, defaultKeyF
 			// Panel-only key: the hysteria2 multi-port range is consumed by the
 			// panel (share link) and the node NAT rules, never by Xray.
 			delete(stream, hysteria.MultiPortKey)
+			if xh, ok := stream["xhttpSettings"].(map[string]any); ok {
+				delete(xh, "shareHeaders")
+			}
 			if model.IsHysteria(ib.Protocol) {
 				patchHysteriaStreamTLS(stream, defaultCertFile, defaultKeyFile)
 			}

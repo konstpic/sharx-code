@@ -139,7 +139,8 @@ export function buildLayoutContext(d: LayoutData, opts: ContextOptions = {}): Ct
       d.mtProtoLinks ?? [],
     );
     for (const r of rendered) {
-      const entry = { id: r.app ?? r.id, label: r.label, iconUrl: r.iconUrl ?? "", url: r.href, platforms: r.platforms ?? [], badge: r.badge ?? "" };
+      const custom = opts.preview && r.app === "custom" ? opts.addToApp.buttons?.find((b) => b.id === r.id) : undefined;
+      const entry = { ...(custom ? { customTemplate: custom.deepLinkTemplate } : {}), id: r.app === "custom" ? r.id : r.app ?? r.id, label: r.label, iconUrl: r.iconUrl ?? "", url: r.href, platforms: r.platforms ?? [], badge: r.badge ?? "" };
       appList.push(entry);
       const key = String(r.app ?? r.id).replace(/-/g, "_");
       if (!(key in app)) app[key] = entry;

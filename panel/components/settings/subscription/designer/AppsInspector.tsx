@@ -1,10 +1,14 @@
 "use client";
 
+import { AppLogoField } from "../AppLogoField";
+
+import { CustomAppPreview } from "../CustomAppPreview";
+
 import { ArrowDown, ArrowUp, ChevronDown, Trash2, Wand2 } from "lucide-react";
 import { useState } from "react";
 import type { Ctx } from "@/lib/subLayout/template";
 import { readApps, type AppsNodeApp } from "@/lib/subLayout/apps";
-import { APP_CATALOG, subscriptionApps, type SubscriptionApp } from "@/lib/sharxSubpageConfig";
+import { APP_CATALOG, genBlockId, subscriptionApps, type SubscriptionApp } from "@/lib/sharxSubpageConfig";
 import type { D } from "./i18n";
 import { Note } from "./InspectorSections";
 import { Check, Num, Pick, Row, Section, Seg, SmallBtn, TplField } from "./ui";
@@ -12,7 +16,6 @@ import { Check, Num, Pick, Row, Section, Seg, SmallBtn, TplField } from "./ui";
 type Props = { nodeId: string; props: Record<string, unknown>; ctx: Ctx; d: D; setProps: (p: Record<string, unknown>, key?: string) => void };
 
 const sub = "space-y-2 rounded-lg border border-[var(--border)] p-2";
-const PICKABLE = subscriptionApps.filter((a) => a !== "custom");
 
 /** Designer editor of an `apps` node: source, hand-picked apps (order, per-app overrides) and look. */
 export function AppsInspector({ nodeId, props, ctx, d, setProps }: Props) {
@@ -29,16 +32,26 @@ export function AppsInspector({ nodeId, props, ctx, d, setProps }: Props) {
     [next[i], next[j]] = [next[j], next[i]];
     setList(next);
   };
-  const free = PICKABLE.filter((a) => !p.apps.some((x) => x.app === a));
+  const free = subscriptionApps.filter((a) => a === "custom" || !p.apps.some((x) => x.app === a));
   const addApp = (id: string) => {
     if (!id) return;
-    setList([...p.apps, { app: id as SubscriptionApp, useEncrypted: APP_CATALOG[id as SubscriptionApp]?.supportsEncrypted === true }]);
+    const instance = id === "custom" ? genBlockId() : undefined;
+    setOpen(instance ?? id);
+    setList([...p.apps, { id: instance, app: id as SubscriptionApp, useEncrypted: APP_CATALOG[id as SubscriptionApp]?.supportsEncrypted === true }]);
     setAdd("");
   };
-  // The config's add-to-app block is mirrored by the `apps` context variable; its ids are the app ids.
-  const cfgIds = (Array.isArray(ctx.apps) ? ctx.apps : []).map((a) => String((a as Record<string, unknown>).id)).filter((id, i, all) => (subscriptionApps as readonly string[]).includes(id) && all.indexOf(id) === i) as SubscriptionApp[];
-  const fill = () =>
-    setList(cfgIds.map((app) => p.apps.find((x) => x.app === app) ?? { app, useEncrypted: APP_CATALOG[app]?.supportsEncrypted === true }));
+  // Copy the original template, never the resolved URL of the preview visitor.
+  const available: AppsNodeApp[] = [];
+  for (const entry of (Array.isArray(ctx.apps) ? ctx.apps : [])) {
+    const id = String(entry.id);
+    if (typeof entry.customTemplate === "string") {
+      available.push({ app: "custom", id, label: entry.label, iconUrl: entry.iconUrl, deepLinkTemplate: entry.customTemplate });
+    } else if (id !== "custom" && (subscriptionApps as readonly string[]).includes(id) && !available.some(a => a.app === id)) {
+      const app = id as SubscriptionApp;
+      available.push(p.apps.find(a => a.app === app) ?? { app, useEncrypted: APP_CATALOG[app]?.supportsEncrypted === true });
+    }
+  }
+  const fill = () => setList([...available, ...p.apps.filter(a => a.app === "custom" && !available.some(b => b.id === a.id))]);
 
   return (
     <>
@@ -51,11 +64,12 @@ export function AppsInspector({ nodeId, props, ctx, d, setProps }: Props) {
         <Section title={d("apps.list", "Apps")}>
           {p.apps.map((a, i) => {
             const cat = APP_CATALOG[a.app];
-            const isOpen = open === a.app;
+            const rowKey = a.id ?? a.app;
+            const isOpen = open === rowKey;
             return (
-              <div key={a.app} className={sub}>
+              <div key={rowKey} className={sub}>
                 <div className="flex items-center gap-1.5">
-                  <button type="button" className="flex flex-1 items-center gap-1 truncate text-left text-[12px] font-medium text-[var(--fg)]" onClick={() => setOpen(isOpen ? null : a.app)} aria-expanded={isOpen}>
+                  <button type="button" className="flex flex-1 items-center gap-1 truncate text-left text-[12px] font-medium text-[var(--fg)]" onClick={() => setOpen(isOpen ? null : rowKey)} aria-expanded={isOpen}>
                     <ChevronDown size={12} className={isOpen ? "" : "-rotate-90"} />
                     {a.label || cat?.label || a.app}
                   </button>
@@ -74,12 +88,11 @@ export function AppsInspector({ nodeId, props, ctx, d, setProps }: Props) {
                     <Row label={d("apps.label", "Label")}>
                       <TplField value={a.label ?? ""} onChange={(v) => patch(i, { label: v || undefined }, key(`l${i}`))} placeholder={cat?.label} />
                     </Row>
-                    <Row label={d("apps.icon", "Icon URL")}>
-                      <TplField value={a.iconUrl ?? ""} onChange={(v) => patch(i, { iconUrl: v || undefined }, key(`i${i}`))} placeholder="https://…" />
-                    </Row>
+                    <AppLogoField value={a.iconUrl} fallback={cat?.iconUrl} onChange={(v) => patch(i, { iconUrl: v || undefined }, key(`i${i}`))} />
                     <Row label={d("apps.template", "Deep link")}>
                       <TplField value={a.deepLinkTemplate ?? ""} onChange={(v) => patch(i, { deepLinkTemplate: v || undefined }, key(`t${i}`))} mono placeholder={cat?.deepLinkTemplate} />
                     </Row>
+                    {a.app === "custom" && <CustomAppPreview template={a.deepLinkTemplate} />}
                     {cat?.supportsEncrypted ? <Check checked={a.useEncrypted === true} onChange={(v) => patch(i, { useEncrypted: v })} label={d("apps.encrypted", "Encrypted link (E2E)")} /> : null}
                     <Check checked={a.enabled !== false} onChange={(v) => patch(i, { enabled: v })} label={d("apps.enabled", "Shown")} />
                   </>
@@ -88,9 +101,9 @@ export function AppsInspector({ nodeId, props, ctx, d, setProps }: Props) {
             );
           })}
           {free.length ? (
-            <Pick value={add} onChange={addApp} options={[{ id: "", label: d("apps.add", "Add an app…") }, ...free.map((a) => ({ id: a as string, label: APP_CATALOG[a].label }))]} />
+            <Pick value={add} onChange={addApp} options={[{ id: "", label: d("apps.add", "Add an app…") }, ...free.map((a) => ({ id: a as string, label: a === "custom" ? d("apps.custom", "Custom app") : APP_CATALOG[a].label }))]} />
           ) : null}
-          {cfgIds.length ? (
+          {available.length ? (
             <SmallBtn title={d("apps.fill", "Fill from the Add-to-app block")} onClick={fill} className="w-full gap-1.5 text-[11.5px]">
               <Wand2 size={13} /> {d("apps.fill", "Fill from the Add-to-app block")}
             </SmallBtn>

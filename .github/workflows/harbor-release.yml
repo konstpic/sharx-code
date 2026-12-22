@@ -186,6 +186,15 @@ jobs:
           chmod +x scripts/download-telemt.sh
           ./scripts/download-telemt.sh amd64
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Validate generated TOML with the release binary
+        env:
+          SHARX_TEST_TELEMT: ${{ github.workspace }}/third_party/telemt-sharx/prebuilt/linux-amd64/telemt
+        run: go test ./web/service -run '^TestTelemtReleaseBinary$' -count=1
+
       - name: Upload telemt binary
         uses: actions/upload-artifact@v4
         with:

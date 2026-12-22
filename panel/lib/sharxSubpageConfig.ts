@@ -356,6 +356,7 @@ export const installationAppEntrySchema = z.object({
   enabled: z.boolean().default(true),
   /** Optional label override (else APP_CATALOG[app].label). */
   label: z.string().default(""),
+  iconUrl: z.string().optional(),
   /** Store / GitHub release URL for the "Install" button. */
   downloadUrl: z.string().default(""),
   /** Optional custom steps. Empty → fall back to a generic Install → Import → Connect flow. */

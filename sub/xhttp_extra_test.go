@@ -83,3 +83,29 @@ func TestApplyXhttpPaddingParamsCarriesPacketLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestXHTTPHeaderSharing(t *testing.T) {
+	xh := map[string]any{"headers": map[string]any{"X-Demo": "a%20b & c", "Host": "example.org", "cookie": "cookie", "Authorization": "token", "bad key": "bad", "X-Broken": "x\r\ny", "content-length": "123"}}
+	params := map[string]string{}
+	applyXhttpPaddingParams(xh, params)
+	if len(params) != 0 {
+		t.Fatal("headers appeared in existing links")
+	}
+	xh["shareHeaders"] = true
+	applyXhttpPaddingParams(xh, params)
+	var extra struct{ Headers map[string]string }
+	if err := json.Unmarshal([]byte(params["extra"]), &extra); err != nil || len(extra.Headers) != 1 || extra.Headers["X-Demo"] != "a%20b & c" {
+		t.Fatal("incorrect XHTTP headers", err)
+	}
+	vm := map[string]any{}
+	applyXhttpPaddingToVmessObj(xh, vm)
+	if headers, ok := vm["headers"].(map[string]string); !ok || len(headers) != 1 || headers["X-Demo"] != "a%20b & c" {
+		t.Fatal("missing VMess headers")
+	}
+	svc := SubJsonService{}
+	st := svc.streamData(`{"network":"xhttp","xhttpSettings":{"headers":{"X-Demo":"ok"},"shareHeaders":true}}`)
+	settings := st["xhttpSettings"].(map[string]any)
+	if settings["shareHeaders"] != nil || settings["headers"] == nil {
+		t.Fatal("JSON subscription contains panel flag or lost its headers")
+	}
+}

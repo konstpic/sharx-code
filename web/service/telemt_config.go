@@ -325,6 +325,10 @@ type TelemtAccessUser struct {
 // BuildTelemtToml builds a Telemt config.toml for one inbound.
 // workDirAbs is the per-inbound directory on the node (for tls_front_dir); if empty, uses "tlsfront" relative.
 func BuildTelemtToml(inbound *model.Inbound, users []TelemtAccessUser, publicHost string, publicPort int, workDirAbs string) (string, error) {
+	return buildTelemtToml(inbound, users, publicHost, publicPort, workDirAbs, TelemtWebResolvePublicIP)
+}
+
+func buildTelemtToml(inbound *model.Inbound, users []TelemtAccessUser, publicHost string, publicPort int, workDirAbs string, resolve func(string, int) (string, error)) (string, error) {
 	if inbound == nil {
 		return "", fmt.Errorf("inbound is nil")
 	}
@@ -518,7 +522,7 @@ func BuildTelemtToml(inbound *model.Inbound, users []TelemtAccessUser, publicHos
 		if err := validateTelemtWildcardMemoryEnvelope(cfg.Web, cfg.Params); err != nil {
 			return "", err
 		}
-		if err := appendTelemtWebListenerAndSection(&b, cfg.Web, inbound, users, cfg.Params); err != nil {
+		if err := appendTelemtWebListenerAndSection(&b, cfg.Web, inbound, users, cfg.Params, resolve); err != nil {
 			return "", err
 		}
 	} else {
@@ -763,9 +767,6 @@ func ValidateTelemtInbound(in *model.Inbound) error {
 	if err := validateTelemtStructuredVersions(in, cfg); err != nil {
 		return err
 	}
-	if err := validateTelemtParamsWithBinary(cfg.Params, cfg.Upstreams); err != nil {
-		return err
-	}
 	if err := validateTelemtQuotaPeriod(telemtQuotaPeriod(cfg)); err != nil {
 		return err
 	}
@@ -799,7 +800,7 @@ func ValidateTelemtInbound(in *model.Inbound) error {
 			}
 		}
 	}
-	return nil
+	return validateTelemtCandidate(in)
 }
 
 // appendTelemtWebListenerAndSection renders the private WEB [[server.listeners]] entry plus
@@ -807,7 +808,7 @@ func ValidateTelemtInbound(in *model.Inbound) error {
 // a private address (loopback by default); the operator's own NGINX/HAProxy must terminate TLS
 // on the public vhost host/port and reverse-proxy to this private listener, setting
 // X-Forwarded-For for the configured trusted CIDRs. See TelemtWebSettings doc comment.
-func appendTelemtWebListenerAndSection(b *strings.Builder, web *TelemtWebSettings, inbound *model.Inbound, users []TelemtAccessUser, params map[string]json.RawMessage) error {
+func appendTelemtWebListenerAndSection(b *strings.Builder, web *TelemtWebSettings, inbound *model.Inbound, users []TelemtAccessUser, params map[string]json.RawMessage, resolve func(string, int) (string, error)) error {
 	host := strings.ToLower(strings.TrimSpace(web.VhostHost))
 	if host == "" {
 		return fmt.Errorf("telemt web mode: vhostHost is required")
@@ -823,7 +824,7 @@ func appendTelemtWebListenerAndSection(b *strings.Builder, web *TelemtWebSetting
 	// public_addr must still be the concrete apex address Telemt relays to.
 	wildcardHost := strings.HasPrefix(host, "*.")
 	resolveHost := strings.TrimPrefix(host, "*.")
-	publicAddr, err := TelemtWebResolvePublicIP(resolveHost, TelemtWebPublicPort)
+	publicAddr, err := resolve(resolveHost, TelemtWebPublicPort)
 	if err != nil {
 		return fmt.Errorf("telemt web mode: resolve vhostHost %q: %w", resolveHost, err)
 	}
