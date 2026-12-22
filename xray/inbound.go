@@ -9,8 +9,8 @@ import (
 // InboundConfig represents an Xray inbound configuration.
 // It defines how Xray accepts incoming connections including protocol, port, and settings.
 type InboundConfig struct {
-	Listen              json_util.RawMessage `json:"listen"` // listen cannot be an empty string
-	Port                int                  `json:"port"`
+	Listen              json_util.RawMessage `json:"listen,omitempty"` // listen cannot be an empty string
+	Port                int                  `json:"port,omitempty"`
 	Protocol            string               `json:"protocol"`
 	Settings            json_util.RawMessage `json:"settings"`
 	StreamSettings      json_util.RawMessage `json:"streamSettings"`

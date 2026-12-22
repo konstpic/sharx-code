@@ -40,7 +40,7 @@ func normalizeClientUUID(s string) (string, error) {
 
 func inboundProtocolUsesClientSecret(p model.Protocol) bool {
 	switch model.NormalizeProtocol(p) {
-	case model.Trojan, model.Shadowsocks, model.Mixed, model.Hysteria, model.Hysteria2:
+	case model.Trojan, model.Shadowsocks, model.Mixed, model.Masque, model.Hysteria, model.Hysteria2:
 		return true
 	default:
 		return false
@@ -356,6 +356,8 @@ func (s *ClientService) xrayUserPayloadForInbound(client *model.ClientEntity, in
 			u = "user"
 		}
 		clientData["user"] = u
+		clientData["pass"] = client.Password
+	case model.Masque:
 		clientData["pass"] = client.Password
 	case model.Hysteria, model.Hysteria2:
 		clientData["auth"] = client.Password
@@ -1135,6 +1137,8 @@ func (s *ClientService) syncSingleModeConfigJSON(multiMode bool, oldName string,
 								clientData["user"] = u
 								clientData["pass"] = finalClient.Password
 							}
+						case model.Masque:
+							clientData["pass"] = finalClient.Password
 						case model.Hysteria, model.Hysteria2:
 							clientData["auth"] = finalClient.Password
 						case model.Shadowsocks:
@@ -1429,6 +1433,9 @@ func (s *ClientService) AssignClientToInbounds(tx *gorm.DB, clientId int, inboun
 		if err := tx.Select("protocol").First(&ib, inboundId).Error; err != nil {
 			return err
 		}
+		if model.NormalizeProtocol(ib.Protocol) == model.Tun {
+			return fmt.Errorf("TUN does not support client assignments")
+		}
 		mapping := &model.ClientInboundMapping{
 			ClientId:  clientId,
 			InboundId: inboundId,
@@ -1556,6 +1563,9 @@ func (s *ClientService) SyncClientInboundAssignments(tx *gorm.DB, clientId int, 
 		var ib model.Inbound
 		if err := tx.Select("protocol").First(&ib, inboundId).Error; err != nil {
 			return err
+		}
+		if model.NormalizeProtocol(ib.Protocol) == model.Tun {
+			return fmt.Errorf("TUN does not support client assignments")
 		}
 		mapping := &model.ClientInboundMapping{
 			ClientId:  clientId,
@@ -1843,6 +1853,8 @@ func (s *ClientService) ResetAllClientTraffics(userId int) (bool, error) {
 						}
 						clientData["user"] = u
 						clientData["pass"] = client.Password
+					case model.Masque:
+						clientData["pass"] = client.Password
 					case model.Hysteria, model.Hysteria2:
 						clientData["auth"] = client.Password
 					case model.Shadowsocks:
@@ -2013,6 +2025,8 @@ func (s *ClientService) resetClientTrafficCore(client *model.ClientEntity) (bool
 							u = "user"
 						}
 						clientData["user"] = u
+						clientData["pass"] = client.Password
+					case model.Masque:
 						clientData["pass"] = client.Password
 					case model.Hysteria, model.Hysteria2:
 						clientData["auth"] = client.Password
@@ -2380,6 +2394,8 @@ func (s *ClientService) BulkResetTraffic(userId int, clientIds []int) (bool, err
 						}
 						clientData["user"] = u
 						clientData["pass"] = client.Password
+					case model.Masque:
+						clientData["pass"] = client.Password
 					case model.Hysteria, model.Hysteria2:
 						clientData["auth"] = client.Password
 					case model.Shadowsocks:
@@ -2657,6 +2673,8 @@ func (s *ClientService) BulkEnable(userId int, clientIds []int, enable bool) (bo
 								u = "user"
 							}
 							clientData["user"] = u
+							clientData["pass"] = client.Password
+						case model.Masque:
 							clientData["pass"] = client.Password
 						case model.Hysteria, model.Hysteria2:
 							clientData["auth"] = client.Password

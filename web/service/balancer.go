@@ -77,7 +77,7 @@ func normalizeBalancer(b *model.Balancer) error {
 // PoolTransport reports whether an inbound is carried over tcp or udp (decides the engine and the listener).
 func PoolTransport(protocol model.Protocol, streamSettings string) string {
 	switch model.NormalizeProtocol(protocol) {
-	case model.Hysteria, model.Hysteria2, model.WireGuard, model.AmneziaWG:
+	case model.Masque, model.Hysteria, model.Hysteria2, model.WireGuard, model.AmneziaWG:
 		return spec.ProtoUDP
 	}
 	var st struct {

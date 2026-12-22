@@ -2666,6 +2666,9 @@ func (s *NodeService) GetInboundNodeSubscriptionRows(inboundId int) ([]InboundNo
 // CheckInboundPortConflictOnNodes returns an error when any target node already hosts
 // another inbound with the same port/listen (multi-node rule).
 func (s *NodeService) CheckInboundPortConflictOnNodes(port int, listen, protocol string, nodeIds []int, excludeInboundId int) error {
+	if model.NormalizeProtocol(model.Protocol(protocol)) == model.Tun {
+		return nil
+	}
 	inbound := model.Inbound{Port: port, Listen: listen, Protocol: model.Protocol(protocol)}
 	for _, nodeId := range nodeIds {
 		if nodeId <= 0 {
@@ -2676,7 +2679,7 @@ func (s *NodeService) CheckInboundPortConflictOnNodes(port int, listen, protocol
 			return fmt.Errorf("failed to get inbounds for node %d: %w", nodeId, err)
 		}
 		for _, existingInbound := range existingInbounds {
-			if existingInbound.Id != excludeInboundId && existingInbound.Port == inbound.Port && existingInbound.Listen == inbound.Listen && (existingInbound.Protocol == "hysteria2") == (inbound.Protocol == "hysteria2") {
+			if existingInbound.Id != excludeInboundId && existingInbound.Port == inbound.Port && existingInbound.Listen == inbound.Listen && usesQUICListener(existingInbound.Protocol) == usesQUICListener(inbound.Protocol) {
 				return fmt.Errorf("node %d is already assigned to inbound %d with port %d. One node cannot be assigned to two inbounds with the same port", nodeId, existingInbound.Id, inbound.Port)
 			}
 		}

@@ -404,6 +404,7 @@ func (s *SubService) getInboundsBySubId(subId string) ([]*model.Inbound, error) 
 			model.Trojan:      {},
 			model.Shadowsocks: {},
 			model.Mixed:       {},
+			model.Masque:      {},
 			model.Hysteria:    {},
 			model.Hysteria2:   {},
 			model.WireGuard:   {},

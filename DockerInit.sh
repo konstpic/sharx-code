@@ -64,13 +64,13 @@ echo "DockerInit: downloading Xray for ${RESOLVED} (zip ARCH=${ARCH}, output xra
 module_dir="${2:-$(pwd)}"
 mkdir -p build/bin
 cd build/bin
-curl -sfLRO "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-${ARCH}.zip"
+curl -sfLRO "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-${ARCH}.zip"
 unzip "Xray-linux-${ARCH}.zip"
 rm -f "Xray-linux-${ARCH}.zip" geoip.dat geosite.dat
 # Keep the release assets, but link the same Xray source revision with SharX's patched dependencies.
 rm xray
 CGO_ENABLED=0 go -C "$module_dir" build -mod=readonly -trimpath -buildvcs=false \
-    -ldflags="-s -w -X github.com/xtls/xray-core/core.build=676eaf6" \
+    -ldflags="-s -w -X github.com/xtls/xray-core/core.build=cb0b20e" \
     -o "$(pwd)/xray-linux-${FNAME}" github.com/xtls/xray-core/main
 chmod +x "xray-linux-${FNAME}"
 echo "DockerInit: rules 1/6 — Loyalsoldier geoip.dat (large, may take minutes)..."

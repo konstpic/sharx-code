@@ -3608,7 +3608,7 @@ export function ClientsPage() {
     }
     if (inR.success && Array.isArray(inR.obj)) {
       setInbounds(
-        (inR.obj as InboundOption[]).map((x) => ({
+        (inR.obj as InboundOption[]).filter(x => x.protocol !== "tun").map((x) => ({
           id: x.id,
           remark: x.remark || `Inbound ${x.id}`,
           protocol: x.protocol,

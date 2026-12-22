@@ -301,7 +301,7 @@ func ApplyPanelInboundTransformsForXray(inbound *model.Inbound) error {
 				}
 			}
 			for key := range c {
-				if key != "email" && key != "id" && key != "password" && key != "auth" && key != "flow" && key != "method" {
+				if key != "email" && key != "id" && key != "password" && key != "auth" && !(proto == model.Masque && key == "pass") && key != "flow" && key != "method" {
 					delete(c, key)
 				}
 				if c["flow"] == "xtls-rprx-vision-udp443" {
@@ -390,6 +390,9 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		logger.Debugf("[DEBUG-AGENT] GetXrayConfig: failed to unmarshal template JSON: %v", err)
 		return nil, err
 	}
+	if err := xray.FlattenLegacyOutbounds(xrayConfig); err != nil {
+		return nil, err
+	}
 	xray.EnsureAPIServicesRoutingService(xrayConfig)
 	xray.EnsureAPIRoutingOutbound(xrayConfig)
 	xray.EnsurePolicyStatsUserOnline(xrayConfig)
@@ -412,7 +415,7 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		}
 		// WireGuard / AmneziaWG / Shadowsocks: rebuild settings from ClientEntity so Xray gets
 		// valid peers or clients[] (SS2022 keys, classic SS per-client method, etc.).
-		if proto := model.NormalizeProtocol(inbound.Protocol); proto == model.WireGuard || proto == model.AmneziaWG || proto == model.Shadowsocks {
+		if proto := model.NormalizeProtocol(inbound.Protocol); proto == model.WireGuard || proto == model.AmneziaWG || proto == model.Shadowsocks || proto == model.Masque {
 			clientEntities, err := clientService.GetClientsForInbound(inbound.Id)
 			if err == nil {
 				if built, err := s.inboundService.RebuildInboundSettingsForXray(inbound, clientEntities); err == nil && built != "" {
@@ -692,6 +695,9 @@ func (s *XrayService) buildNodeWorkerConfigJSON(node *model.Node, inbounds []*mo
 	}
 
 	nodeConfig := *configToUse
+	if err := xray.FlattenLegacyOutbounds(&nodeConfig); err != nil {
+		return nil, "", err
+	}
 	xray.EnsureAPIServicesRoutingService(&nodeConfig)
 	xray.EnsureAPIRoutingOutbound(&nodeConfig)
 	xray.EnsurePolicyStatsUserOnline(&nodeConfig)

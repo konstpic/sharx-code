@@ -20,6 +20,8 @@ const (
 	HTTP        Protocol = "http"
 	Trojan      Protocol = "trojan"
 	Shadowsocks Protocol = "shadowsocks"
+	Masque      Protocol = "masque"
+	Tun         Protocol = "tun"
 	Mixed       Protocol = "mixed"
 	WireGuard   Protocol = "wireguard"
 	// Hysteria is the Xray/panel protocol name; v1 vs v2 is stored in settings.version.
@@ -236,6 +238,11 @@ func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 	if err != nil {
 		listenJSON = []byte(`"0.0.0.0"`)
 	}
+	port := i.Port
+	if NormalizeProtocol(i.Protocol) == Tun {
+		listenJSON = nil
+		port = 0
+	}
 	protocol := string(i.Protocol)
 	// Xray expects "hysteria" as protocol id; v1/v2 is controlled by settings.version.
 	if i.Protocol == Hysteria2 {
@@ -243,7 +250,7 @@ func (i *Inbound) GenXrayInboundConfig() *xray.InboundConfig {
 	}
 	return &xray.InboundConfig{
 		Listen:         json_util.RawMessage(listenJSON),
-		Port:           i.Port,
+		Port:           port,
 		Protocol:       protocol,
 		Settings:       json_util.RawMessage(i.Settings),
 		StreamSettings: json_util.RawMessage(i.StreamSettings),

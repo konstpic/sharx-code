@@ -22,6 +22,8 @@ export type InboundFormProtocol =
   | "vmess"
   | "trojan"
   | "shadowsocks"
+  | "masque"
+  | "tun"
   | "mixed"
   | "hysteria"
   | "hysteria2"

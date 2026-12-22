@@ -1,5 +1,6 @@
 "use client";
 
+import { buildInterfaceInbound, interfaceForm, isInterfaceInbound } from "@/lib/interfaceInbound";
 import { XdriveFields } from "@/components/xray/outbound/XdriveFields";
 import { isRec } from "@/lib/jsonPath";
 import { describeXdriveIssue, validateXdriveSettings } from "@/lib/xrayXdrive";
@@ -417,6 +418,8 @@ const PROTOCOLS: { value: InboundFormProtocol; label: string }[] = [
   { value: "vmess", label: "VMess" },
   { value: "trojan", label: "Trojan" },
   { value: "shadowsocks", label: "Shadowsocks" },
+  { value: "masque", label: "MASQUE (HTTP/3)" },
+  { value: "tun", label: "TUN" },
   { value: "mixed", label: "Mixed" },
   { value: "hysteria2", label: "Hysteria 2" },
   { value: "wireguard", label: "WireGuard" },
@@ -429,6 +432,8 @@ const KNOWN_INBOUND_PROTOCOLS = new Set<InboundFormProtocol>([
   "vmess",
   "trojan",
   "shadowsocks",
+  "masque",
+  "tun",
   "mixed",
   "hysteria",
   "hysteria2",
@@ -548,6 +553,8 @@ const PROTOCOL_TONE: Record<string, "accent" | "info" | "warning" | "success" | 
   vmess: "info",
   trojan: "warning",
   shadowsocks: "success",
+  masque: "accent",
+  tun: "info",
   mixed: "neutral",
   hysteria2: "accent",
   hysteria: "accent",
@@ -571,6 +578,7 @@ const defaultForm = () => ({
   hysteriaAuth: randomPassword(8),
   ssMethod: "aes-256-gcm",
   ssPassword: randomShadowsocksServerPassword("aes-256-gcm"),
+  interfaceForm: interfaceForm("masque"),
   mixedUser: "proxy",
   mixedPassword: randomPassword(12),
   wireguardForm: defaultWireguardForm(),
@@ -877,6 +885,7 @@ export function InboundsPage() {
       listen: ib.listen ?? "",
       enable: ib.enable,
       protocol: proto,
+      interfaceForm: interfaceForm(proto, ib.settings, ib.streamSettings),
       vlessFlow,
       vlessEncryption,
       vlessDecryption: parsed.vlessDecryption ?? "none",
@@ -977,6 +986,8 @@ export function InboundsPage() {
       const out = {
         ...f,
         protocol,
+        interfaceForm: interfaceForm(protocol),
+        port: protocol === "masque" ? 443 : f.port || randomPort(),
         streamForm,
         vlessFlow: isSidecar ? "" : f.vlessFlow,
         wireguardForm: isSwitchingToWg ? defaultWireguardForm() : f.wireguardForm,
@@ -1195,10 +1206,11 @@ export function InboundsPage() {
   const buildInboundSubmitBody = useCallback(():
     | { ok: true; body: Record<string, unknown> }
     | { ok: false; message: string } => {
-    if (!form.port || form.port < 1 || form.port > 65535) {
+    if (form.protocol !== "tun" && (!form.port || form.port < 1 || form.port > 65535)) {
       return { ok: false, message: t("pages.inbounds.port") + ": 1–65535" };
     }
     const tagTrim = form.tag.trim();
+    if (form.protocol === "tun" && !tagTrim) return { ok: false, message: "TUN requires a unique tag" };
     const tagValidation = validateInboundTagInput(tagTrim);
     if (tagValidation) {
       return { ok: false, message: tagValidation };
@@ -1342,9 +1354,12 @@ export function InboundsPage() {
       multiNodeMode === true
         ? form.streamForm
         : { ...form.streamForm, hysteriaMultiPortMin: "", hysteriaMultiPortMax: "" };
-    let streamSettingsStr = isSidecar
+    const special = isInterfaceInbound(form.protocol)
+      ? buildInterfaceInbound(form.protocol, form.interfaceForm) : null;
+    if (special?.error) return { ok: false, message: special.error };
+    let streamSettingsStr = special?.stream ?? (isSidecar
       ? "{}"
-      : buildStreamSettingsFromForm(streamFormForBuild, form.protocol);
+      : buildStreamSettingsFromForm(streamFormForBuild, form.protocol));
     let sniffingStr = isSidecar
       ? JSON.stringify({
           enabled: false,
@@ -1379,7 +1394,7 @@ export function InboundsPage() {
       if (coreTagValidation) {
         return { ok: false, message: coreTagValidation };
       }
-    } else if (!isSidecar) {
+    } else if (!isSidecar && !special) {
       const rt = roundTripInboundStreamSettings(streamSettingsStr, form.protocol);
       if (!rt.ok) {
         return { ok: false, message: rt.message };
@@ -1434,7 +1449,9 @@ export function InboundsPage() {
     };
 
     let settings: string;
-    if (settingsFromCore != null) {
+    if (special?.settings) {
+      settings = special.settings;
+    } else if (settingsFromCore != null) {
       settings = settingsFromCore;
     } else if (form.protocol === "wireguard" || form.protocol === "amneziawg") {
       settings = "{}";
@@ -1480,8 +1497,8 @@ export function InboundsPage() {
       remark: joinNameFlag(form.nameFlag, form.remark),
       tag: coreTag ?? tagTrim,
       enable: form.enable,
-      listen: coreListen ?? form.listen.trim(),
-      port: corePort ?? form.port,
+      listen: form.protocol === "tun" ? "" : coreListen ?? form.listen.trim(),
+      port: form.protocol === "tun" ? 0 : corePort ?? form.port,
       protocol: form.protocol,
       settings,
       streamSettings: streamSettingsStr,
@@ -1510,6 +1527,7 @@ export function InboundsPage() {
     baselineSettings,
     editId,
     form,
+    multiNodeMode,
     nodeBindings,
     nodes.length,
     preserveTraffic,
@@ -1746,7 +1764,7 @@ export function InboundsPage() {
   const inboundStepOrder = useMemo<InboundStepId[]>(() => {
     // mixed: inbounds use client assignments only — no per-protocol auth step.
     // telemt: settings UI lives on the auth step (same slot as other protocols).
-    const hasAuth = form.protocol !== "mixed";
+    const hasAuth = form.protocol !== "mixed" && !isInterfaceInbound(form.protocol);
     return INBOUND_STEP_ORDER.filter((id) => {
       if (id === "nodes" && multiNodeMode !== true) return false;
       if (id === "auth" && !hasAuth) return false;
@@ -2487,7 +2505,7 @@ export function InboundsPage() {
                       <td className="truncate p-3" title={r.protocol}>
                         {r.protocol}
                       </td>
-                      <td className="p-3 font-mono tabular-nums">{r.port}</td>
+                      <td className="p-3 font-mono tabular-nums">{r.protocol === "tun" ? "—" : r.port}</td>
                       <td className="p-3 tabular-nums whitespace-nowrap">
                         {sizeFormat(r.up)} / {sizeFormat(r.down)}
                       </td>
@@ -2656,6 +2674,7 @@ export function InboundsPage() {
               </div>
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end sm:gap-3">
                 {form.protocol !== "wireguard" &&
+                !isInterfaceInbound(form.protocol) &&
                 form.protocol !== "telemt" &&
                 form.protocol !== "amneziawg" ? (
                   <div
@@ -2719,9 +2738,8 @@ export function InboundsPage() {
                 <div className="text-xs text-[var(--fg-subtle)] sm:text-right">
                   {t("protocol")}:{" "}
                   <span className="font-mono text-[var(--fg)]">{form.protocol}</span>
-                  <span className="mx-2">·</span>
-                  {t("pages.inbounds.port")}:{" "}
-                  <span className="font-mono text-[var(--fg)]">{form.port}</span>
+                  {form.protocol !== "tun" && <span className="mx-2">·</span>}
+                  {form.protocol !== "tun" && <span className="font-mono text-[var(--fg)]">{t("pages.inbounds.port")} {form.port}</span>}
                 </div>
               </div>
             </div>
@@ -2913,7 +2931,7 @@ export function InboundsPage() {
               </div>
 
               <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
+                {form.protocol !== "tun" && <div>
                   <label className="mb-1.5 block text-xs font-medium text-[var(--fg-muted)]" htmlFor="in-port">
                     {t("pages.inbounds.port")} *
                   </label>
@@ -2928,7 +2946,7 @@ export function InboundsPage() {
                     }
                     required
                   />
-                </div>
+                </div>}
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-[var(--fg-muted)]" htmlFor="in-proto">
                     {t("protocol")} *
@@ -2947,7 +2965,7 @@ export function InboundsPage() {
                 </div>
               </div>
 
-              <div className="mt-3">
+              {form.protocol !== "tun" && <div className="mt-3">
                 <label className="mb-1.5 block text-xs font-medium text-[var(--fg-muted)]" htmlFor="in-listen">
                   {t("pages.inbounds.addInboundListenLabel")}
                 </label>
@@ -2960,7 +2978,7 @@ export function InboundsPage() {
                 <p className="mt-1 text-xs text-[var(--fg-subtle)]">
                   {t("pages.inbounds.addInboundListenHint")}
                 </p>
-              </div>
+              </div>}
 
               <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
@@ -3011,7 +3029,28 @@ export function InboundsPage() {
             </>
             ) : null}
 
-            {step === "transport" ? (
+            {step === "transport" && isInterfaceInbound(form.protocol) ? (
+              <InboundFormSection title={form.protocol === "tun" ? "TUN" : "MASQUE · HTTP/3"}>
+                <p className="mb-3 text-sm text-[var(--fg-muted)]">
+                  {form.protocol === "tun"
+                    ? t("pages.inbounds.tunHint", { defaultValue: "Requires /dev/net/tun and NET_ADMIN on Linux. Set a unique tag. Configure routes manually." })
+                    : t("pages.inbounds.masqueHint", { defaultValue: "Use certificate paths on the Xray host. Assign users in Clients after saving. Login with the client name and password." })}
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {([["prefixes", form.protocol === "tun" ? "Gateway (CIDR)" : "IPv4, IPv6 (CIDR)"],
+                    ["mtu", "MTU"], ["path", "CONNECT-IP path"], ["cert", "TLS certificateFile"], ["key", "TLS keyFile"]] as const)
+                    .slice(0, form.protocol === "tun" ? 2 : 5).map(([field, label]) => (
+                      <label key={field} className="text-xs text-[var(--fg-muted)]">
+                        {label}
+                        <Input value={form.interfaceForm[field]} onChange={e => {
+                          const value = e.target.value;
+                          setForm(f => ({ ...f, interfaceForm: { ...f.interfaceForm, [field]: value } }));
+                        }} />
+                      </label>
+                    ))}
+                </div>
+              </InboundFormSection>
+            ) : step === "transport" ? (
             <InboundFormSection
               title={t("pages.inbounds.sectionTransport", {
                 defaultValue: "Transport & encryption",

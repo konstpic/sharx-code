@@ -307,6 +307,10 @@ func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, 
 			newOutbounds = append(newOutbounds, s.genVless(inbound, streamSettings, client))
 		case string(model.Trojan), string(model.Shadowsocks):
 			newOutbounds = append(newOutbounds, s.genServer(inbound, streamSettings, client))
+		case string(model.Masque):
+			if mx := s.genMasque(inbound, newStream, client); len(mx) > 0 {
+				newOutbounds = append(newOutbounds, mx)
+			}
 		case string(model.Mixed):
 			if mx := s.genMixed(inbound, streamSettings, client); len(mx) > 0 {
 				newOutbounds = append(newOutbounds, mx)
@@ -435,17 +439,7 @@ func (s *SubJsonService) genMixed(inbound *model.Inbound, streamSettings json_ut
 		Protocol:       "socks",
 		Tag:            "proxy",
 		StreamSettings: streamSettings,
-		Settings: map[string]any{
-			"servers": []map[string]any{
-				{
-					"address": inbound.Listen,
-					"port":    inbound.Port,
-					"users": []map[string]any{
-						{"user": user, "pass": pass, "level": 8},
-					},
-				},
-			},
-		},
+		Settings:       map[string]any{"address": inbound.Listen, "port": inbound.Port, "user": user, "pass": pass, "level": 8},
 	}
 	if s.mux != "" {
 		outbound.Mux = json_util.RawMessage(s.mux)
@@ -528,18 +522,6 @@ func (s *SubJsonService) realityData(rData map[string]any) map[string]any {
 
 func (s *SubJsonService) genVnext(inbound *model.Inbound, streamSettings json_util.RawMessage, client model.Client) json_util.RawMessage {
 	outbound := Outbound{}
-	usersData := make([]UserVnext, 1)
-
-	usersData[0].ID = client.ID
-	usersData[0].Email = client.Email
-	usersData[0].Security = client.Security
-	vnextData := make([]VnextSetting, 1)
-	vnextData[0] = VnextSetting{
-		Address: inbound.Listen,
-		Port:    inbound.Port,
-		Users:   usersData,
-	}
-
 	outbound.Protocol = string(inbound.Protocol)
 	outbound.Tag = "proxy"
 	if s.mux != "" {
@@ -547,7 +529,7 @@ func (s *SubJsonService) genVnext(inbound *model.Inbound, streamSettings json_ut
 	}
 	outbound.StreamSettings = streamSettings
 	outbound.Settings = map[string]any{
-		"vnext": vnextData,
+		"address": inbound.Listen, "port": inbound.Port, "id": client.ID, "email": client.Email, "security": client.Security,
 	}
 
 	result, _ := json.MarshalIndent(outbound, "", "  ")
@@ -603,25 +585,18 @@ func (s *SubJsonService) genVless(inbound *model.Inbound, streamSettings json_ut
 func (s *SubJsonService) genServer(inbound *model.Inbound, streamSettings json_util.RawMessage, client model.Client) json_util.RawMessage {
 	outbound := Outbound{}
 
-	serverData := make([]ServerSetting, 1)
 	secret := s.effectivePassword(inbound, client)
-	serverData[0] = ServerSetting{
-		Address:  inbound.Listen,
-		Port:     inbound.Port,
-		Level:    8,
-		Password: secret,
-	}
-
+	outbound.Settings = map[string]any{"address": inbound.Listen, "port": inbound.Port, "level": 8, "password": secret}
 	if model.NormalizeProtocol(inbound.Protocol) == model.Shadowsocks {
 		var inboundSettings map[string]any
 		json.Unmarshal([]byte(inbound.Settings), &inboundSettings)
 		method, _ := inboundSettings["method"].(string)
-		serverData[0].Method = method
+		outbound.Settings["method"] = method
 
 		// server password in multi-user 2022 protocols
 		if strings.HasPrefix(method, "2022") {
 			if serverPassword, ok := inboundSettings["password"].(string); ok {
-				serverData[0].Password = fmt.Sprintf("%s:%s", serverPassword, secret)
+				outbound.Settings["password"] = fmt.Sprintf("%s:%s", serverPassword, secret)
 			}
 		}
 	}
@@ -632,9 +607,6 @@ func (s *SubJsonService) genServer(inbound *model.Inbound, streamSettings json_u
 		outbound.Mux = json_util.RawMessage(s.mux)
 	}
 	outbound.StreamSettings = streamSettings
-	outbound.Settings = map[string]any{
-		"servers": serverData,
-	}
 
 	result, _ := json.MarshalIndent(outbound, "", "  ")
 	return result
@@ -708,22 +680,18 @@ type Outbound struct {
 	Settings       map[string]any       `json:"settings,omitempty"`
 }
 
-type VnextSetting struct {
-	Address string      `json:"address"`
-	Port    int         `json:"port"`
-	Users   []UserVnext `json:"users"`
-}
-
-type UserVnext struct {
-	ID       string `json:"id"`
-	Email    string `json:"email,omitempty"`
-	Security string `json:"security,omitempty"`
-}
-
-type ServerSetting struct {
-	Password string `json:"password"`
-	Level    int    `json:"level"`
-	Address  string `json:"address"`
-	Port     int    `json:"port"`
-	Method   string `json:"method,omitempty"`
+// Build the client transport from an allowlist. Server certificate paths,
+// inline private keys and other clients must never enter a subscription.
+func (s *SubJsonService) genMasque(ib *model.Inbound, stream map[string]any, c model.Client) json_util.RawMessage {
+	if c.Email == "" || c.Password == "" || stream["security"] != "tls" {
+		return nil
+	}
+	ms, _ := stream["masqueSettings"].(map[string]any)
+	path, _ := ms["path"].(string)
+	clientStream, _ := json.Marshal(map[string]any{
+		"network": "masque", "security": "tls", "tlsSettings": map[string]any{"alpn": []string{"h3"}, "serverName": ib.Listen},
+		"masqueSettings": map[string]any{"path": path, "user": c.Email, "pass": c.Password},
+	})
+	result, _ := json.Marshal(Outbound{Protocol: "masque", Tag: "proxy", Settings: map[string]any{"address": ib.Listen, "port": ib.Port}, StreamSettings: clientStream})
+	return result
 }

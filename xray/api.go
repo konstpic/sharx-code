@@ -22,6 +22,7 @@ import (
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/infra/conf"
 	hysteriaAccount "github.com/xtls/xray-core/proxy/hysteria/account"
+	"github.com/xtls/xray-core/proxy/masque"
 	"github.com/xtls/xray-core/proxy/shadowsocks"
 	"github.com/xtls/xray-core/proxy/shadowsocks_2022"
 	"github.com/xtls/xray-core/proxy/trojan"
@@ -195,6 +196,16 @@ func (x *XrayAPI) AddUser(Protocol string, inboundTag string, user map[string]an
 				Email: email,
 			})
 		}
+	case "masque":
+		email, _ := user["email"].(string)
+		pass, _ := user["pass"].(string)
+		if pass == "" {
+			pass, _ = user["password"].(string)
+		}
+		if pass == "" || email == "" || strings.Contains(email, ":") {
+			return fmt.Errorf("invalid MASQUE user")
+		}
+		account = serial.ToTypedMessage(&masque.Account{Password: pass})
 	case "hysteria", "hysteria2":
 		auth, ok := user["auth"].(string)
 		if !ok {

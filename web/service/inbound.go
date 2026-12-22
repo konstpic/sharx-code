@@ -262,12 +262,15 @@ func (s *InboundService) generateInboundTag(inbound *model.Inbound, multiMode bo
 }
 
 // checkPortExist reports whether the standalone (single-node) DB already contains an inbound
-// that conflicts on port/listen with the given protocol. Hysteria2 uses UDP; all other protocols
+// that conflicts on port/listen with the given protocol. Hysteria2 and MASQUE use UDP; all other protocols
 // use TCP, so a hy2 inbound and a non-hy2 inbound may share the same port (mirrors multi-node
 // logic from NodeService.CheckInboundPortConflictOnNodes).
 func (s *InboundService) checkPortExist(listen string, port int, protocol model.Protocol, ignoreId int) (bool, error) {
 	db := database.GetDB()
-	isHy2 := model.NormalizeProtocol(protocol) == model.Hysteria2
+	if model.NormalizeProtocol(protocol) == model.Tun {
+		return false, nil
+	}
+	udp := []string{"hysteria2", "masque"}
 	if listen == "" || listen == "0.0.0.0" || listen == "::" || listen == "::0" {
 		db = db.Model(model.Inbound{}).Where("port = ?", port)
 	} else {
@@ -279,11 +282,10 @@ func (s *InboundService) checkPortExist(listen string, port int, protocol model.
 		db = db.Where("id != ?", ignoreId)
 	}
 	// Only conflict with inbounds that share the same transport layer:
-	// hysteria2 = UDP; everything else = TCP.
-	if isHy2 {
-		db = db.Where("protocol = ?", string(model.Hysteria2))
+	if usesQUICListener(protocol) {
+		db = db.Where("protocol IN ?", udp)
 	} else {
-		db = db.Where("protocol != ?", string(model.Hysteria2))
+		db = db.Where("protocol NOT IN ?", udp)
 	}
 	var count int64
 	err := db.Count(&count).Error
@@ -340,6 +342,9 @@ func VLESSFlowFromInboundSettings(inboundSettings string) string {
 // This method creates a minimal Settings structure with only fields needed by Xray.
 func (s *InboundService) BuildSettingsFromClientEntities(inbound *model.Inbound, clientEntities []*model.ClientEntity) (string, error) {
 	proto := model.NormalizeProtocol(inbound.Protocol)
+	if proto == model.Tun {
+		return inbound.Settings, nil
+	}
 	// Parse existing settings to preserve other fields (like encryption for VLESS)
 	var settings map[string]any
 	if inbound.Settings != "" {
@@ -435,6 +440,11 @@ func (s *InboundService) BuildSettingsFromClientEntities(inbound *model.Inbound,
 		client["email"] = entity.Name
 
 		switch proto {
+		case model.Masque:
+			if entity.Password == "" || entity.Name == "" || strings.Contains(entity.Name, ":") {
+				return "", fmt.Errorf("invalid MASQUE client %d", entity.Id)
+			}
+			client["pass"] = entity.Password
 		case model.Trojan:
 			client["password"] = entity.Password
 		case model.Hysteria, model.Hysteria2:
@@ -494,7 +504,7 @@ func (s *InboundService) RebuildInboundSettingsForXray(inbound *model.Inbound, c
 		return "", nil
 	}
 	switch model.NormalizeProtocol(inbound.Protocol) {
-	case model.WireGuard, model.AmneziaWG, model.Shadowsocks:
+	case model.Masque, model.WireGuard, model.AmneziaWG, model.Shadowsocks:
 		return s.BuildSettingsFromClientEntities(inbound, clients)
 	default:
 		return inbound.Settings, nil
@@ -631,6 +641,9 @@ func (s *InboundService) checkEmailExistForInbound(inbound *model.Inbound) (stri
 // then saves the inbound to the database and optionally adds it to the running Xray instance.
 // Returns the created inbound, whether Xray needs restart, and any error.
 func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, bool, error) {
+	if err := validateInterfaceInbound(inbound); err != nil {
+		return inbound, false, err
+	}
 	// Check port uniqueness only in single-node mode
 	// In multi-node mode, same port is allowed (with different SNI), but one node cannot have two inbounds with same port
 	settingService := SettingService{}
@@ -708,7 +721,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 	if len(clients) > 0 {
 		for _, client := range clients {
 			switch inbound.Protocol {
-			case "trojan", "hysteria", "hysteria2", "mixed":
+			case "masque", "trojan", "hysteria", "hysteria2", "mixed":
 				if client.Password == "" {
 					return inbound, false, common.NewError("empty client ID")
 				}
@@ -1042,6 +1055,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	logger.Debugf("[DEBUG-AGENT] UpdateInbound service: START, inboundId=%d, listen=%s, port=%d, protocol=%s", inbound.Id, inbound.Listen, inbound.Port, inbound.Protocol)
 	// #endregion
 
+	if err := validateInterfaceInbound(inbound); err != nil {
+		return inbound, false, err
+	}
 	// Check port uniqueness only in single-node mode
 	// In multi-node mode, same port is allowed (with different SNI), but one node cannot have two inbounds with same port
 	settingService := SettingService{}
@@ -1087,6 +1103,18 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		return inbound, false, err
 	}
 
+	// MASQUE credentials always come from client assignments, including after a form edit.
+	if inbound.Protocol == model.Masque {
+		cs := ClientService{}
+		assigned, err := cs.GetClientsForInbound(inbound.Id)
+		if err != nil {
+			return inbound, false, err
+		}
+		inbound.Settings, err = s.BuildSettingsFromClientEntities(inbound, assigned)
+		if err != nil {
+			return inbound, false, err
+		}
+	}
 	// WireGuard / AmneziaWG: panel no longer posts peers; keep existing DB peers (from client assignment).
 	if model.NormalizeProtocol(inbound.Protocol) == model.WireGuard || model.NormalizeProtocol(inbound.Protocol) == model.AmneziaWG {
 		merged, err2 := PreserveWireGuardPeersOnInboundUpdate(inbound.Settings, oldInbound.Settings)
@@ -1231,7 +1259,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	//    already updated by a concurrent goroutine before we read oldInbound, OR
 	// 3. In single mode and Xray is running locally
 	// Sidecar inbounds (Telemt, AmneziaWG) are never updated via Xray API — always full push / restart.
-	useFastAPI := !isSidecarInbound && (onlySettingsChanged || (multiMode && structureUnchanged) || (p != nil && !multiMode))
+	useFastAPI := inbound.Protocol != model.Tun && inbound.Protocol != model.Masque && !isSidecarInbound && (onlySettingsChanged || (multiMode && structureUnchanged) || (p != nil && !multiMode))
 
 	logger.Debugf("UpdateInbound: inboundId=%d tag=%s multiMode=%v onlySettingsChanged=%v settingsMatchDB=%v useFastAPI=%v structureUnchanged=%v",
 		inbound.Id, tag, multiMode, onlySettingsChanged, settingsMatchDB, useFastAPI, structureUnchanged)
@@ -1405,7 +1433,7 @@ func (s *InboundService) AddInboundClient(data *model.Inbound) (bool, error) {
 	// Validate client IDs
 	for _, client := range clients {
 		switch oldInbound.Protocol {
-		case "trojan", "hysteria", "hysteria2":
+		case "masque", "trojan", "hysteria", "hysteria2":
 			if client.Password == "" {
 				return false, common.NewError("empty client ID")
 			}
@@ -2088,7 +2116,7 @@ func (s *InboundService) SetClientTelegramUserID(trafficId int, tgId int64) (boo
 	for _, oldClient := range oldClients {
 		if oldClient.Email == clientEmail {
 			switch inbound.Protocol {
-			case "trojan", "hysteria", "hysteria2":
+			case "masque", "trojan", "hysteria", "hysteria2":
 				clientId = oldClient.Password
 			case "shadowsocks":
 				clientId = oldClient.Email
@@ -2174,7 +2202,7 @@ func (s *InboundService) ToggleClientEnableByEmail(clientEmail string) (bool, bo
 	for _, oldClient := range oldClients {
 		if oldClient.Email == clientEmail {
 			switch inbound.Protocol {
-			case "trojan", "hysteria", "hysteria2":
+			case "masque", "trojan", "hysteria", "hysteria2":
 				clientId = oldClient.Password
 			case "shadowsocks":
 				clientId = oldClient.Email
@@ -2255,7 +2283,7 @@ func (s *InboundService) ResetClientExpiryTimeByEmail(clientEmail string, expiry
 	for _, oldClient := range oldClients {
 		if oldClient.Email == clientEmail {
 			switch inbound.Protocol {
-			case "trojan", "hysteria", "hysteria2":
+			case "masque", "trojan", "hysteria", "hysteria2":
 				clientId = oldClient.Password
 			case "shadowsocks":
 				clientId = oldClient.Email
@@ -2317,7 +2345,7 @@ func (s *InboundService) ResetClientTrafficLimitByEmail(clientEmail string, tota
 	for _, oldClient := range oldClients {
 		if oldClient.Email == clientEmail {
 			switch inbound.Protocol {
-			case "trojan", "hysteria", "hysteria2":
+			case "masque", "trojan", "hysteria", "hysteria2":
 				clientId = oldClient.Password
 			case "shadowsocks":
 				clientId = oldClient.Email

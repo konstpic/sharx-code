@@ -177,7 +177,7 @@ volumes:
 `;
 }
 
-const isUdpProtocol = (p?: string) => p === "hysteria" || p === "hysteria2" || p === "wireguard" || p === "amneziawg";
+const isUdpProtocol = (p?: string) => p === "masque" || p === "hysteria" || p === "hysteria2" || p === "wireguard" || p === "amneziawg";
 
 function statusTone(s: string): "green" | "rose" | "amber" | "neutral" {
   if (s === "online") return "green";
@@ -228,7 +228,7 @@ export function BalancersPage() {
 
   const loadInbounds = useCallback(async () => {
     const r = await getJson<InboundOption[]>(panel("api/inbounds/list"));
-    if (r.success && Array.isArray(r.obj)) setInbounds(r.obj);
+    if (r.success && Array.isArray(r.obj)) setInbounds(r.obj.filter((ib: InboundOption) => ib.protocol !== "tun"));
   }, []);
 
   useEffect(() => {
