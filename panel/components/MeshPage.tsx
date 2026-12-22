@@ -36,7 +36,13 @@ import { MeshHelp } from "@/components/mesh/MeshHelp";
 import { MeshOverview } from "@/components/mesh/MeshOverview";
 import { MeshInboundCreate } from "@/components/mesh/MeshInboundCreate";
 import { MeshProbes, type MeshProbeTarget } from "@/components/mesh/MeshProbes";
-import { type MeshView } from "@/components/mesh/model";
+import { MeshRelayScopeSelect } from "@/components/mesh/MeshRelayScopeSelect";
+import {
+  availableRelayInbounds,
+  relayNodeId,
+  type MeshView,
+  type RelayInboundOption,
+} from "@/components/mesh/model";
 import { LogExplorer, type LogEntry } from "@/components/LogExplorer";
 
 type Settings = {
@@ -50,6 +56,7 @@ type Settings = {
   probes?: MeshProbeTarget[];
 };
 type Worker = { id: number; name: string; enable: boolean };
+type InboundOption = RelayInboundOption;
 type Balancer = {
   id: number;
   name: string;
@@ -121,7 +128,8 @@ export function MeshPage() {
     [settings, setSettings] = useState(defaults);
   const [ports, setPorts] = useState(""),
     [nodes, setNodes] = useState<Worker[]>([]),
-    [balancers, setBalancers] = useState<Balancer[]>([]);
+    [balancers, setBalancers] = useState<Balancer[]>([]),
+    [inbounds, setInbounds] = useState<InboundOption[]>([]);
   /** Checks per connection: an empty node means "all exit nodes". */
   const probes = settings.probes || [];
   const setProbes = (next: MeshProbeTarget[]) =>
@@ -166,6 +174,15 @@ export function MeshPage() {
         setMulti(Boolean(mode.obj.multiNodeMode));
         if (!mode.obj.multiNodeMode) return;
         await load();
+        if (can("inbounds:read")) {
+          try {
+            const r = await getJson<InboundOption[]>(panel("api/inbounds/list"));
+            if (alive.current && r.success && Array.isArray(r.obj))
+              setInbounds(r.obj);
+          } catch {
+            // Keep the scope list empty; the mesh status still loads.
+          }
+        }
         if (can("nodes:read")) {
           const r = await getJson<Worker[]>(panel("node/list"));
           if (alive.current && r.success) setNodes(r.obj ?? []);
@@ -669,7 +686,12 @@ export function MeshPage() {
                         member = status.quorum?.members.some(
                           (m) => m.name === name,
                         ),
-                        age = top?.agent_age;
+                        age = top?.agent_age,
+                        scope = status.relays?.[name]?.scope,
+                        relayInbounds = availableRelayInbounds(
+                          inbounds,
+                          relayNodeId(name, n.rw_node),
+                        );
                       return (
                         <div
                           key={name}
@@ -701,28 +723,47 @@ export function MeshPage() {
                             {operate && (
                               <div className="flex flex-wrap items-center justify-end gap-2">
                                 {n.role === "exit" && (
-                                  <SelectNative
-                                    className="!w-40 shrink-0"
-                                    aria-label={`${tr("relayMode", "Relay mode")} ${label(name)}`}
-                                    disabled={busy || !status.quorum?.quorum}
-                                    value={status.relay_modes?.[name] ?? "auto"}
-                                    onChange={(e) =>
-                                      void action("relay", {
-                                        exit: name,
-                                        mode: e.target.value,
-                                      })
-                                    }
-                                  >
-                                    <option value="auto">
-                                      {tr("auto", "Automatic")}
-                                    </option>
-                                    <option value="direct">
-                                      {tr("direct", "Direct")}
-                                    </option>
-                                    <option value="relay">
-                                      {tr("relay", "Relay")}
-                                    </option>
-                                  </SelectNative>
+                                  <>
+                                    <SelectNative
+                                      className="!w-40 shrink-0"
+                                      aria-label={`${tr("relayMode", "Relay mode")} ${label(name)}`}
+                                      disabled={busy || !status.quorum?.quorum}
+                                      value={status.relay_modes?.[name] ?? "auto"}
+                                      onChange={(e) =>
+                                        void action("relay", {
+                                          exit: name,
+                                          mode: e.target.value,
+                                        })
+                                      }
+                                    >
+                                      <option value="auto">
+                                        {tr("auto", "Automatic")}
+                                      </option>
+                                      <option value="direct">
+                                        {tr("direct", "Direct")}
+                                      </option>
+                                      <option value="relay">
+                                        {tr("relay", "Relay")}
+                                      </option>
+                                    </SelectNative>
+                                    <MeshRelayScopeSelect
+                                      className="!w-40 shrink-0"
+                                      scope={scope}
+                                      available={relayInbounds}
+                                      allLabel={tr("relayInboundsAll", "All")}
+                                      ariaLabel={`${tr("relayInbounds", "Inbounds")} ${label(name)}`}
+                                      disabled={busy || !status.quorum?.quorum || !can("inbounds:read")}
+                                      onCommit={(next) =>
+                                        action("relay", {
+                                          exit: name,
+                                          mode:
+                                            status.relay_modes?.[name] ??
+                                            "auto",
+                                          inbounds: next,
+                                        })
+                                      }
+                                    />
+                                  </>
                                 )}
                                 <IconButton
                                   label={
