@@ -4,7 +4,9 @@
 
 ## Network Map
 
-Open **Network Map** below Overview. Select an object and click Route to highlight its connections. Drag icons to rearrange the map. Reset restores the default layout and zoom.
+Open **Network Map** below Overview. Hover over a card to highlight connections. Click a group to expand it. To isolate one branch, select an object from the list or click its card and choose **Route**. Click **Whole network** to return to the overview.
+
+Each host can link to one or more inbounds. The map shows the host’s assigned node or pool when configured. Drag cards to rearrange the map. Reset restores the default layout and zoom.
 
 Moving dots show the direction of traffic using changes in byte counters. Dashed lines show configured connections without a measured rate. An inbound assigned to multiple nodes does not distribute its total across those nodes. The chart keeps up to a minute of samples while open. Pause freezes the view. Wait for two samples after resuming.
 
