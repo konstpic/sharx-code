@@ -1,0 +1,329 @@
+import { relayNodeId, type MeshView } from "../mesh/model";
+
+export type Bytes = { up: number; down: number };
+type Counter = Partial<Bytes>;
+type Entity = { id: number; name?: string; enable?: boolean; status?: string };
+type Proxy = Entity & {
+  remark?: string;
+  protocol: string;
+  tag: string;
+  nodeIds?: number[];
+  coreConfigProfileId?: number;
+};
+export type Matrix = {
+  multiNode: boolean;
+  nodes?: { id: number; fetch: string }[] | null;
+  rows?:
+    | { email: string; values: (Bytes & { ok: boolean; online: boolean })[] }[]
+    | null;
+};
+export type Sources = {
+  multi: boolean;
+  nodes: (Entity &
+    Counter & {
+      responseTime?: number;
+      inbounds?: Entity[];
+      profiles?: Entity[];
+    })[];
+  inbounds: (Proxy &
+    Counter & {
+      port: number;
+      nodeId?: number;
+      nodeBindings?: { nodeId: number }[];
+    })[];
+  hosts: (Entity & { address: string; port: number; inboundIds?: number[] })[];
+  pools: (Entity & {
+    pools?: {
+      id: number;
+      inboundId: number;
+      listenPort: number;
+      enable: boolean;
+      members?: { nodeId: number; enable: boolean }[];
+    }[];
+  })[];
+  outbounds: Proxy[];
+  stats: (Bytes & { tag: string })[];
+  mesh: MeshView;
+  matrix: Matrix;
+};
+export const initial: Sources = {
+  multi: true,
+  nodes: [],
+  inbounds: [],
+  hosts: [],
+  pools: [],
+  outbounds: [],
+  stats: [],
+  mesh: {},
+  matrix: { multiNode: true },
+};
+export type Point = Bytes & { time: number };
+export const TTL = 30000;
+export class Rates {
+  private previous = new Map<string, Point>();
+  readonly series = new Map<string, Point[]>();
+  add(id: string, bytes: Counter, time: number) {
+    const { up, down } = bytes;
+    if (
+      up == null ||
+      down == null ||
+      !Number.isFinite(up) ||
+      !Number.isFinite(down) ||
+      up < 0 ||
+      down < 0
+    )
+      return;
+    const prev = this.previous.get(id);
+    if (prev && time - prev.time < 500) return;
+    this.previous.set(id, { up, down, time });
+    if (!prev || time - prev.time > TTL || up < prev.up || down < prev.down) {
+      this.series.delete(id);
+      return;
+    }
+    const scale = 8 / 1000 / (time - prev.time);
+    const samples = (this.series.get(id) || []).filter(
+      (p) => time - p.time <= 60000,
+    );
+    samples.push({
+      time,
+      up: (up - prev.up) * scale,
+      down: (down - prev.down) * scale,
+    });
+    this.series.set(id, samples);
+  }
+  forget(id: string) {
+    this.previous.delete(id);
+    this.series.delete(id);
+  }
+  prune(now: number) {
+    for (const [id, p] of this.previous)
+      if (now - p.time > 60000) {
+        this.previous.delete(id);
+        this.series.delete(id);
+      }
+  }
+}
+export function clientTotals(matrix: Matrix, email: string) {
+  const rows = (matrix.rows ?? []).filter(
+    (row) => !email || row.email === email,
+  );
+  const totals = new Map<number, Bytes>();
+  let online = 0;
+  const cols = matrix.nodes ?? [];
+  for (const row of rows) {
+    let active = false;
+    cols.forEach((col, i) => {
+      const v = row.values?.[i];
+      if (!v?.ok || col.fetch !== "ok") return;
+      const sum = totals.get(col.id) ?? { up: 0, down: 0 };
+      sum.up += v.up;
+      sum.down += v.down;
+      totals.set(col.id, sum);
+      active ||= v.online;
+    });
+    if (active) online++;
+  }
+  return { online, totals };
+}
+export type Kind =
+  | "clients"
+  | "hosts"
+  | "inbounds"
+  | "pools"
+  | "nodes"
+  | "outbounds"
+  | "egress"
+  | "relay";
+export type Vertex = {
+  id: string;
+  kind: Kind;
+  name: string;
+  desc: string;
+  col: number;
+  disabled?: boolean;
+  metric?: string;
+};
+export type Edge = {
+  from: string;
+  to: string;
+  metric?: string;
+  disabled?: boolean;
+};
+export function graph(
+  data: Sources,
+  clients: boolean,
+  email: string,
+  txt: (k: string) => string,
+) {
+  const nodes: Vertex[] = [],
+    edges: Edge[] = [];
+  const add = (
+    id: string,
+    kind: Kind,
+    name: string,
+    desc: string,
+    col: number,
+    disabled = false,
+    metric?: string,
+  ) => nodes.push({ id, kind, name, desc, col, disabled, metric });
+  const link = (from: string, to: string, metric?: string, disabled = false) =>
+    edges.push({ from, to, metric, disabled });
+  const workers = data.multi
+    ? data.nodes
+    : [{ id: 0, name: txt("local") } as Sources["nodes"][number]];
+  const bindings = new Map<number, Set<number>>();
+  function bind(i: number, n: number) {
+    if (!bindings.has(i)) bindings.set(i, new Set());
+    bindings.get(i)!.add(n);
+  }
+  for (const n of workers) {
+    const id = "n" + n.id;
+    add(
+      id,
+      "nodes",
+      n.name || "#" + n.id,
+      [n.status, n.responseTime ? n.responseTime + " ms" : ""]
+        .filter(Boolean)
+        .join(" · "),
+      3,
+      n.enable === false || n.status === "offline" || n.status === "error",
+      clients ? "c" + n.id : data.multi ? id : undefined,
+    );
+    for (const ib of n.inbounds ?? []) bind(ib.id, n.id);
+  }
+  if (clients) {
+    const { online, totals } = clientTotals(data.matrix, email);
+    add(
+      "clients",
+      "clients",
+      email || txt("clients"),
+      online + " " + txt("online"),
+      0,
+      false,
+      "clients",
+    );
+    for (const [id] of totals) link("clients", "n" + id, "c" + id);
+  } else {
+    if (data.inbounds.length)
+      add(
+        "ingress",
+        "clients",
+        txt("clients"),
+        txt("ingress"),
+        0,
+        false,
+        "ingress",
+      );
+    for (const h of data.hosts) {
+      add(
+        "h" + h.id,
+        "hosts",
+        h.name || h.address,
+        h.address + (h.port ? ":" + h.port : ""),
+        0,
+        h.enable === false,
+      );
+      for (const ib of h.inboundIds ?? []) link("h" + h.id, "i" + ib);
+    }
+    for (const ib of data.inbounds) {
+      const id = "i" + ib.id;
+      add(
+        id,
+        "inbounds",
+        ib.remark || ib.tag || "#" + ib.id,
+        ib.protocol + (ib.port ? " · " + ib.port : ""),
+        1,
+        ib.enable === false,
+        id,
+      );
+      link("ingress", id, id);
+      if (!data.multi) bind(ib.id, 0);
+      for (const n of ib.nodeIds ?? []) bind(ib.id, n);
+      for (const b of ib.nodeBindings ?? []) bind(ib.id, b.nodeId);
+      if (ib.nodeId) bind(ib.id, ib.nodeId);
+      const assigned = bindings.get(ib.id);
+      for (const n of assigned ?? [])
+        link(id, "n" + n, assigned?.size === 1 ? id : undefined);
+    }
+    for (const bal of data.pools) {
+      for (const p of bal.pools ?? []) {
+        const id = "b" + bal.id + "-" + p.id;
+        add(
+          id,
+          "pools",
+          bal.name || "#" + bal.id,
+          "Pool #" + p.id + " · " + p.listenPort,
+          2,
+          bal.enable === false || !p.enable,
+        );
+        link("i" + p.inboundId, id);
+        for (const m of p.members ?? [])
+          link(id, "n" + m.nodeId, undefined, !m.enable);
+      }
+    }
+    for (const [name, r] of Object.entries(data.mesh.relays ?? {})) {
+      if (!r.on && !r.pending) continue;
+      const n = relayNodeId(name, data.mesh.enrolled?.[name]?.rw_node);
+      if (n === null) continue;
+      const id = "r" + name;
+      add(id, "relay", "Mesh · " + name, r.pending ? "…" : "Relay", 2);
+      for (const [ib, assigned] of bindings)
+        if (assigned.has(n) && (!r.scope?.length || r.scope.includes(ib)))
+          link("i" + ib, id);
+      link(id, "n" + n);
+    }
+  }
+  if (!clients && data.outbounds.length)
+    add("egress", "egress", txt("egress"), "Xray", 5);
+  for (const ob of clients ? [] : data.outbounds) {
+    const id = "o" + ob.id;
+    add(
+      id,
+      "outbounds",
+      ob.remark || ob.tag,
+      ob.protocol,
+      4,
+      ob.enable === false,
+      "t" + ob.tag,
+    );
+    const assignments = new Set(ob.nodeIds ?? []);
+    if (!data.multi) assignments.add(0);
+    if (ob.coreConfigProfileId)
+      for (const n of workers)
+        if (n.profiles?.some((p) => p.id === ob.coreConfigProfileId))
+          assignments.add(n.id);
+    for (const n of assignments) link("n" + n, id);
+    link(id, "egress", "t" + ob.tag);
+  }
+  const ids = new Map(nodes.map((n) => [n.id, n]));
+  return {
+    nodes,
+    edges: edges
+      .filter((e) => ids.has(e.from) && ids.has(e.to))
+      .map((e) => ({
+        ...e,
+        disabled:
+          e.disabled || ids.get(e.from)?.disabled || ids.get(e.to)?.disabled,
+      })),
+  };
+}
+// Follow ancestors and descendants independently so sibling branches stay dim.
+export function route(edges: Edge[], id: string) {
+  const visible = new Set([id]);
+  for (const forward of [true, false]) {
+    const next = new Map<string, string[]>();
+    for (const e of edges) {
+      if (e.disabled) continue;
+      const [a, b] = forward ? [e.from, e.to] : [e.to, e.from];
+      if (!next.has(a)) next.set(a, []);
+      next.get(a)!.push(b);
+    }
+    const seen = new Set([id]);
+    for (const x of seen)
+      for (const y of next.get(x) ?? []) {
+        seen.add(y);
+        visible.add(y);
+      }
+  }
+  return visible;
+}

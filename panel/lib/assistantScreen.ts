@@ -1,7 +1,7 @@
 import { stripBasePath } from "./paths";
 
 const pageIds = new Set(
-  "dashboard inbounds clients clients/statistics hosts bundles groups nodes nodes/balancers nodes/geography nodes/statistics nodes/mesh outbounds xray xray/geo xray-core-config-profiles settings/general settings/security settings/telegram settings/subscription settings/grafana access db-inspector api-docs sub".split(
+  "dashboard network-map inbounds clients clients/statistics hosts bundles groups nodes nodes/balancers nodes/geography nodes/statistics nodes/mesh outbounds xray xray/geo xray-core-config-profiles settings/general settings/security settings/telegram settings/subscription settings/grafana access db-inspector api-docs sub".split(
     " ",
   ),
 );

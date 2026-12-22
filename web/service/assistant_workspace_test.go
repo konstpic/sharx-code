@@ -97,6 +97,19 @@ func TestAssistantSettingChangesOnlyReviewedField(t *testing.T) {
 	}
 }
 
+func TestAssistantNetworkMap(t *testing.T) {
+	s := AssistantScreen{Page: "network-map"}
+	if !s.valid() {
+		t.Fatal("network map missing from panel pages")
+	}
+	for lang, title := range map[string]string{"ru": "Карта сети", "en": "Network Map"} {
+		txt, err := assistantManual(lang, s.Page, title)
+		if err != nil || !strings.Contains(txt, title) {
+			t.Fatal(txt, err)
+		}
+	}
+}
+
 func TestAssistantManualAndAllowedScreens(t *testing.T) {
 	txt, err := assistantManual("ru", "settings/general", "Режим Multi-Node")
 	if err != nil || !strings.Contains(txt, "Multi-Node") {

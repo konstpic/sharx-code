@@ -2,6 +2,14 @@
 
 [← Inbounds](./04-inbounds.md) | [Contents](./README.md) | [Hosts →](./06-hosts.md)
 
+## Network Map
+
+Open **Network Map** below Overview. Select an object and click Route to highlight its connections. Drag icons to rearrange the map. Reset restores the default layout and zoom.
+
+Moving dots show the direction of traffic using changes in byte counters. Dashed lines show configured connections without a measured rate. An inbound assigned to multiple nodes does not distribute its total across those nodes. The chart keeps up to a minute of samples while open. Pause freezes the view. Wait for two samples after resuming.
+
+Clients mode shows per-node totals and lets you select a single client. It requires read access to both nodes and clients. The map falls back to polling if the WebSocket disconnects.
+
 ## What Is a Node
 
 A **node** is a remote server with a SharX worker and Xray that processes client traffic. The panel manages nodes centrally: sends configuration, checks status, collects statistics.

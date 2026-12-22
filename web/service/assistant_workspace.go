@@ -240,7 +240,8 @@ func (s AssistantScreen) readControls(lang string, ids []int, shown map[int]bool
 }
 
 var panelPageNames = map[string][2]string{
-	"dashboard": {"Обзор", "Dashboard"}, "inbounds": {"Подключения", "Inbounds"}, "clients": {"Клиенты", "Clients"},
+	"network-map": {"Карта сети", "Network Map"},
+	"dashboard":   {"Обзор", "Dashboard"}, "inbounds": {"Подключения", "Inbounds"}, "clients": {"Клиенты", "Clients"},
 	"clients/statistics": {"Статистика клиентов", "Client statistics"}, "hosts": {"Хосты", "Hosts"}, "bundles": {"Пакеты", "Bundles"}, "groups": {"Группы", "Groups"},
 	"nodes": {"Ноды", "Nodes"}, "nodes/balancers": {"Балансировщики", "Balancers"}, "nodes/geography": {"География", "Geography"}, "nodes/statistics": {"Статистика нод", "Node statistics"}, "nodes/mesh": {"Mesh и релеи", "Mesh and relays"},
 	"outbounds": {"Исходящие подключения", "Outbounds"}, "xray": {"Конфигурация Xray", "Xray configuration"}, "xray/geo": {"Геофайлы", "Geo files"}, "xray-core-config-profiles": {"Профили конфигурации ядра", "Core configuration profiles"},

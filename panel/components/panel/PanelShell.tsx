@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
+  Bug,
+  Waypoints,
   Building2,
   LayoutDashboard,
   LogOut,
@@ -188,6 +190,12 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
         label: t("menu.dashboard"),
       },
       {
+        key: p("panel/network-map"),
+        href: linkP("panel/network-map"),
+        icon: <Waypoints className="size-[18px] shrink-0 opacity-90" />,
+        label: t("menu.networkMap"),
+      },
+      {
         key: p("panel/inbounds"),
         href: linkP("panel/inbounds"),
         icon: <User className="size-[18px] shrink-0 opacity-90" />,
@@ -237,6 +245,7 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
     // The menu shows only what the role may open. This is convenience: every endpoint behind a page checks the permission too.
     const NAV_PERM: Record<string, string> = {
       [p("panel/")]: "dashboard:read",
+      [p("panel/network-map")]: "inbounds:read|nodes:read",
       [p("panel/inbounds")]: "inbounds:read",
       [p("panel/groups")]: "groups:read",
       [p("panel/bundles")]: "bundles:read",
@@ -265,6 +274,7 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
     const u = routePath(pathname || "");
     const icons: Record<string, NavNode["icon"]> = {
       [p("panel/")]: LayoutDashboard,
+      [p("panel/network-map")]: Waypoints,
       [p("panel/inbounds")]: User,
       [p("panel/groups")]: Building2,
       [p("panel/bundles")]: Package,
@@ -408,6 +418,16 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+            <a
+              href="https://github.com/konstpic/SharX/issues/new"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center justify-center rounded-lg p-2 text-[var(--panel-chrome-icon)] transition-colors hover:bg-[rgba(34,211,238,0.08)] hover:text-[var(--ifm-color-primary)]"
+              aria-label={t("menu.reportBug")}
+              title={t("menu.reportBug")}
+            >
+              <Bug className="size-[18px]" aria-hidden />
+            </a>
             <PanelGitHubStarLink />
             <PanelTelegramNavLink />
             <PanelDonateNavLink />
