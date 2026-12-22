@@ -11,6 +11,7 @@ import (
 	"github.com/konstpic/sharx-code/v2/database/model"
 	"github.com/konstpic/sharx-code/v2/database/testdb"
 	"github.com/konstpic/sharx-code/v2/mesh"
+	"gorm.io/gorm"
 )
 
 func TestMeshSettingsRejectShellSyntaxAndBadPorts(t *testing.T) {
@@ -164,5 +165,216 @@ func TestMeshParticipantMustLeaveBeforeMetadataDeletion(t *testing.T) {
 	}
 	if e := (&BalancerService{}).Delete(b.Id); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestMeshHostsFrontedPlacementHostEligibility(t *testing.T) {
+	db := testdb.New(t)
+	t.Setenv("XUI_MESH_STATE_DIR", t.TempDir())
+	n := seedNode(t, db, "n160", "http://198.51.100.1:8080")
+	n2 := seedNode(t, db, "n161", "http://198.51.100.11:8080")
+	ib42 := seedInbound(t, db, 28210, model.VLESS)
+	ib45 := seedInbound(t, db, 443, model.Hysteria2)
+	for _, m := range []model.InboundNodeMapping{
+		{InboundId: ib42.Id, NodeId: n.Id, IncludeInSubscription: true, PublishedPort: 443},
+		{InboundId: ib42.Id, NodeId: n2.Id, IncludeInSubscription: true},
+		{InboundId: ib45.Id, NodeId: n.Id, IncludeInSubscription: true},
+	} {
+		if e := db.Create(&m).Error; e != nil {
+			t.Fatal(e)
+		}
+	}
+	fronted := model.Host{Name: "fronted", Address: "exit0.example.com", Kind: model.HostKindPlacement, NodeId: &n.Id, InboundId: &ib42.Id, Port: 443, Enable: true}
+	inherited := model.Host{Name: "inherited", Address: "exit1.example.com", Kind: model.HostKindPlacement, NodeId: &n2.Id, InboundId: &ib42.Id, Port: 0, Enable: true}
+	for _, h := range []*model.Host{&fronted, &inherited} {
+		if e := db.Create(h).Error; e != nil {
+			t.Fatal(e)
+		}
+	}
+	hosts, e := meshHosts(db)
+	if e != nil || len(hosts) != 2 {
+		t.Fatal(hosts, e)
+	}
+	for _, h := range hosts {
+		if !h.Eligible || h.InboundID != ib42.Id || h.InboundPort != 28210 {
+			t.Fatalf("host not eligible or missing inbound metadata: %+v", h)
+		}
+		if h.UUID == fmt.Sprint("host-", fronted.Id) && (h.Port != 443 || h.RawPort != 443) {
+			t.Fatalf("fronted host lost its own port: %+v", h)
+		}
+	}
+	// eligibility of the fronted host comes from its own binding published
+	// port, not from another inbound sharing port 443 on the node
+	db.Model(&model.Inbound{}).Where("id = ?", ib45.Id).Update("enable", false)
+	hosts, e = meshHosts(db)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, h := range hosts {
+		if !h.Eligible {
+			t.Fatalf("disabling hy2 changed fronted eligibility: %+v", h)
+		}
+	}
+	// with its own binding no longer publishing 443, another enabled inbound on
+	// 443 must not make the fronted host eligible
+	db.Model(&model.Inbound{}).Where("id = ?", ib45.Id).Update("enable", true)
+	db.Model(&model.InboundNodeMapping{}).Where("inbound_id = ? AND node_id = ?", ib42.Id, n.Id).Update("published_port", 0)
+	hosts, e = meshHosts(db)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, h := range hosts {
+		want := h.UUID == fmt.Sprint("host-", inherited.Id)
+		if h.Eligible != want {
+			t.Fatalf("unexpected eligibility %+v (want %v)", h, want)
+		}
+	}
+}
+
+func TestMeshPortsReturnsListenAndPublishedPorts(t *testing.T) {
+	db := testdb.New(t)
+	t.Setenv("XUI_MESH_STATE_DIR", t.TempDir())
+	if e := (&SettingService{}).SetMultiNodeMode(true); e != nil {
+		t.Fatal(e)
+	}
+	n := seedNode(t, db, "n160", "http://198.51.100.1:8080")
+	ib42 := seedInbound(t, db, 28210, model.VLESS)
+	ib45 := seedInbound(t, db, 40449, model.Hysteria2)
+	ib45.Enable = false
+	if e := db.Save(ib45).Error; e != nil {
+		t.Fatal(e)
+	}
+	ib46 := seedInbound(t, db, 40450, model.Telemt)
+	for _, m := range []model.InboundNodeMapping{
+		{InboundId: ib42.Id, NodeId: n.Id, IncludeInSubscription: true, PublishedPort: 443},
+		{InboundId: ib45.Id, NodeId: n.Id, IncludeInSubscription: true, PublishedPort: 444},
+		{InboundId: ib46.Id, NodeId: n.Id, IncludeInSubscription: true},
+	} {
+		if e := db.Create(&m).Error; e != nil {
+			t.Fatal(e)
+		}
+	}
+	got, e := meshBridge(context.Background(), "ports", meshJSON(t, map[string]any{"ids": []int{n.Id}}))
+	if e != nil {
+		t.Fatal(e)
+	}
+	ports := got.([]int)
+	if len(ports) != 3 || ports[0] != 443 || ports[1] != 28210 || ports[2] != 40450 {
+		t.Fatal("unexpected ports", ports)
+	}
+}
+
+func TestMeshHostPatchManagesSubscriptionSNI(t *testing.T) {
+	db := testdb.New(t)
+	t.Setenv("XUI_MESH_STATE_DIR", t.TempDir())
+	if e := (&SettingService{}).SetMultiNodeMode(true); e != nil {
+		t.Fatal(e)
+	}
+	n := seedNode(t, db, "n113", "http://198.51.100.2:8080")
+	ib := seedInbound(t, db, 28210, model.VLESS)
+	h := model.Host{Name: "fronted", Address: "exit113.example.com", Kind: model.HostKindPlacement, NodeId: &n.Id, InboundId: &ib.Id, Port: 443, Enable: true}
+	if e := db.Create(&h).Error; e != nil {
+		t.Fatal(e)
+	}
+	enable := map[string]any{
+		"uuid": fmt.Sprint("host-", h.Id), "address": "198.51.100.10", "port": 55200,
+		"expectedAddress": h.Address, "expectedPort": 443,
+		"originalPort": 443, "originalCustomized": false,
+		"manageSni": true, "sni": "exit113.example.com", "expectedSni": "",
+	}
+	if _, e := meshBridge(context.Background(), "host-patch", meshJSON(t, enable)); e != nil {
+		t.Fatal(e)
+	}
+	db.First(&h, h.Id)
+	if h.Address != "198.51.100.10" || h.Port != 55200 || !h.Customized || h.SubscriptionSNI != "exit113.example.com" {
+		t.Fatalf("relay did not set SNI: %+v", h)
+	}
+	restore := map[string]any{
+		"uuid": fmt.Sprint("host-", h.Id), "address": "exit113.example.com", "port": 443,
+		"expectedAddress": "198.51.100.10", "expectedPort": 55200,
+		"originalPort": 443, "originalCustomized": false, "restore": true,
+		"manageSni": true, "sni": "", "expectedSni": "exit113.example.com",
+	}
+	if _, e := meshBridge(context.Background(), "host-patch", meshJSON(t, restore)); e != nil {
+		t.Fatal(e)
+	}
+	db.First(&h, h.Id)
+	if h.Address != "exit113.example.com" || h.Port != 443 || h.Customized || h.SubscriptionSNI != "" {
+		t.Fatalf("restore did not clear SNI: %+v", h)
+	}
+	// a manual SNI edit stops the relay patch
+	db.Model(&h).Update("subscription_sni", "manual.example.com")
+	if _, e := meshBridge(context.Background(), "host-patch", meshJSON(t, enable)); e == nil {
+		t.Fatal("manual SNI edit overwritten")
+	}
+	db.First(&h, h.Id)
+	if h.SubscriptionSNI != "manual.example.com" || h.Address != "exit113.example.com" {
+		t.Fatalf("manual SNI changed despite conflict: %+v", h)
+	}
+}
+
+func TestMeshHostPatchEqualSNIAndGuardedUpdate(t *testing.T) {
+	db := testdb.New(t)
+	t.Setenv("XUI_MESH_STATE_DIR", t.TempDir())
+	if e := (&SettingService{}).SetMultiNodeMode(true); e != nil {
+		t.Fatal(e)
+	}
+	n := seedNode(t, db, "n99", "http://198.51.100.3:8080")
+	ib := seedInbound(t, db, 28210, model.VLESS)
+	h := model.Host{Name: "fronted", Address: "exit0.example.com", Kind: model.HostKindPlacement, NodeId: &n.Id, InboundId: &ib.Id, Port: 443, Enable: true, SubscriptionSNI: "exit0.example.com"}
+	if e := db.Create(&h).Error; e != nil {
+		t.Fatal(e)
+	}
+	enable := map[string]any{
+		"uuid": fmt.Sprint("host-", h.Id), "address": "198.51.100.10", "port": 55200,
+		"expectedAddress": h.Address, "expectedPort": 443,
+		"originalPort": 443, "originalCustomized": false,
+		"manageSni": true, "sni": "exit0.example.com", "expectedSni": "exit0.example.com",
+	}
+	if _, e := meshBridge(context.Background(), "host-patch", meshJSON(t, enable)); e != nil {
+		t.Fatal(e)
+	}
+	db.First(&h, h.Id)
+	if h.Address != "198.51.100.10" || h.Port != 55200 || h.SubscriptionSNI != "exit0.example.com" {
+		t.Fatalf("enable did not guard equal SNI: %+v", h)
+	}
+	restore := map[string]any{
+		"uuid": fmt.Sprint("host-", h.Id), "address": "exit0.example.com", "port": 443,
+		"expectedAddress": "198.51.100.10", "expectedPort": 55200,
+		"originalPort": 443, "originalCustomized": false, "restore": true,
+		"manageSni": true, "sni": "exit0.example.com", "expectedSni": "exit0.example.com",
+	}
+	if _, e := meshBridge(context.Background(), "host-patch", meshJSON(t, restore)); e != nil {
+		t.Fatal(e)
+	}
+	db.First(&h, h.Id)
+	if h.Address != "exit0.example.com" || h.Port != 443 || h.SubscriptionSNI != "exit0.example.com" {
+		t.Fatalf("restore did not preserve equal SNI: %+v", h)
+	}
+	// manual SNI edit detected by the transaction guard
+	db.Model(&model.Host{}).Where("id = ?", h.Id).Update("subscription_sni", "manual.example")
+	if _, e := meshBridge(context.Background(), "host-patch", meshJSON(t, enable)); e == nil {
+		t.Fatal("manual SNI edit overwritten")
+	}
+	db.Model(&model.Host{}).Where("id = ?", h.Id).Update("subscription_sni", "exit0.example.com")
+
+	// simulate a concurrent SNI edit between the transaction read and UPDATE:
+	// the COALESCE(subscription_sni,'') WHERE guard must reject the stale patch
+	hookName := "test_mesh_sni_race"
+	race := true
+	if e := db.Callback().Update().Before("gorm:update").Register(hookName, func(tx *gorm.DB) {
+		if race && tx.Statement.Table == "hosts" {
+			race = false
+			tx.Session(&gorm.Session{NewDB: true}).Exec("UPDATE hosts SET subscription_sni = ? WHERE id = ?", "race.example", h.Id)
+		}
+	}); e != nil {
+		t.Fatal(e)
+	}
+	defer db.Callback().Update().Remove(hookName)
+	if _, e := meshBridge(context.Background(), "host-patch", meshJSON(t, enable)); e == nil {
+		t.Fatal("concurrent SNI edit overwritten")
+	}
+	if race {
+		t.Fatal("race hook did not run")
 	}
 }

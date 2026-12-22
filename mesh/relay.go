@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/konstpic/sharx-code/v2/mesh/protocol"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,6 +26,10 @@ type Host struct {
 	Nodes       []string `json:"nodes"`
 	Enabled     bool     `json:"enabled"`
 	Eligible    bool     `json:"mesh_eligible"`
+	InboundID   int      `json:"inbound_id,omitempty"`
+	// SubscriptionSNI is the SNI override of the subscription link. Empty
+	// means the link falls back to the host address.
+	SubscriptionSNI string `json:"subscription_sni,omitempty"`
 }
 type HostPlan struct {
 	UUID       string `json:"uuid"`
@@ -34,6 +39,12 @@ type HostPlan struct {
 	Customized bool   `json:"customized"`
 	NewAddress string `json:"new_address"`
 	NewPort    int    `json:"new_port"`
+	SNI        string `json:"sni,omitempty"`
+	NewSNI     string `json:"new_sni,omitempty"`
+	// ManageSNI makes the relay own subscription_sni for this host, even when
+	// the relayed SNI equals the original one (fronted hosts with an explicit
+	// SNI): the journal then guards the SNI against manual edits on restore.
+	ManageSNI bool `json:"manage_sni,omitempty"`
 }
 type RelayOperation struct {
 	Target bool       `json:"target"`
@@ -46,6 +57,9 @@ type RelayState struct {
 	Operation *RelayOperation `json:"operation,omitempty"`
 	Since     int64           `json:"since"`
 	Reason    string          `json:"reason"`
+	// Scope limits the relay to the hosts of these inbound IDs. Empty means
+	// the legacy behaviour: every eligible placement host of the exit.
+	Scope []int `json:"scope,omitempty"`
 }
 
 // PlanPorts calculates the relay port of a connection. Every port of the mesh
@@ -66,7 +80,7 @@ func (p PlanPorts) RelayPort(port int) (int, bool) {
 	return 55000 + 100*p.Slot + idx, true
 }
 
-func PlanEnable(hosts []Host, d Enrolled, address string, ports map[string]int, saved []HostPlan) ([]HostPlan, []HostPlan, error) {
+func PlanEnable(hosts []Host, d Enrolled, address string, ports map[string]int, saved []HostPlan, scope []int) ([]HostPlan, []HostPlan, error) {
 	if d.Slot == nil {
 		return nil, nil, errors.New("exit has no relay slot")
 	}
@@ -77,8 +91,15 @@ func PlanEnable(hosts []Host, d Enrolled, address string, ports map[string]int, 
 	for _, s := range saved {
 		known[s.UUID] = true
 	}
+	scoped := map[int]bool{}
+	for _, id := range scope {
+		scoped[id] = true
+	}
 	for _, h := range hosts {
 		if !h.Enabled || !h.Eligible || !contains(h.Nodes, d.Node) || h.Address == address {
+			continue
+		}
+		if len(scope) > 0 && !scoped[h.InboundID] {
 			continue
 		}
 		newPort, ok := pp.RelayPort(h.Port)
@@ -88,7 +109,24 @@ func PlanEnable(hosts []Host, d Enrolled, address string, ports map[string]int, 
 		if known[h.UUID] {
 			return nil, nil, fmt.Errorf("host %s was changed outside the relay plan", h.UUID)
 		}
-		p := HostPlan{h.UUID, h.Address, h.Port, h.RawPort, h.Customized, address, newPort}
+		// The relay address is usually a bare IP: keep the original hostname in
+		// the subscription SNI so the TLS front still answers with the right name.
+		newSNI := h.SubscriptionSNI
+		if newSNI == "" && net.ParseIP(h.Address) == nil {
+			newSNI = h.Address
+		}
+		p := HostPlan{
+			UUID:       h.UUID,
+			Address:    h.Address,
+			Port:       h.Port,
+			RawPort:    h.RawPort,
+			Customized: h.Customized,
+			NewAddress: address,
+			NewPort:    newPort,
+			SNI:        h.SubscriptionSNI,
+			NewSNI:     newSNI,
+			ManageSNI:  newSNI != "",
+		}
 		plans = append(plans, p)
 		originals = append(originals, p)
 	}
@@ -189,21 +227,105 @@ func HostPatches(plans []HostPlan, hosts []Host, on bool) ([]map[string]any, err
 		if !original && !relayed {
 			return nil, fmt.Errorf("host %s изменён вручную; согласуйте адрес перед повтором", p.UUID)
 		}
+		// Legacy plans without SNI fields keep the old behaviour. A plan that
+		// journaled an SNI owns it explicitly, even when old and new SNI match.
+		manageSNI := p.ManageSNI || p.NewSNI != ""
+		if manageSNI && h.SubscriptionSNI != p.SNI && h.SubscriptionSNI != p.NewSNI {
+			return nil, fmt.Errorf("host %s: SNI изменён вручную; согласуйте SNI перед повтором", p.UUID)
+		}
 		if on {
-			if relayed && h.Port == p.NewPort {
+			if relayed && h.Port == p.NewPort && (!manageSNI || h.SubscriptionSNI == p.NewSNI) {
 				continue
 			}
-			out = append(out, map[string]any{"uuid": p.UUID, "address": p.NewAddress, "port": p.NewPort, "expectedAddress": h.Address, "expectedPort": h.Port, "restore": false, "originalPort": p.RawPort, "originalCustomized": p.Customized})
+			patch := map[string]any{"uuid": p.UUID, "address": p.NewAddress, "port": p.NewPort, "expectedAddress": h.Address, "expectedPort": h.Port, "restore": false, "originalPort": p.RawPort, "originalCustomized": p.Customized}
+			if manageSNI {
+				patch["manageSni"] = true
+				patch["sni"] = p.NewSNI
+				patch["expectedSni"] = h.SubscriptionSNI
+			}
+			out = append(out, patch)
 			continue
 		}
-		if original {
+		if original && (!manageSNI || h.SubscriptionSNI == p.SNI) {
 			continue
 		}
-		out = append(out, map[string]any{"uuid": p.UUID, "address": p.Address, "port": p.Port, "expectedAddress": h.Address, "expectedPort": h.Port, "restore": true, "originalPort": p.RawPort, "originalCustomized": p.Customized})
+		patch := map[string]any{"uuid": p.UUID, "address": p.Address, "port": p.Port, "expectedAddress": h.Address, "expectedPort": h.Port, "restore": true, "originalPort": p.RawPort, "originalCustomized": p.Customized}
+		if manageSNI {
+			patch["manageSni"] = true
+			patch["sni"] = p.SNI
+			patch["expectedSni"] = h.SubscriptionSNI
+		}
+		out = append(out, patch)
 	}
 	return out, nil
 }
 func (c *Controller) saveRelays() error { return c.save("relays.json", c.relays) }
+
+func validateInboundScope(inbounds []int) error {
+	seen := map[int]bool{}
+	for _, id := range inbounds {
+		if id <= 0 {
+			return errors.New("неверный id инбаунда для релея")
+		}
+		if seen[id] {
+			return errors.New("повторяющийся id инбаунда для релея")
+		}
+		seen[id] = true
+	}
+	return nil
+}
+
+func normalizeScope(scope []int) []int {
+	if len(scope) == 0 {
+		return nil
+	}
+	out := append([]int{}, scope...)
+	sort.Ints(out)
+	return out
+}
+
+func sameScope(a, b []int) bool {
+	na, nb := normalizeScope(a), normalizeScope(b)
+	if len(na) != len(nb) {
+		return false
+	}
+	for i := range na {
+		if na[i] != nb[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// setRelayScope changes which inbounds of the exit are relayed. An active
+// relay is switched off first so the mode loop re-enables it with the new
+// scope; scope survives direct/relay/auto mode changes.
+func (c *Controller) setRelayScope(name string, scope []int) error {
+	d, ok := c.enrolled[name]
+	if !ok || d.Role != "exit" || d.Slot == nil {
+		return errors.New("нужна установленная выходная нода")
+	}
+	s := c.relays[name]
+	if s == nil {
+		s = &RelayState{Saved: []HostPlan{}}
+		c.relays[name] = s
+	}
+	if s.Operation != nil {
+		if e := c.finishRelay(name, s); e != nil {
+			return e
+		}
+	}
+	if sameScope(s.Scope, scope) {
+		return nil
+	}
+	if s.On {
+		if e := c.setRelay(name, false, "scope changed"); e != nil {
+			return e
+		}
+	}
+	s.Scope = normalizeScope(scope)
+	return c.saveRelays()
+}
 func (c *Controller) forwarding(extra string, on bool) ([]map[string]any, error) {
 	rules := []map[string]any{}
 	for n, s := range c.relays {
@@ -228,12 +350,35 @@ func (c *Controller) forwarding(extra string, on bool) ([]map[string]any, error)
 		if e := c.rpc("ports", map[string]any{"ids": []int{id}}, &assigned); e != nil {
 			return nil, e
 		}
+		// A scoped relay may only expose the ports of its own hosts, never
+		// the other inbounds of the node that happen to be assigned too.
+		allowed := map[int]bool{}
+		if len(s.Scope) > 0 {
+			for _, p := range s.Saved {
+				if p.Port > 0 {
+					allowed[p.Port] = true
+				}
+			}
+			if s.Operation != nil {
+				for _, p := range s.Operation.Hosts {
+					if p.Port > 0 {
+						allowed[p.Port] = true
+					}
+				}
+			}
+		}
 		maps := [][]any{}
 		for _, port := range assigned {
+			if len(s.Scope) > 0 && !allowed[port] {
+				continue
+			}
 			idx, known := c.ports[strconv.Itoa(port)]
 			if !known || port < 1 || port > 65535 || idx < 0 || idx >= 100 || *d.Slot < 0 || *d.Slot >= 100 {
 				return nil, errors.New("invalid stable port mapping")
 			}
+			// Both protocols are mapped on the same relay port: a scoped TCP
+			// inbound sharing its port with an unrelated UDP service exposes
+			// that UDP port too (documented limitation of the port-based map).
 			for _, proto := range []string{"tcp", "udp"} {
 				maps = append(maps, []any{proto, 55000 + 100**d.Slot + idx, port})
 			}
@@ -390,6 +535,9 @@ func (c *Controller) finishRelay(name string, s *RelayState) error {
 			return e
 		}
 	}
+	// Re-read into a fresh slice: Host subscription_sni is omitempty, and
+	// decoding over a reused slice would keep the stale SNI of a restored host.
+	hosts = nil
 	if e = c.rpc("hosts", nil, &hosts); e != nil {
 		return e
 	}
@@ -451,7 +599,7 @@ func (c *Controller) setRelay(name string, on bool, reason string) error {
 			return e
 		}
 		var e error
-		plans, saved, e = PlanEnable(hosts, d, c.settings.RelayAddress, c.ports, s.Saved)
+		plans, saved, e = PlanEnable(hosts, d, c.settings.RelayAddress, c.ports, s.Saved, s.Scope)
 		if e != nil {
 			return e
 		}
@@ -481,6 +629,9 @@ func (c *Controller) update(action string, raw json.RawMessage) error {
 	for k, v := range old.Modes {
 		next.Modes[k] = v
 	}
+	relayExit := ""
+	var relayScope []int
+	relayScopeSet := false
 	switch action {
 	case "flags":
 		var q map[string]bool
@@ -510,8 +661,9 @@ func (c *Controller) update(action string, raw json.RawMessage) error {
 		}
 	case "relay":
 		var q struct {
-			Exit string `json:"exit"`
-			Mode string `json:"mode"`
+			Exit     string `json:"exit"`
+			Mode     string `json:"mode"`
+			Inbounds []int  `json:"inbounds"`
 		}
 		if e := json.Unmarshal(raw, &q); e != nil {
 			return e
@@ -522,6 +674,14 @@ func (c *Controller) update(action string, raw json.RawMessage) error {
 		}
 		if q.Mode == "relay" && c.settings.RelayAddress == "" {
 			return errors.New("укажите адрес релея")
+		}
+		if q.Inbounds != nil {
+			if e := validateInboundScope(q.Inbounds); e != nil {
+				return e
+			}
+			relayExit = q.Exit
+			relayScope = q.Inbounds
+			relayScopeSet = true
 		}
 		next.Modes[q.Exit] = q.Mode
 	case "pin":
@@ -552,6 +712,14 @@ func (c *Controller) update(action string, raw json.RawMessage) error {
 		}
 		sort.Strings(pins)
 		next.Pinned = pins
+	}
+	// Persist the scope before publishing the relay mode: a crash between the
+	// two must never leave mode=relay with an empty legacy scope that would
+	// relay every eligible host of the exit.
+	if action == "relay" && relayScopeSet {
+		if e := c.setRelayScope(relayExit, relayScope); e != nil {
+			return e
+		}
 	}
 	s, e := c.store()
 	if e != nil {
@@ -685,7 +853,7 @@ func (c *Controller) reconcileRelays() error {
 		if e := c.rpc("hosts", nil, &hosts); e != nil {
 			return e
 		}
-		plans, saved, e := PlanEnable(hosts, d, c.settings.RelayAddress, c.ports, s.Saved)
+		plans, saved, e := PlanEnable(hosts, d, c.settings.RelayAddress, c.ports, s.Saved, s.Scope)
 		if e != nil {
 			return e
 		}

@@ -5,7 +5,14 @@ import {
   meshTransits,
   linkMetric,
   radialLayout,
+  availableRelayInbounds,
+  normalizeScope,
+  relayNodeId,
+  sameScope,
+  scopeLabel,
+  toggleScope,
   type MeshView,
+  type RelayInboundOption,
 } from "./model";
 const inventory = {
   n1: { host: "1", overlay: "10.0.0.1", role: "entry", rw_node: "1" },
@@ -123,4 +130,75 @@ it("keeps nine role-grouped nodes compact and separated", () => {
       expect(
         Math.hypot((ring[i].x - ring[j].x) * 10, ring[i].y - ring[j].y),
       ).toBeGreaterThan(70);
+});
+
+const ib = (
+  id: number,
+  nodeIds: number[],
+  enable = true,
+  protocol = "vless",
+  remark = "",
+): RelayInboundOption => ({
+  id,
+  remark,
+  protocol,
+  port: 20000 + id,
+  enable,
+  nodeBindings: nodeIds.map((nodeId) => ({ nodeId })),
+});
+
+describe("relay scope helpers", () => {
+  it("derives the node id from rw_node or the node name", () => {
+    expect(relayNodeId("tvn3-node", "node-121")).toBe(121);
+    expect(relayNodeId("n160", undefined)).toBe(160);
+    expect(relayNodeId("n160", "node-160")).toBe(160);
+    expect(relayNodeId("b4", "balancer-4")).toBeNull();
+    expect(relayNodeId("weird", "worker-1")).toBeNull();
+  });
+
+  it("lists only enabled inbounds bound to the exit node, sorted by id", () => {
+    const all = [
+      ib(50, [121], true, "telemt", "🇵🇱 Telemt WEB"),
+      ib(42, [121, 160, 154, 157], true, "vless"),
+      ib(47, [121], true, "hysteria2", "🇵🇱 Hysteria2|Польша-3"),
+      ib(39, [121], false, "telemt"),
+      ib(45, [160]),
+      ib(46, [154]),
+      ib(48, [157]),
+      ib(49, [154]),
+      ib(52, [999]),
+      ib(24, []),
+    ];
+    expect(availableRelayInbounds(all, 121).map((i) => i.id)).toEqual([
+      42, 47, 50,
+    ]);
+    expect(availableRelayInbounds(all, 160).map((i) => i.id)).toEqual([
+      42, 45,
+    ]);
+    // Balancer without a node id keeps every enabled inbound.
+    expect(availableRelayInbounds(all, null).map((i) => i.id)).toEqual([
+      24, 42, 45, 46, 47, 48, 49, 50, 52,
+    ]);
+  });
+
+  it("normalizes and toggles multi-select scope; empty means All", () => {
+    expect(normalizeScope(undefined)).toEqual([]);
+    expect(normalizeScope(null)).toEqual([]);
+    expect(normalizeScope([47, 42, 47, 0, -1, 1.5])).toEqual([42, 47]);
+    expect(toggleScope(null, 47)).toEqual([47]);
+    expect(toggleScope([50, 42], 47)).toEqual([42, 47, 50]);
+    expect(toggleScope([42, 47, 50], 47)).toEqual([42, 50]);
+    expect(toggleScope([42], 42)).toEqual([]);
+    expect(sameScope(null, [])).toBe(true);
+    expect(sameScope([47, 42], [42, 47])).toBe(true);
+    expect(sameScope([42], [42, 47])).toBe(false);
+  });
+
+  it("summarizes the selected scope on the trigger", () => {
+    expect(scopeLabel(null, "Все")).toBe("Все");
+    expect(scopeLabel([], "Все")).toBe("Все");
+    expect(scopeLabel([42], "Все")).toBe("#42");
+    expect(scopeLabel([47, 42], "Все")).toBe("#42, #47");
+    expect(scopeLabel([50, 42, 47], "Все")).toBe("#42, #47 +1");
+  });
 });

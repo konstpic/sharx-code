@@ -53,7 +53,16 @@ export type MeshView = {
     direct?: { ok: number; total: number; ms: number };
     wg?: { ok: number; total: number; ms: number };
   }[];
-  relays?: Record<string, { on: boolean; pending: boolean; reason?: string }>;
+  relays?: Record<
+    string,
+    {
+      on: boolean;
+      pending: boolean;
+      reason?: string;
+      /** Inbound IDs relayed for this exit; null/empty means all. */
+      scope?: number[] | null;
+    }
+  >;
   relay_modes?: Record<string, string>;
   exits?: Record<
     string,
@@ -61,6 +70,66 @@ export type MeshView = {
   >;
   pinned_disabled?: string[];
 };
+export type RelayInboundOption = {
+  id: number;
+  remark?: string;
+  protocol: string;
+  port: number;
+  enable?: boolean;
+  nodeBindings?: { nodeId: number }[];
+};
+/** Numeric node id from rw_node ("node-121") or its name fallback ("n121"); null for balancers. */
+export function relayNodeId(name: string, rwNode?: string | null): number | null {
+  const byRw = /^node-(\d+)$/.exec(rwNode ?? "");
+  if (byRw) return Number(byRw[1]);
+  const byName = /^n(\d+)$/.exec(name);
+  return byName ? Number(byName[1]) : null;
+}
+/** Enabled inbounds bound to the exit node, sorted by id; no node id means every enabled inbound. */
+export function availableRelayInbounds<T extends RelayInboundOption>(
+  inbounds: T[],
+  nodeId: number | null,
+): T[] {
+  return inbounds
+    .filter(
+      (ib) =>
+        ib.enable !== false &&
+        (nodeId == null ||
+          (ib.nodeBindings ?? []).some((b) => b.nodeId === nodeId)),
+    )
+    .sort((a, b) => a.id - b.id);
+}
+/** Sorted unique positive inbound ids; empty means "All". */
+export function normalizeScope(scope?: number[] | null): number[] {
+  const unique = new Set<number>();
+  for (const id of scope ?? [])
+    if (Number.isInteger(id) && id > 0) unique.add(id);
+  return [...unique].sort((a, b) => a - b);
+}
+/** Toggle one inbound in a multi-select scope, keeping it normalized. */
+export function toggleScope(scope: number[] | null | undefined, id: number) {
+  const current = normalizeScope(scope);
+  return normalizeScope(
+    current.includes(id) ? current.filter((v) => v !== id) : [...current, id],
+  );
+}
+export function sameScope(a?: number[] | null, b?: number[] | null): boolean {
+  const na = normalizeScope(a),
+    nb = normalizeScope(b);
+  return na.length === nb.length && na.every((id, i) => id === nb[i]);
+}
+/** Compact trigger summary: "All", "#42", "#42, #47" or "#42, #47 +1". */
+export function scopeLabel(
+  scope: number[] | null | undefined,
+  allLabel: string,
+): string {
+  const ids = normalizeScope(scope);
+  if (!ids.length) return allLabel;
+  const head = ids.slice(0, 2).map((id) => `#${id}`);
+  return ids.length > 2
+    ? `${head.join(", ")} +${ids.length - 2}`
+    : head.join(", ");
+}
 export function freshAgent(view: MeshView, name: string, now: number) {
   const age = view.topology?.nodes.find((n) => n.name === name)?.agent_age;
   return age != null && age + Math.max(0, now - (view.snapshot_at || now)) < 60;

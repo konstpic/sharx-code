@@ -773,17 +773,40 @@ type meshHost struct {
 	RawPort int    `json:"raw_port"`
 	// InboundPort is the port of the inbound the host belongs to. A host
 	// that does not set a port itself follows the port of its inbound.
-	InboundPort int      `json:"inbound_port"`
-	Customized  bool     `json:"customized"`
-	Nodes       []string `json:"nodes"`
-	Enabled     bool     `json:"enabled"`
-	Eligible    bool     `json:"mesh_eligible"`
+	InboundPort     int      `json:"inbound_port"`
+	InboundID       int      `json:"inbound_id,omitempty"`
+	SubscriptionSNI string   `json:"subscription_sni,omitempty"`
+	Customized      bool     `json:"customized"`
+	Nodes           []string `json:"nodes"`
+	Enabled         bool     `json:"enabled"`
+	Eligible        bool     `json:"mesh_eligible"`
 }
 
 func meshHosts(db *gorm.DB) ([]meshHost, error) {
 	var hosts []model.Host
 	if e := db.Where("kind = ? AND node_id IS NOT NULL AND inbound_id IS NOT NULL", model.HostKindPlacement).Find(&hosts).Error; e != nil {
 		return nil, e
+	}
+	// A placement host fronted by nginx on 443 (inbound listens on an
+	// internal port) is eligible only through its own inbound binding: the
+	// mapping publishes the front port on that node. Other inbounds sharing
+	// the same port must not make an unrelated host eligible.
+	var rows []struct {
+		InboundId     int
+		NodeId        int
+		Port          int
+		PublishedPort int
+	}
+	if e := db.Table("inbounds i").
+		Select("i.id AS inbound_id, m.node_id AS node_id, i.port AS port, m.published_port AS published_port").
+		Joins("JOIN inbound_node_mappings m ON m.inbound_id = i.id").
+		Where("i.enable = ?", true).
+		Scan(&rows).Error; e != nil {
+		return nil, e
+	}
+	ownPublished := map[[2]int]int{}
+	for _, r := range rows {
+		ownPublished[[2]int{r.InboundId, r.NodeId}] = r.PublishedPort
 	}
 	out := []meshHost{}
 	for _, h := range hosts {
@@ -795,7 +818,23 @@ func meshHosts(db *gorm.DB) ([]meshHost, error) {
 		if port == 0 {
 			port = ib.Port
 		}
-		out = append(out, meshHost{fmt.Sprint("host-", h.Id), h.Address, port, h.Port, ib.Port, h.Customized, []string{fmt.Sprint("node-", *h.NodeId)}, h.Enable, h.Port == 0 || h.Port == ib.Port})
+		eligible := h.Port == 0 || h.Port == ib.Port
+		if !eligible && h.Port > 0 && h.NodeId != nil {
+			eligible = ownPublished[[2]int{ib.Id, *h.NodeId}] == h.Port
+		}
+		out = append(out, meshHost{
+			UUID:            fmt.Sprint("host-", h.Id),
+			Address:         h.Address,
+			Port:            port,
+			RawPort:         h.Port,
+			InboundPort:     ib.Port,
+			InboundID:       ib.Id,
+			SubscriptionSNI: h.SubscriptionSNI,
+			Customized:      h.Customized,
+			Nodes:           []string{fmt.Sprint("node-", *h.NodeId)},
+			Enabled:         h.Enable,
+			Eligible:        eligible,
+		})
 	}
 	return out, nil
 }
@@ -902,9 +941,33 @@ func meshBridge(ctx context.Context, action string, body json.RawMessage) (any, 
 		if len(q.IDs) == 0 {
 			return []int{}, nil
 		}
-		var ports []int
-		e := db.Table("inbounds i").Distinct("i.port").Joins("JOIN inbound_node_mappings m ON m.inbound_id=i.id").Where("i.enable = ? AND m.node_id IN ?", true, q.IDs).Order("i.port").Pluck("i.port", &ports).Error
-		return ports, e
+		// Union of inbound listen ports and published front ports: a host
+		// fronted on 443 is reachable through the published binding even
+		// when the inbound itself listens on an internal port.
+		var listen, published []int
+		if e := db.Table("inbounds i").Joins("JOIN inbound_node_mappings m ON m.inbound_id = i.id").Where("i.enable = ? AND m.node_id IN ?", true, q.IDs).Pluck("i.port", &listen).Error; e != nil {
+			return nil, e
+		}
+		if e := db.Table("inbounds i").Joins("JOIN inbound_node_mappings m ON m.inbound_id = i.id").Where("i.enable = ? AND m.node_id IN ? AND m.published_port > 0", true, q.IDs).Pluck("m.published_port", &published).Error; e != nil {
+			return nil, e
+		}
+		set := map[int]bool{}
+		for _, p := range listen {
+			if p > 0 {
+				set[p] = true
+			}
+		}
+		for _, p := range published {
+			if p > 0 {
+				set[p] = true
+			}
+		}
+		ports := make([]int, 0, len(set))
+		for p := range set {
+			ports = append(ports, p)
+		}
+		sort.Ints(ports)
+		return ports, nil
 	case "node-ip":
 		var q struct {
 			UUID    string `json:"uuid"`
@@ -1010,6 +1073,9 @@ func meshBridge(ctx context.Context, action string, body json.RawMessage) (any, 
 			Restore            bool   `json:"restore"`
 			OriginalPort       int    `json:"originalPort"`
 			OriginalCustomized bool   `json:"originalCustomized"`
+			ManageSni          bool   `json:"manageSni"`
+			SNI                string `json:"sni"`
+			ExpectedSni        string `json:"expectedSni"`
 		}
 		if e := json.Unmarshal(body, &q); e != nil {
 			return nil, e
@@ -1040,13 +1106,24 @@ func meshBridge(ctx context.Context, action string, body json.RawMessage) (any, 
 			if h.Address != q.ExpectedAddress || port != q.ExpectedPort {
 				return errors.New("хост изменён вне операции mesh; восстановление остановлено")
 			}
+			if q.ManageSni && h.SubscriptionSNI != q.ExpectedSni {
+				return errors.New("SNI хоста изменён вне операции mesh; восстановление остановлено")
+			}
 			targetPort := q.Port
 			custom := true
 			if q.Restore {
 				targetPort = q.OriginalPort
 				custom = q.OriginalCustomized
 			}
-			res := tx.Model(&model.Host{}).Where("id = ? AND address = ? AND port = ? AND customized = ?", id, h.Address, h.Port, h.Customized).Updates(map[string]any{"address": q.Address, "port": targetPort, "customized": custom})
+			updates := map[string]any{"address": q.Address, "port": targetPort, "customized": custom}
+			where := "id = ? AND address = ? AND port = ? AND customized = ?"
+			args := []any{id, h.Address, h.Port, h.Customized}
+			if q.ManageSni {
+				updates["subscription_sni"] = q.SNI
+				where += " AND COALESCE(subscription_sni, '') = ?"
+				args = append(args, q.ExpectedSni)
+			}
+			res := tx.Model(&model.Host{}).Where(where, args...).Updates(updates)
 			if res.Error != nil {
 				return res.Error
 			}
