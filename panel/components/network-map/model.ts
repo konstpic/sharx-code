@@ -31,7 +31,15 @@ export type Sources = {
       nodeId?: number;
       nodeBindings?: { nodeId: number }[];
     })[];
-  hosts: (Entity & { address: string; port: number; inboundIds?: number[] })[];
+  hosts: (Entity & {
+    address: string;
+    port: number;
+    inboundIds?: number[];
+    inboundId?: number;
+    nodeId?: number;
+    poolId?: number;
+    kind?: string;
+  })[];
   pools: (Entity & {
     pools?: {
       id: number;
@@ -60,6 +68,8 @@ export const initial: Sources = {
 export type Point = Bytes & { time: number };
 export const TTL = 30000;
 export class Rates {
+  constructor(private windowMs = 0) {}
+  private history = new Map<string, Point[]>();
   private previous = new Map<string, Point>();
   readonly series = new Map<string, Point[]>();
   add(id: string, bytes: Counter, time: number) {
@@ -77,29 +87,37 @@ export class Rates {
     if (prev && time - prev.time < 500) return;
     this.previous.set(id, { up, down, time });
     if (!prev || time - prev.time > TTL || up < prev.up || down < prev.down) {
+      this.history.set(id, [{ time, up, down }]);
       this.series.delete(id);
       return;
     }
-    const scale = 8 / 1000 / (time - prev.time);
+    // Repeated WS frames often carry the same sample until the next core poll.
+    const history = this.history.get(id) ?? [prev];
+    while (history.length > 1 && history[1].time <= time - this.windowMs)
+      history.shift();
+    const base = history[0];
+    history.push({ time, up, down });
+    this.history.set(id, history);
+    const scale = 8 / 1000 / (time - base.time);
     const samples = (this.series.get(id) || []).filter(
       (p) => time - p.time <= 60000,
     );
     samples.push({
       time,
-      up: (up - prev.up) * scale,
-      down: (down - prev.down) * scale,
+      up: (up - base.up) * scale,
+      down: (down - base.down) * scale,
     });
     this.series.set(id, samples);
   }
   forget(id: string) {
+    this.history.delete(id);
     this.previous.delete(id);
     this.series.delete(id);
   }
   prune(now: number) {
     for (const [id, p] of this.previous)
       if (now - p.time > 60000) {
-        this.previous.delete(id);
-        this.series.delete(id);
+        this.forget(id);
       }
   }
 }
@@ -142,6 +160,7 @@ export type Vertex = {
   col: number;
   disabled?: boolean;
   metric?: string;
+  members?: Vertex[];
 };
 export type Edge = {
   from: string;
@@ -185,7 +204,7 @@ export function graph(
       [n.status, n.responseTime ? n.responseTime + " ms" : ""]
         .filter(Boolean)
         .join(" · "),
-      3,
+      4,
       n.enable === false || n.status === "offline" || n.status === "error",
       clients ? "c" + n.id : data.multi ? id : undefined,
     );
@@ -214,16 +233,42 @@ export function graph(
         false,
         "ingress",
       );
+    // An inbound owns its published endpoints. Only a placement or pool
+    // identifies the next hop. An address override alone doesn't prove one.
+    const placements = new Set<string>(),
+      poolHosts = new Set<string>();
+    const pools = new Map(
+      data.pools.flatMap((b) =>
+        (b.pools ?? []).map(
+          (p) =>
+            [p.id, { id: "b" + b.id + "-" + p.id, ib: p.inboundId }] as const,
+        ),
+      ),
+    );
     for (const h of data.hosts) {
+      const id = "h" + h.id;
+      const pool = h.poolId ? pools.get(h.poolId) : undefined;
+      const targets = new Set(h.inboundIds ?? []);
+      if (h.inboundId) targets.add(h.inboundId);
+      if (pool) targets.add(pool.ib);
+      const addr = h.address + (h.port ? ":" + h.port : "");
       add(
-        "h" + h.id,
+        id,
         "hosts",
-        h.name || h.address,
-        h.address + (h.port ? ":" + h.port : ""),
-        0,
+        h.name || h.address || "#" + h.id,
+        h.kind === "local" ? txt("panelAddress") : addr || "#" + h.id,
+        2,
         h.enable === false,
       );
-      for (const ib of h.inboundIds ?? []) link("h" + h.id, "i" + ib);
+      for (const ib of targets) {
+        link("i" + ib, id);
+        if (h.nodeId && h.enable !== false) placements.add(ib + ":" + h.nodeId);
+      }
+      if (h.nodeId) link(id, "n" + h.nodeId);
+      if (pool) {
+        link(id, pool.id);
+        if (h.enable !== false) poolHosts.add(pool.id);
+      }
     }
     for (const ib of data.inbounds) {
       const id = "i" + ib.id;
@@ -243,7 +288,8 @@ export function graph(
       if (ib.nodeId) bind(ib.id, ib.nodeId);
       const assigned = bindings.get(ib.id);
       for (const n of assigned ?? [])
-        link(id, "n" + n, assigned?.size === 1 ? id : undefined);
+        if (!placements.has(ib.id + ":" + n))
+          link(id, "n" + n, assigned?.size === 1 ? id : undefined);
     }
     for (const bal of data.pools) {
       for (const p of bal.pools ?? []) {
@@ -253,10 +299,10 @@ export function graph(
           "pools",
           bal.name || "#" + bal.id,
           "Pool #" + p.id + " · " + p.listenPort,
-          2,
+          3,
           bal.enable === false || !p.enable,
         );
-        link("i" + p.inboundId, id);
+        if (!poolHosts.has(id)) link("i" + p.inboundId, id);
         for (const m of p.members ?? [])
           link(id, "n" + m.nodeId, undefined, !m.enable);
       }
@@ -266,7 +312,7 @@ export function graph(
       const n = relayNodeId(name, data.mesh.enrolled?.[name]?.rw_node);
       if (n === null) continue;
       const id = "r" + name;
-      add(id, "relay", "Mesh · " + name, r.pending ? "…" : "Relay", 2);
+      add(id, "relay", "Mesh · " + name, r.pending ? "…" : "Relay", 3);
       for (const [ib, assigned] of bindings)
         if (assigned.has(n) && (!r.scope?.length || r.scope.includes(ib)))
           link("i" + ib, id);
@@ -274,7 +320,7 @@ export function graph(
     }
   }
   if (!clients && data.outbounds.length)
-    add("egress", "egress", txt("egress"), "Xray", 5);
+    add("egress", "egress", txt("egress"), "Xray", 6);
   for (const ob of clients ? [] : data.outbounds) {
     const id = "o" + ob.id;
     add(
@@ -282,7 +328,7 @@ export function graph(
       "outbounds",
       ob.remark || ob.tag,
       ob.protocol,
-      4,
+      5,
       ob.enable === false,
       "t" + ob.tag,
     );

@@ -109,64 +109,56 @@
 }
 .vertex {
   position: absolute;
-  display: flex;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  grid-template-rows: 1fr 1fr;
   align-items: center;
-  justify-content: center;
+  text-align: left;
+  column-gap: 8px;
+  padding: 7px 9px;
   transform: translate(-50%, -50%);
-  width: 50px;
-  height: 50px;
+  height: 56px;
   cursor: grab;
   touch-action: none;
   user-select: none;
-  transition: opacity 0.15s;
-  border-radius: 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in oklab, var(--tone) 28%, var(--border));
+  background: var(--bg-elevated);
+  box-shadow: 0 2px 6px #0000000a;
 }
 .vertex:active {
   cursor: grabbing;
 }
 .glyph {
-  width: 100%;
-  height: 100%;
+  grid-row: 1 / 3;
+  height: 30px;
   display: grid;
   place-items: center;
-  border: 1px solid color-mix(in oklab, var(--tone) 55%, var(--border));
-  border-radius: 15px;
-  background: color-mix(in oklab, var(--tone) 10%, var(--bg-elevated));
-  box-shadow: 0 0 0 4px var(--bg);
+  border-radius: 9px;
   color: var(--tone);
+  background: color-mix(in oklab, var(--tone) 12%, transparent);
 }
-.vertex[aria-current="true"] .glyph,
-.vertex:hover .glyph {
-  outline: 2px solid var(--tone);
-  outline-offset: 3px;
-  box-shadow: 0 0 28px color-mix(in oklab, var(--tone) 28%, transparent);
+.vertex[aria-current="true"],
+.vertex:hover {
+  border-color: var(--tone);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--tone) 14%, transparent);
 }
 .vertex strong,
 .vertex small,
 .vertex .speed {
-  position: absolute;
-  top: calc(100% + 9px);
-  max-width: 156px;
   white-space: nowrap;
-  background: var(--bg);
-  font-size: 12px;
-  padding: 0 4px;
+  font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;
-  border-radius: 4px;
   line-height: 17px;
+  gap: 4px;
+  flex-wrap: nowrap;
 }
-.vertex small {
-  top: calc(100% + 27px);
-  font-size: 11px;
+.vertex strong {
+  font-size: 12px;
 }
 .vertex .speed {
-  top: auto;
-  bottom: calc(100% + 8px);
-  font-size: 11px;
-  gap: 6px;
-  max-width: none;
-  flex-wrap: nowrap;
+  font-size: 10px;
 }
 .legend {
   gap: 16px;

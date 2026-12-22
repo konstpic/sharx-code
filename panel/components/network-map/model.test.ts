@@ -85,7 +85,7 @@ describe("Network Map", () => {
     const pairs = g.edges.map((e) => e.from + "-" + e.to);
     expect(pairs).toEqual(
       expect.arrayContaining([
-        "h9-i1",
+        "i1-h9",
         "i1-b3-4",
         "b3-4-n2",
         "i2-rn1",
@@ -116,5 +116,102 @@ describe("Network Map", () => {
       text,
     );
     expect(g.edges.some((e) => e.to === "n0" && e.from === "i1")).toBe(true);
+  });
+});
+
+import { tree, wire } from "./tree";
+describe("Network branches", () => {
+  const fixture: Sources = {
+    ...data,
+    hosts: [
+      { id: 1, inboundId: 1, nodeId: 1, address: "A", port: 80 },
+      { id: 2, inboundId: 1, nodeId: 2, address: "B", port: 80 },
+      { id: 3, inboundId: 1, poolId: 4, address: "C", port: 80 },
+      { id: 4, inboundId: 1, inboundIds: [1, 2], address: "D", port: 80 },
+      {
+        id: 5,
+        inboundId: 2,
+        kind: "local",
+        address: "",
+        port: 0,
+        enable: false,
+      },
+    ],
+  };
+  const raw = graph(fixture, false, "", text);
+  it("preserves old and new bindings without duplicate edges", () => {
+    expect(raw.edges.filter((e) => e.to === "h4").map((e) => e.from)).toEqual([
+      "i1",
+      "i2",
+    ]);
+    expect(raw.edges.find((e) => e.to === "h5")?.disabled).toBe(true);
+    expect(raw.edges.some((e) => e.from === "h4")).toBe(false);
+  });
+  it("isolates each placement and pool despite the shared inbound", () => {
+    const ids = (id: string) =>
+      tree(raw, [id], text)
+        .nodes.map((n) => n.id)
+        .sort();
+    expect(ids("h1")).toEqual(["h1", "i1", "ingress", "n1"]);
+    expect(ids("h3")).toEqual(
+      ["b3-4", "h3", "i1", "ingress", "n2", "o5", "egress"].sort(),
+    );
+    expect(ids("n1")).not.toContain("h2");
+  });
+  it("keeps all 24 hosts accessible when folding repeated placements", () => {
+    const inbounds = Array.from({ length: 14 }, (_, i) => ({
+      id: i + 1,
+      nodeIds: [(i % 4) + 1],
+      protocol: "vless",
+      tag: "",
+      port: 443,
+    }));
+    const hosts = Array.from({ length: 24 }, (_, i) => ({
+      id: i + 1,
+      inboundId: (i % 14) + 1,
+      nodeId: ((i % 14) % 4) + 1,
+      address: "",
+      port: 443,
+    }));
+    const raw = graph(
+      {
+        ...initial,
+        nodes: [1, 2, 3, 4].map((id) => ({ id })),
+        inbounds,
+        hosts,
+      },
+      false,
+      "",
+      text,
+    );
+    const view = tree(raw, [], text);
+    expect(Math.max(...view.rows.map((g) => g.length))).toBe(4);
+    expect(view.nodes.flatMap((v) => v.members ?? [v]).length).toBe(
+      raw.nodes.length,
+    );
+    for (const h of hosts)
+      expect(
+        tree(raw, ["h" + h.id], text)
+          .nodes.filter((n) => n.kind === "nodes")
+          .map((n) => n.id),
+      ).toEqual(["n" + h.nodeId]);
+  });
+  it("bypasses a pool on an unrelated branch", () => {
+    expect(
+      wire(
+        { x: 100, y: 120 },
+        { x: 500, y: 120 },
+        [[{ x: 300, y: 120 }]],
+        160,
+        340,
+      ),
+    ).toContain("220 84");
+  });
+  it("smooths duplicate frames and returns to idle", () => {
+    const r = new Rates(5000);
+    for (let i = 0; i < 8; i++)
+      r.add("i", { up: i ? 125000 : 0, down: 0 }, i * 1000);
+    expect(r.series.get("i")?.[4].up).toBeCloseTo(0.2);
+    expect(r.series.get("i")?.at(-1)?.up).toBe(0);
   });
 });

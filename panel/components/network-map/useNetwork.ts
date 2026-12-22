@@ -35,7 +35,7 @@ export function useNetwork(
     if (paused) return;
     const can = (perm: string) =>
       permissions.split(",").includes(perm.split(":")[0]);
-    const rates = new Rates();
+    const rates = new Rates(5000);
     let members = "";
     function total(
       id: string,

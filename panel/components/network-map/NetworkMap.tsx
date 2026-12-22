@@ -1,9 +1,15 @@
 "use client";
-import { useState, useRef, useMemo, type CSSProperties } from "react";
+import {
+  useState,
+  useEffect,
+  useRef,
+  useMemo,
+  type CSSProperties,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowRightToLine,
-  Cloud,
+  Globe,
   Earth,
   Minus,
   Pause,
@@ -20,12 +26,13 @@ import {
 import { PageScaffold, PageHeader, Surface } from "@/components/panel";
 import { useRbac } from "@/lib/rbac";
 import { graph, route, TTL, type Point } from "./model";
+import { tree, wire, type XY } from "./tree";
 import { useNetwork } from "./useNetwork";
 import s from "./map.module.css";
 
 const icons = {
   clients: Users,
-  hosts: Cloud,
+  hosts: Globe,
   inbounds: ArrowRightToLine,
   pools: Split,
   relay: Waypoints,
@@ -33,7 +40,15 @@ const icons = {
   outbounds: Earth,
   egress: Earth,
 };
-const titles = ["hosts", "inbounds", "pools", "nodes", "outbounds", "egress"];
+const titles = [
+  "clients",
+  "inbounds",
+  "hosts",
+  "pools",
+  "nodes",
+  "outbounds",
+  "egress",
+];
 function fmt(v: number) {
   return v === 0
     ? "0"
@@ -131,7 +146,7 @@ function Wire({
     </>
   );
 }
-type XY = { x: number; y: number };
+
 export function NetworkMap() {
   const { me } = useRbac();
   // Reset even a paused view when the administrator changes this role.
@@ -146,7 +161,7 @@ function MapView() {
   const txt = (k: string) => t("pages.networkMap." + k);
   const { can } = useRbac();
   const [chosen, select] = useState(""),
-    [focus, setFocus] = useState(false),
+    [branch, setBranch] = useState<string[]>([]),
     [paused, pause] = useState(false),
     [clients, setClients] = useState(false),
     [email, setEmail] = useState(""),
@@ -165,46 +180,107 @@ function MapView() {
     clients,
     refresh,
   );
-  const { nodes, edges } = useMemo(
+  const raw = useMemo(
     () => graph(data, clients, email, (k) => t("pages.networkMap." + k)),
     [data, clients, email, t],
+  );
+  const {
+    nodes,
+    edges,
+    rows: groups,
+  } = useMemo(
+    () => tree(raw, branch, (k) => t("pages.networkMap." + k)),
+    [raw, branch, t],
   );
   const selected =
     nodes.find((n) => n.id === chosen) ??
     nodes.find((n) => n.kind === "nodes") ??
     nodes[0];
-  const active = focus && selected ? route(edges, selected.id) : null;
-  const cols = [...new Set(nodes.map((n) => n.col))].sort((a, b) => a - b);
-  const groups = cols.map((c) => nodes.filter((n) => n.col === c));
-  const height = Math.max(410, ...groups.map((g) => g.length * 138 + 54));
-  const width = Math.max(530, cols.length * 172);
+  const [hover, setHover] = useState("");
+  const active =
+    hover && nodes.some((n) => n.id === hover)
+      ? route(
+          edges.map((e) => ({ ...e, disabled: false })),
+          hover,
+        )
+      : null;
+  const viewport = useRef<HTMLDivElement>(null);
+  const [available, resize] = useState(0);
+  const populated = nodes.length > 0;
+  useEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => resize(el.clientWidth));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [populated]);
+  const height = Math.max(340, ...groups.map((g) => g.length * 72 + 54));
+  const width = Math.max(370, groups.length * 192, available);
+  const card = Math.min(196, Math.floor(width / groups.length) - 44);
   const coords = new Map<string, XY>();
-  groups.forEach((g, i) =>
-    g.forEach((n, j) =>
-      coords.set(
-        n.id,
-        positions[n.id]
-          ? {
-              x: Math.min(width - 78, positions[n.id].x),
-              y: Math.min(height - 70, positions[n.id].y),
-            }
-          : {
-              x: ((i + 0.5) * width) / groups.length,
-              y: 25 + ((j + 0.5) * (height - 54)) / g.length,
-            },
-      ),
-    ),
-  );
+  // Keep each sparse layer close to its parents, reserving room below
+  // for the remaining siblings even if many share a single parent.
+  const parents = new Map<string, string[]>();
+  for (const e of edges) {
+    if (!parents.has(e.to)) parents.set(e.to, []);
+    parents.get(e.to)!.push(e.from);
+  }
+  groups.forEach((g, i) => {
+    let floor = 78;
+    g.forEach((n, j) => {
+      const ys = (parents.get(n.id) ?? []).map((id) => coords.get(id)!.y);
+      const ideal =
+        i > 1 && ys.length
+          ? ys.reduce((a, b) => a + b, 0) / ys.length
+          : 42 + ((j + 0.5) * (height - 54)) / g.length;
+      const y = Math.min(
+        height - 48 - 72 * (g.length - j - 1),
+        Math.max(floor, ideal),
+      );
+      floor = y + 72;
+      coords.set(n.id, { x: ((i + 0.5) * width) / groups.length, y });
+    });
+  });
+  for (const [id, p] of Object.entries(positions))
+    if (coords.has(id))
+      coords.set(id, {
+        x: Math.max(card / 2 + 5, Math.min(width - card / 2 - 5, p.x)),
+        y: Math.min(height - 34, p.y),
+      });
+  const columns = groups.map((g) => g.map((n) => coords.get(n.id)!));
   const current = (id?: string) => {
     const p = id ? series.get(id)?.at(-1) : undefined;
     return p && now - p.time < TTL ? p : undefined;
   };
+  const aggregate = new Map<string, Point>();
+  for (const n of nodes) {
+    if (!n.members) continue;
+    const points = n.members.flatMap((v) =>
+      !v.disabled && current(v.metric) ? [current(v.metric)!] : [],
+    );
+    if (points.length)
+      aggregate.set(
+        n.id,
+        points.reduce((a, b) => ({
+          up: a.up + b.up,
+          down: a.down + b.down,
+          time: Math.min(a.time, b.time),
+        })),
+      );
+  }
   const samples = (series.get(selected?.metric ?? "") ?? []).filter(
     (p) => now - p.time <= 60000,
   );
   const total = current(clients ? "clients" : "ingress");
-  const fresh = nodes.some((n) => !!current(n.metric));
+  const fresh = aggregate.size > 0 || nodes.some((n) => !!current(n.metric));
+  function show(ids: string[]) {
+    setHover("");
+    setBranch(ids);
+    select(ids[0] ?? "");
+    reset();
+  }
   function reset() {
+    viewport.current?.scrollTo(0, 0);
     move({});
     setZoom(1);
   }
@@ -221,7 +297,7 @@ function MapView() {
                   setClients(false);
                   setEmail("");
                   pause(false);
-                  reset();
+                  show([]);
                 }}
               >
                 {txt("topology")}
@@ -231,7 +307,7 @@ function MapView() {
                 onClick={() => {
                   setClients(true);
                   pause(false);
-                  reset();
+                  show([]);
                 }}
               >
                 {txt("clients")}
@@ -286,9 +362,39 @@ function MapView() {
             <small>{txt("unit")}</small>
           </div>
           <div className={s.controls}>
-            <button onClick={() => setFocus(!focus)} aria-pressed={focus}>
+            {!clients && (
+              <select
+                aria-label={txt("route")}
+                value={branch.length > 1 ? "group" : (branch[0] ?? "")}
+                onChange={(e) => show(e.target.value ? [e.target.value] : [])}
+              >
+                <option value="">{txt("overview")}</option>
+                {branch.length > 1 && (
+                  <option disabled value="group">
+                    {txt("route")} · {branch.length}
+                  </option>
+                )}
+                {titles.map((kind, col) => {
+                  const items = raw.nodes.filter((n) => n.col === col);
+                  return items.length ? (
+                    <optgroup key={kind} label={txt(kind)}>
+                      {items.map((n) => (
+                        <option key={n.id} value={n.id}>
+                          {n.name} · {n.desc}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ) : null;
+                })}
+              </select>
+            )}
+            <button
+              onClick={() => show(branch.length ? [] : [selected.id])}
+              disabled={!branch.length && !selected}
+              aria-pressed={!!branch.length}
+            >
               <Route size={16} />
-              {txt("route")}
+              {txt(branch.length ? "overview" : "route")}
             </button>
             <button onClick={() => pause(!paused)}>
               {paused ? <Play size={15} /> : <Pause size={15} />}
@@ -325,7 +431,7 @@ function MapView() {
         {!nodes.length ? (
           <p className="p-12 text-center">{txt(now ? "empty" : "waiting")}</p>
         ) : (
-          <div className={s.viewport}>
+          <div ref={viewport} className={s.viewport}>
             <div
               style={{
                 width: width * zoom,
@@ -344,45 +450,35 @@ function MapView() {
                     key={g[0].col}
                     style={{ left: ((i + 0.5) * width) / groups.length }}
                   >
-                    {g[0].col === 0
-                      ? g[0].kind === "hosts"
-                        ? txt("hosts")
-                        : txt("clients") +
-                          (g.length > 1 ? " / " + txt("hosts") : "")
-                      : txt(titles[g[0].col])}
+                    {txt(titles[g[0].col])}
+                    {g[0].kind !== "clients" &&
+                      g[0].kind !== "egress" &&
+                      " · " +
+                        g.reduce(
+                          (count, n) => count + (n.members?.length ?? 1),
+                          0,
+                        )}
                   </div>
                 ))}
                 <svg width={width} height={height} aria-hidden>
                   {edges.map((e) => {
                     const a = coords.get(e.from)!,
-                      b = coords.get(e.to)!,
-                      mid = (a.x + b.x) / 2;
-                    const d =
-                      "M" +
-                      a.x +
-                      " " +
-                      a.y +
-                      " C" +
-                      mid +
-                      " " +
-                      a.y +
-                      " " +
-                      mid +
-                      " " +
-                      b.y +
-                      " " +
-                      b.x +
-                      " " +
-                      b.y;
-                    const point = e.disabled ? undefined : current(e.metric);
+                      b = coords.get(e.to)!;
+                    const d = wire(a, b, columns, card, height);
+                    const point = e.disabled
+                      ? undefined
+                      : (current(e.metric) ??
+                        (e.from === "ingress"
+                          ? aggregate.get(e.to)
+                          : undefined));
                     return (
                       <g
                         key={e.from + ":" + e.to}
                         opacity={
                           active && (!active.has(e.from) || !active.has(e.to))
-                            ? 0.07
+                            ? 0.1
                             : e.disabled
-                              ? 0.22
+                              ? 0.26
                               : 1
                         }
                       >
@@ -406,13 +502,29 @@ function MapView() {
                     <button
                       key={n.id}
                       className={s.vertex}
-                      title={n.name + " · " + n.desc}
+                      title={
+                        n.members
+                          ? txt("expand") +
+                            " · " +
+                            n.members.map((m) => m.name).join(", ")
+                          : n.name + " · " + n.desc
+                      }
                       aria-current={selected === n}
+                      onMouseEnter={() => setHover(n.id)}
+                      onMouseLeave={() => setHover("")}
+                      onFocus={() => setHover(n.id)}
+                      onBlur={() => setHover("")}
                       style={
                         {
                           left: xy.x,
                           top: xy.y,
-                          opacity: active && !active.has(n.id) ? 0.26 : 1,
+                          width: card,
+                          opacity:
+                            active && !active.has(n.id)
+                              ? 0.32
+                              : n.disabled
+                                ? 0.65
+                                : 1,
                           "--tone": n.disabled
                             ? "var(--fg-muted)"
                             : n.kind === "pools" ||
@@ -423,7 +535,10 @@ function MapView() {
                         } as CSSProperties
                       }
                       onClick={(e) => {
-                        if (!e.detail || !drag.current?.moved) select(n.id);
+                        if (e.detail && drag.current?.moved) return;
+                        if (n.members) show(n.members.map((m) => m.id));
+                        else if (branch.length > 1) show([n.id]);
+                        else select(n.id);
                       }}
                       onPointerDown={(e) => {
                         if (e.button !== 0) return;
@@ -451,25 +566,33 @@ function MapView() {
                           ...v,
                           [n.id]: {
                             x: Math.min(
-                              width - 78,
-                              Math.max(78, d.origin.x + x / zoom),
+                              width - card / 2 - 5,
+                              Math.max(card / 2 + 5, d.origin.x + x / zoom),
                             ),
                             y: Math.min(
-                              height - 70,
-                              Math.max(73, d.origin.y + y / zoom),
+                              height - 34,
+                              Math.max(68, d.origin.y + y / zoom),
                             ),
                           },
                         }));
                       }}
                     >
-                      <Speed
-                        point={n.disabled ? undefined : current(n.metric)}
-                      />
                       <span className={s.glyph}>
-                        <Icon size={23} />
+                        <Icon size={17} />
                       </span>
-                      <strong>{n.name}</strong>
-                      <small>{n.disabled ? txt("disabled") : n.desc}</small>
+                      <strong>
+                        {n.name}
+                        {n.members ? " ›" : ""}
+                      </strong>
+                      {n.disabled ? (
+                        <small>{txt("disabled")}</small>
+                      ) : current(n.metric) || aggregate.get(n.id) ? (
+                        <Speed
+                          point={current(n.metric) ?? aggregate.get(n.id)}
+                        />
+                      ) : (
+                        <small>{n.desc}</small>
+                      )}
                     </button>
                   );
                 })}
