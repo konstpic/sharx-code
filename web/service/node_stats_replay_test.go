@@ -12,6 +12,9 @@ import (
 
 func TestNodeStatsReplay(t *testing.T) {
 	db := testdb.New(t)
+	placementTraffic.Lock()
+	placementTraffic.totals = nil
+	placementTraffic.Unlock()
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -52,6 +55,15 @@ func TestNodeStatsReplay(t *testing.T) {
 		var n model.Node
 		var in model.Inbound
 		var c model.ClientEntity
+		bindings, err := collector.GetInboundNodeBindingViews(inbound.Id)
+		check(err)
+		if len(bindings) != 1 {
+			t.Fatal("missing binding")
+		}
+		counter := bindings[0].Traffic
+		if up == 0 && counter != nil || up != 0 && (counter == nil || counter.Up != up || counter.Down != down) {
+			t.Fatalf("incorrect live counters %v, want %d/%d", counter, up, down)
+		}
 		check(db.First(&n, node.Id).Error)
 		check(db.First(&in, inbound.Id).Error)
 		check(db.First(&c, client.Id).Error)
@@ -85,5 +97,17 @@ func TestNodeStatsReplay(t *testing.T) {
 	}
 	if len(got) != 3 || got[0] != "" || got[1] != "" || got[2] != id {
 		t.Fatalf("unexpected acknowledgments %q", got)
+	}
+}
+
+func TestPlacementCounters(t *testing.T) {
+	var c placementCounters
+	c.publish(map[int]model.PlacementTraffic{1: {Up: 7}, 2: {Down: 11}})
+	c.publish(map[int]model.PlacementTraffic{1: {Down: 4}, 2: {Up: 3}})
+	if a, b := c.read(1), c.read(2); a.Up != 7 || a.Down != 4 || b.Up != 3 || b.Down != 11 {
+		t.Fatalf("crossed counters %v %v", a, b)
+	}
+	if c.read(3) != nil {
+		t.Fatal("unobserved mapping reported traffic")
 	}
 }

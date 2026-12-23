@@ -399,7 +399,16 @@ func (c *Controller) publish() {
 		}
 	}
 	for n, s := range c.relays {
-		relay[n] = map[string]any{"on": s.On, "pending": s.Operation != nil, "hosts": len(s.Saved), "reason": s.Reason, "since": s.Since, "scope": s.Scope}
+		// Publish only panel host IDs, never the saved addresses or SNI.
+		hostIDs := make([]int, 0, len(s.Saved))
+		for _, plan := range s.Saved {
+			if raw, ok := strings.CutPrefix(plan.UUID, "host-"); ok {
+				if id, err := strconv.Atoi(raw); err == nil && id > 0 {
+					hostIDs = append(hostIDs, id)
+				}
+			}
+		}
+		relay[n] = map[string]any{"hostIds": hostIDs, "on": s.On, "pending": s.Operation != nil, "hosts": len(s.Saved), "reason": s.Reason, "since": s.Since, "scope": s.Scope}
 	}
 	_, bootstrapErr := os.Stat(filepath.Join(c.dir, "bootstrap.json"))
 	sort.Slice(top, func(i, j int) bool {

@@ -3,7 +3,13 @@ import { getJson } from "@/lib/api";
 import { panel } from "@/lib/paths";
 import { useRbac } from "@/lib/rbac";
 import { usePanelWebSocketState } from "@/lib/panelWebSocket";
-import { clientTotals, initial, Rates, type Sources } from "./model";
+import {
+  bindingKey,
+  clientTotals,
+  initial,
+  Rates,
+  type Sources,
+} from "./model";
 
 export function useNetwork(
   paused: boolean,
@@ -79,6 +85,11 @@ export function useNetwork(
           down = 0;
         for (const i of data.inbounds) {
           rates.add("i" + i.id, i, now);
+          for (const b of i.nodeBindings ?? []) {
+            const id = bindingKey(i.id, b.nodeId);
+            if (b.traffic) rates.add(id, b.traffic, now);
+            else rates.forget(id);
+          }
           up += i.up ?? 0;
           down += i.down ?? 0;
         }
@@ -173,12 +184,67 @@ export function useNetwork(
               if (key === "nodes" && data.nodes.length)
                 receive("nodes", data.nodes.map(update));
               if (key === "inbounds" && data.inbounds.length)
-                receive("inbounds", data.inbounds.map(update));
+                receive(
+                  "inbounds",
+                  data.inbounds.map((i) => {
+                    const live: Sources["inbounds"][number] | undefined =
+                      counters.get(i.id);
+                    if (!live) return i;
+                    const values = new Map(
+                      live.nodeBindings?.map((b) => [b.nodeId, b.traffic]),
+                    );
+                    return {
+                      ...update(i),
+                      nodeBindings: i.nodeBindings?.map((b) => ({
+                        ...b,
+                        traffic: values.get(b.nodeId),
+                      })),
+                    };
+                  }),
+                );
             } else if (key === "stats") receive("stats", payload);
           }
         };
         ws.on(event, listener);
         listeners.push(() => ws.off(event, listener));
+      }
+      // Agent history has independent client-side counters for each TCP pool.
+      // Poll it separately so an unavailable agent cannot delay topology refresh.
+      const polling = new Set<number>();
+      async function samplePools(bal: Sources["pools"][number]) {
+        if (bal.enable === false || !bal.pools?.length || polling.has(bal.id))
+          return;
+        polling.add(bal.id);
+        try {
+          type Sample = {
+            t: number;
+            pools?: Record<string, { in: number; out: number }>;
+          };
+          const res = await getJson<{ samples?: Sample[]; now: number }>(
+            panel(
+              "balancer/metrics/" + bal.id + "?since=" + (Date.now() - 15000),
+            ),
+          );
+          if (disposed || !res.success || !res.obj) return;
+          const now = Date.now();
+          for (const sample of res.obj.samples ?? []) {
+            const age = res.obj.now - sample.t;
+            if (!Number.isFinite(age) || age < 0 || age > 15000) continue;
+            for (const pool of bal.pools) {
+              const value = sample.pools?.[pool.id];
+              if (value)
+                rates.add(
+                  "b" + bal.id + "-" + pool.id,
+                  { up: value.in, down: value.out },
+                  now - age,
+                );
+            }
+          }
+        } catch {
+          // Older agents may lack metrics. Leave those links unmeasured.
+        } finally {
+          polling.delete(bal.id);
+        }
       }
       let tick = 0;
       async function sync() {
@@ -222,6 +288,7 @@ export function useNetwork(
             }
           }),
         );
+        if (!disposed) for (const bal of data.pools) void samplePools(bal);
         loading = false;
         publish();
       }

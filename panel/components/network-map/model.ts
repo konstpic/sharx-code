@@ -29,7 +29,7 @@ export type Sources = {
     Counter & {
       port: number;
       nodeId?: number;
-      nodeBindings?: { nodeId: number }[];
+      nodeBindings?: { nodeId: number; traffic?: Bytes }[];
     })[];
   hosts: (Entity & {
     address: string;
@@ -165,9 +165,31 @@ export type Vertex = {
 export type Edge = {
   from: string;
   to: string;
+  metrics?: string[];
   metric?: string;
   disabled?: boolean;
 };
+export const bindingKey = (ib: number, node: number) => "p" + ib + "-" + node;
+export function edgeRate(
+  edge: Edge,
+  current: (id: string) => Point | undefined,
+) {
+  if (edge.disabled) return;
+  const ids = edge.metrics ?? (edge.metric ? [edge.metric] : []);
+  let result: Point | undefined;
+  for (const id of new Set(ids)) {
+    const p = current(id);
+    if (!p) continue;
+    result = result
+      ? {
+          time: Math.min(p.time, result.time),
+          up: result.up + p.up,
+          down: result.down + p.down,
+        }
+      : p;
+  }
+  return result;
+}
 export function graph(
   data: Sources,
   clients: boolean,
@@ -245,31 +267,6 @@ export function graph(
         ),
       ),
     );
-    for (const h of data.hosts) {
-      const id = "h" + h.id;
-      const pool = h.poolId ? pools.get(h.poolId) : undefined;
-      const targets = new Set(h.inboundIds ?? []);
-      if (h.inboundId) targets.add(h.inboundId);
-      if (pool) targets.add(pool.ib);
-      const addr = h.address + (h.port ? ":" + h.port : "");
-      add(
-        id,
-        "hosts",
-        h.name || h.address || "#" + h.id,
-        h.kind === "local" ? txt("panelAddress") : addr || "#" + h.id,
-        2,
-        h.enable === false,
-      );
-      for (const ib of targets) {
-        link("i" + ib, id);
-        if (h.nodeId && h.enable !== false) placements.add(ib + ":" + h.nodeId);
-      }
-      if (h.nodeId) link(id, "n" + h.nodeId);
-      if (pool) {
-        link(id, pool.id);
-        if (h.enable !== false) poolHosts.add(pool.id);
-      }
-    }
     for (const ib of data.inbounds) {
       const id = "i" + ib.id;
       add(
@@ -286,10 +283,82 @@ export function graph(
       for (const n of ib.nodeIds ?? []) bind(ib.id, n);
       for (const b of ib.nodeBindings ?? []) bind(ib.id, b.nodeId);
       if (ib.nodeId) bind(ib.id, ib.nodeId);
-      const assigned = bindings.get(ib.id);
-      for (const n of assigned ?? [])
+    }
+    const measured = new Set(
+      data.inbounds.flatMap((ib) =>
+        (ib.nodeBindings ?? [])
+          .filter((b) => b.traffic)
+          .map((b) => bindingKey(ib.id, b.nodeId)),
+      ),
+    );
+    function placement(ib: number, n: number) {
+      const key = bindingKey(ib, n);
+      if (measured.has(key)) return key;
+      const assigned = bindings.get(ib);
+      return assigned?.size === 1 && assigned.has(n) ? "i" + ib : undefined;
+    }
+    // A settled relay lists the placement hosts it actually rewrote.
+    // Older controllers only expose an inbound scope and remain separate.
+    const via = new Map<
+      number,
+      { node: number; id: string; scope?: number[] | null }
+    >();
+    for (const [name, r] of Object.entries(data.mesh.relays ?? {})) {
+      const node = relayNodeId(name, data.mesh.enrolled?.[name]?.rw_node);
+      if (node === null || !r.on || r.pending) continue;
+      for (const h of r.hostIds ?? [])
+        via.set(h, { node, id: "r" + name, scope: r.scope });
+    }
+    for (const h of data.hosts) {
+      const id = "h" + h.id;
+      const pool = h.poolId ? pools.get(h.poolId) : undefined;
+      const targets = new Set(h.inboundIds ?? []);
+      if (h.inboundId) targets.add(h.inboundId);
+      if (pool) targets.add(pool.ib);
+      const addr = h.address + (h.port ? ":" + h.port : "");
+      add(
+        id,
+        "hosts",
+        h.name || h.address || "#" + h.id,
+        h.kind === "local" ? txt("panelAddress") : addr || "#" + h.id,
+        2,
+        h.enable === false,
+      );
+      const relay = via.get(h.id);
+      const hop =
+        relay &&
+        relay.node === h.nodeId &&
+        h.inboundId &&
+        (!relay.scope?.length || relay.scope.includes(h.inboundId))
+          ? relay.id
+          : undefined;
+      const outgoing: string[] = [];
+      for (const ib of targets) {
+        const metric =
+          pool?.ib === ib
+            ? pool.id
+            : h.nodeId
+              ? placement(ib, h.nodeId)
+              : (h.kind === "local" && !data.multi) || !bindings.get(ib)?.size
+                ? "i" + ib
+                : undefined;
+        link("i" + ib, id, metric);
+        if (metric) outgoing.push(metric);
+        if (h.nodeId && h.enable !== false) placements.add(ib + ":" + h.nodeId);
+      }
+      if (h.nodeId) {
+        const to = hop ?? "n" + h.nodeId;
+        edges.push({ from: id, to, metrics: outgoing });
+      }
+      if (pool) {
+        link(id, pool.id, pool.id);
+        if (h.enable !== false) poolHosts.add(pool.id);
+      }
+    }
+    for (const ib of data.inbounds) {
+      for (const n of bindings.get(ib.id) ?? [])
         if (!placements.has(ib.id + ":" + n))
-          link(id, "n" + n, assigned?.size === 1 ? id : undefined);
+          link("i" + ib.id, "n" + n, placement(ib.id, n));
     }
     for (const bal of data.pools) {
       for (const p of bal.pools ?? []) {
@@ -301,10 +370,12 @@ export function graph(
           "Pool #" + p.id + " · " + p.listenPort,
           3,
           bal.enable === false || !p.enable,
+          id,
         );
-        if (!poolHosts.has(id)) link("i" + p.inboundId, id);
+        if (!poolHosts.has(id)) link("i" + p.inboundId, id, id);
+        const single = p.members?.filter((m) => m.enable).length === 1;
         for (const m of p.members ?? [])
-          link(id, "n" + m.nodeId, undefined, !m.enable);
+          link(id, "n" + m.nodeId, single ? id : undefined, !m.enable);
       }
     }
     for (const [name, r] of Object.entries(data.mesh.relays ?? {})) {
@@ -313,10 +384,22 @@ export function graph(
       if (n === null) continue;
       const id = "r" + name;
       add(id, "relay", "Mesh · " + name, r.pending ? "…" : "Relay", 3);
-      for (const [ib, assigned] of bindings)
-        if (assigned.has(n) && (!r.scope?.length || r.scope.includes(ib)))
-          link("i" + ib, id);
-      link(id, "n" + n);
+      const incoming = edges.filter((e) => e.to === id);
+      if (!r.hostIds || r.pending) {
+        for (const [ib, assigned] of bindings)
+          if (assigned.has(n) && (!r.scope?.length || r.scope.includes(ib)))
+            link("i" + ib, id);
+      }
+      const enabled = new Set(
+        data.hosts.filter((h) => h.enable !== false).map((h) => "h" + h.id),
+      );
+      edges.push({
+        from: id,
+        to: "n" + n,
+        metrics: incoming
+          .filter((e) => enabled.has(e.from))
+          .flatMap((e) => e.metrics ?? []),
+      });
     }
   }
   if (!clients && data.outbounds.length)
@@ -338,7 +421,8 @@ export function graph(
       for (const n of workers)
         if (n.profiles?.some((p) => p.id === ob.coreConfigProfileId))
           assignments.add(n.id);
-    for (const n of assignments) link("n" + n, id);
+    for (const n of assignments)
+      link("n" + n, id, assignments.size === 1 ? "t" + ob.tag : undefined);
     link(id, "egress", "t" + ob.tag);
   }
   const ids = new Map(nodes.map((n) => [n.id, n]));

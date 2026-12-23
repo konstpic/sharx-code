@@ -58,6 +58,7 @@ export type MeshView = {
     {
       on: boolean;
       pending: boolean;
+      hostIds?: number[];
       reason?: string;
       /** Inbound IDs relayed for this exit; null/empty means all. */
       scope?: number[] | null;

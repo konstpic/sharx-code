@@ -2290,6 +2290,7 @@ func (s *NodeService) CollectNodeStats() error {
 		Up   int64
 		Down int64
 	}) // nodeId -> traffic
+	placementDeltas := make(map[int]model.PlacementTraffic)
 	inboundTrafficMap := make(map[int]struct {
 		Up   int64
 		Down int64
@@ -2385,12 +2386,13 @@ func (s *NodeService) CollectNodeStats() error {
 		}
 		successCount++
 		var mappings []model.InboundNodeMapping
-		if err := tx.Select("inbound_id").Where("node_id = ?", result.node.Id).Find(&mappings).Error; err != nil {
+		if err := tx.Select("id", "inbound_id").Where("node_id = ?", result.node.Id).Find(&mappings).Error; err != nil {
 			return err
 		}
-		nodeInboundIds := make(map[int]bool, len(mappings))
+		nodeInboundIds := make(map[int]int, len(mappings))
 		for _, m := range mappings {
-			nodeInboundIds[m.InboundId] = true
+			nodeInboundIds[m.InboundId] = m.Id
+			placementDeltas[m.Id] = model.PlacementTraffic{}
 		}
 		hasNodeInboundMappings := len(nodeInboundIds) > 0
 
@@ -2413,12 +2415,19 @@ func (s *NodeService) CollectNodeStats() error {
 
 			// Prefer strict mapping match.
 			// Fallback: if node has no mappings in DB, still count known inbound tags from worker stats.
-			if hasNodeInboundMappings && !nodeInboundIds[inboundId] {
+			mappingID := nodeInboundIds[inboundId]
+			if hasNodeInboundMappings && mappingID == 0 {
 				logger.Debugf("[Node: %s] Tag %s (inboundId %d) not assigned to this node, skipping",
 					result.node.Name, nt.Tag, inboundId)
 				continue
 			}
 
+			if mappingID != 0 {
+				delta := placementDeltas[mappingID]
+				delta.Up += nt.Up
+				delta.Down += nt.Down
+				placementDeltas[mappingID] = delta
+			}
 			// Add to node traffic
 			nodeUp += nt.Up
 			nodeDown += nt.Down
@@ -2527,6 +2536,7 @@ func (s *NodeService) CollectNodeStats() error {
 	if err := tx.Commit().Error; err != nil {
 		return err
 	}
+	placementTraffic.publish(placementDeltas)
 	if len(clientsToDisable) > 0 {
 		go func() {
 			if _, err := clientService.DisableClientsByName(clientsToDisable, inboundService); err != nil {
@@ -2629,6 +2639,7 @@ func (s *NodeService) GetInboundNodeBindingViews(inboundId int) ([]model.Inbound
 	out := make([]model.InboundNodeBindingView, 0, len(mappings))
 	for _, m := range mappings {
 		v := model.InboundNodeBindingView{
+			Traffic:                  placementTraffic.read(m.Id),
 			NodeId:                   m.NodeId,
 			SortOrder:                m.SortOrder,
 			PublishedAddress:         m.PublishedAddress,

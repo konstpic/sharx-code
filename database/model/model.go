@@ -549,16 +549,23 @@ type InboundNodeMapping struct {
 	ServerDescription        string `json:"serverDescription" gorm:"column:server_description"`
 }
 
+// PlacementTraffic holds transient byte counters since this mapping was first sampled.
+type PlacementTraffic struct {
+	Up   int64 `json:"up"`
+	Down int64 `json:"down"`
+}
+
 // InboundNodeBindingView is returned to the panel for editing subscription-facing node rows.
 type InboundNodeBindingView struct {
-	NodeId                   int    `json:"nodeId"`
-	NodeName                 string `json:"nodeName,omitempty"`
-	SortOrder                int    `json:"sortOrder"`
-	PublishedAddress         string `json:"publishedAddress"`
-	PublishedPort            int    `json:"publishedPort"`
-	IncludeInSubscription    bool   `json:"includeInSubscription"`
-	SubscriptionRemarkSuffix string `json:"subscriptionRemarkSuffix"`
-	ServerDescription        string `json:"serverDescription"`
+	Traffic                  *PlacementTraffic `json:"traffic,omitempty" gorm:"-"`
+	NodeId                   int               `json:"nodeId"`
+	NodeName                 string            `json:"nodeName,omitempty"`
+	SortOrder                int               `json:"sortOrder"`
+	PublishedAddress         string            `json:"publishedAddress"`
+	PublishedPort            int               `json:"publishedPort"`
+	IncludeInSubscription    bool              `json:"includeInSubscription"`
+	SubscriptionRemarkSuffix string            `json:"subscriptionRemarkSuffix"`
+	ServerDescription        string            `json:"serverDescription"`
 }
 
 // Outbound represents an Xray outbound configuration.

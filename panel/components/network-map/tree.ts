@@ -95,7 +95,11 @@ export function tree(raw: Graph, branch: string[], txt: (k: string) => string) {
       to = aliases.get(e.to)!;
     const key = JSON.stringify([from, to]);
     const old = merged.get(key);
+    const metrics = old?.metrics ?? [];
+    if (!e.disabled)
+      metrics.push(...(e.metrics ?? (e.metric ? [e.metric] : [])));
     merged.set(key, {
+      metrics,
       from,
       to,
       disabled: old ? old.disabled && e.disabled : e.disabled,

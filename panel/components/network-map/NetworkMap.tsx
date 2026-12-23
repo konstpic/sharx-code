@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { PageScaffold, PageHeader, Surface } from "@/components/panel";
 import { useRbac } from "@/lib/rbac";
-import { graph, route, TTL, type Point } from "./model";
+import { edgeRate, graph, route, TTL, type Point } from "./model";
 import { tree, wire, type XY } from "./tree";
 import { useNetwork } from "./useNetwork";
 import s from "./map.module.css";
@@ -465,12 +465,7 @@ function MapView() {
                     const a = coords.get(e.from)!,
                       b = coords.get(e.to)!;
                     const d = wire(a, b, columns, card, height);
-                    const point = e.disabled
-                      ? undefined
-                      : (current(e.metric) ??
-                        (e.from === "ingress"
-                          ? aggregate.get(e.to)
-                          : undefined));
+                    const point = edgeRate(e, current);
                     return (
                       <g
                         key={e.from + ":" + e.to}

@@ -215,3 +215,152 @@ describe("Network branches", () => {
     expect(r.series.get("i")?.at(-1)?.up).toBe(0);
   });
 });
+
+import { edgeRate, bindingKey, type Edge } from "./model";
+describe("Traffic trace", () => {
+  const bytes = { up: 0, down: 0 };
+  const fixture: Sources = {
+    ...initial,
+    nodes: [{ id: 1 }, { id: 2 }],
+    inbounds: [
+      {
+        id: 1,
+        port: 443,
+        protocol: "vless",
+        tag: "a",
+        nodeBindings: [
+          { nodeId: 1, traffic: bytes },
+          { nodeId: 2, traffic: bytes },
+        ],
+      },
+    ],
+    hosts: [1, 2].map((id) => ({
+      id,
+      inboundId: 1,
+      nodeId: id,
+      address: "",
+      port: 0,
+    })),
+    mesh: {
+      relays: { n1: { on: true, pending: false, scope: [1], hostIds: [1] } },
+    },
+  };
+  const live = { time: 1, up: 3, down: 5 };
+  function signals(edges: Edge[], keys: string[]) {
+    return edges
+      .filter((e) =>
+        edgeRate(e, (key) => (keys.includes(key) ? live : undefined)),
+      )
+      .map((e) => e.from + ">" + e.to)
+      .sort();
+  }
+  it("traces only the active placement through the host and the exact relay", () => {
+    const g = graph(fixture, false, "", text);
+    expect(signals(g.edges, ["i1", bindingKey(1, 1)])).toEqual(
+      ["ingress>i1", "i1>h1", "h1>rn1", "rn1>n1"].sort(),
+    );
+    expect(signals(g.edges, [bindingKey(1, 2)])).toEqual(["h2>n2", "i1>h2"]);
+    expect(
+      tree(g, ["h1"], text)
+        .nodes.map((n) => n.id)
+        .sort(),
+    ).toEqual(["ingress", "i1", "h1", "rn1", "n1"].sort());
+  });
+  it("keeps old single-node links and never assigns a shared total to each placement", () => {
+    const g = (nodeIds: number[]) =>
+      graph(
+        {
+          ...fixture,
+          mesh: {},
+          inbounds: [
+            { ...fixture.inbounds[0], nodeIds, nodeBindings: undefined },
+          ],
+        },
+        false,
+        "",
+        text,
+      );
+    expect(signals(g([1]).edges, ["i1"])).toEqual(
+      ["ingress>i1", "i1>h1", "h1>n1"].sort(),
+    );
+    expect(signals(g([1, 2]).edges, ["i1"])).toEqual(["ingress>i1"]);
+  });
+  it("skips disabled hosts and excluded relays but retains a measured direct binding", () => {
+    const g = graph(
+      {
+        ...fixture,
+        mesh: {
+          relays: {
+            n1: { on: true, pending: false, scope: [2], hostIds: [1] },
+          },
+        },
+        hosts: fixture.hosts.map((h) => ({ ...h, enable: h.id === 1 })),
+      },
+      false,
+      "",
+      text,
+    );
+    expect(signals(g.edges, [bindingKey(1, 1), bindingKey(1, 2)])).toEqual([
+      "h1>n1",
+      "i1>h1",
+      "i1>n2",
+    ]);
+  });
+  it("preserves independent metrics after folding and drilling into a group", () => {
+    const inbounds = Array.from({ length: 7 }, (_, i) => ({
+      ...fixture.inbounds[0],
+      id: i + 1,
+    }));
+    const hosts = inbounds.map(({ id }) => ({
+      ...fixture.hosts[0],
+      inboundId: id,
+      id,
+    }));
+    const g = graph({ ...fixture, mesh: {}, inbounds, hosts }, false, "", text);
+    const folded = tree(g, [], text);
+    const path = folded.edges.find((e) => e.to === "n1")!;
+    expect(
+      edgeRate(path, (k) =>
+        [bindingKey(1, 1), bindingKey(2, 1)].includes(k) ? live : undefined,
+      ),
+    ).toEqual({ time: 1, up: 6, down: 10 });
+    expect(signals(tree(g, ["h3"], text).edges, [bindingKey(1, 1)])).toEqual(
+      [],
+    );
+  });
+  it("uses pool counters up to a single backend, never multiplies them by the number of members", () => {
+    const g = (ids: number[]) =>
+      graph(
+        {
+          ...fixture,
+          mesh: {},
+          hosts: [
+            { id: 3, poolId: 4, inboundId: 1, address: "pool", port: 443 },
+          ],
+          pools: [
+            {
+              id: 3,
+              pools: [
+                {
+                  id: 4,
+                  inboundId: 1,
+                  listenPort: 443,
+                  enable: true,
+                  members: ids.map((nodeId) => ({ nodeId, enable: true })),
+                },
+              ],
+            },
+          ],
+        },
+        false,
+        "",
+        text,
+      );
+    expect(signals(g([1]).edges, ["b3-4"])).toEqual([
+      "b3-4>n1",
+      "h3>b3-4",
+      "i1>h3",
+    ]);
+    expect(signals(g([1, 2]).edges, ["b3-4"])).toEqual(["h3>b3-4", "i1>h3"]);
+  });
+});
