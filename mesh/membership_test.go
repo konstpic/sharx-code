@@ -107,7 +107,10 @@ func TestSyncEtcdConfigPartiallyUnavailableVoters(t *testing.T) {
 		synced[q.UUID] = true
 		return map[string]bool{"ok": true}, nil
 	}
-	if e := c.syncEtcdConfig(c.ctx, records); e == nil {
+	if e := c.queueEtcdSync(records); e != nil {
+		t.Fatal(e)
+	}
+	if e := c.flushEtcdSync(c.ctx); e == nil {
 		t.Fatal("partial failure not reported")
 	}
 	if !synced["node-1"] || !synced["node-2"] || synced["node-157"] {
@@ -133,7 +136,10 @@ func TestSyncEtcdConfigPartiallyUnavailableVoters(t *testing.T) {
 	}
 	// Old participants answer with the sentinel; that is an acknowledgement.
 	fail["node-157"] = protocol.ErrUnknownOperation
-	if e := c.syncEtcdConfig(c.ctx, records); e != nil {
+	if e := c.queueEtcdSync(records); e != nil {
+		t.Fatal(e)
+	}
+	if e := c.flushEtcdSync(c.ctx); e != nil {
 		t.Fatal("old participant treated as failure", e)
 	}
 	if _, e := os.Stat(filepath.Join(c.dir, etcdSyncFile)); !os.IsNotExist(e) {
@@ -311,6 +317,16 @@ func TestBootstrapSyncsEtcdConfig(t *testing.T) {
 	c.bridge = b.call
 	// bootstrap queries members only after launch; feed the list once requested.
 	b.members = embeddedMembers([]string{"n1", "n2", "n3"})
+	path := filepath.Join(c.dir, etcdSyncFile)
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.bootstrap([]string{"n3", "n1", "n2"}, nil); err == nil || !c.bootstrapPending() || len(b.synced) != 0 {
+		t.Fatalf("bootstrap did not preserve journal on queue failure: %v, synced %v", err, b.synced)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	if e := c.bootstrap([]string{"n3", "n1", "n2"}, nil); e != nil {
 		t.Fatal(e)
 	}
@@ -425,5 +441,114 @@ func TestChangeMemberFinalizesBeforeSeedAndSync(t *testing.T) {
 	sort.Strings(b.synced)
 	if strings.Join(b.synced, ",") != "node-1,node-2,node-4" {
 		t.Fatalf("unexpected remove sync targets %v", b.synced)
+	}
+}
+
+// Simulate process loss at the very first post-commit RPC. No in-memory
+// operation, member list or pending work is carried into the new controller.
+func TestEtcdSyncSurvivesRestartBeforeDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		add, replay bool
+		want        string
+	}{
+		{"promote", true, false, "node-1,node-2,node-3,node-4"},
+		{"replay", true, true, "node-1,node-2,node-3,node-4"},
+		{"remove", false, false, "node-1,node-2,node-3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testController(t)
+			for i := 1; i <= 4; i++ {
+				addEmbedded(t, c, fmt.Sprint("n", i), i, i != 4 || !tc.add || tc.replay)
+			}
+			for file, v := range map[string]any{"settings.json": Settings{}, "enrolled.json": c.enrolled} {
+				if e := c.save(file, v); e != nil {
+					t.Fatal(e)
+				}
+			}
+			if e := c.saveEtcdSyncState("obsolete", []string{"n4"}); e != nil {
+				t.Fatal(e)
+			}
+			if tc.replay {
+				if e := c.journalMember(&MembershipOperation{Name: "n4", Kind: "add", Stage: "joining", ID: "4"}); e != nil {
+					t.Fatal(e)
+				}
+			}
+			b := &fakeMeshBridge{t: t, members: embeddedMembers([]string{"n1", "n2", "n3", "n4"}[:len(c.members)])}
+			crash := errors.New("stop before delivery")
+			b.onOp = func(op string) {
+				if op == "configure" || op == "etcd-sync" {
+					panic(crash)
+				}
+			}
+			c.bridge = b.call
+			func() {
+				defer func() {
+					if r := recover(); r != crash {
+						t.Fatalf("expected interruption, got %v", r)
+					}
+				}()
+				if err := c.changeMember("n4", tc.add, nil); err != nil {
+					t.Fatal(err)
+				}
+			}()
+			raw, e := os.ReadFile(filepath.Join(c.dir, "membership.json"))
+			if e != nil || strings.TrimSpace(string(raw)) != "null" {
+				t.Fatalf("journal not clear: %s %v", raw, e)
+			}
+			// Start with the background loop stopped to run exactly one cycle.
+			b.onOp = nil
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			restarted, e := NewController(ctx, c.dir, b.call)
+			if e != nil {
+				t.Fatal(e)
+			}
+			restarted.Stop()
+			restarted.ctx = context.Background()
+			restarted.cycle()
+			sort.Strings(b.synced)
+			if got := strings.Join(b.synced, ","); got != tc.want {
+				t.Fatalf("after restart synced %q, want %q", got, tc.want)
+			}
+			for _, cluster := range b.syncClusters {
+				if cluster != etcdCluster(restarted.members) {
+					t.Fatalf("stale cluster sent after restart: %q", cluster)
+				}
+			}
+			if _, e := os.Stat(filepath.Join(c.dir, etcdSyncFile)); !os.IsNotExist(e) {
+				t.Fatalf("sync state not cleared: %v", e)
+			}
+		})
+	}
+}
+
+func TestEtcdSyncWriteFailureKeepsJournal(t *testing.T) {
+	c := testController(t)
+	for i := 1; i <= 4; i++ {
+		addEmbedded(t, c, fmt.Sprint("n", i), i, i != 4)
+	}
+	b := &fakeMeshBridge{t: t, members: embeddedMembers([]string{"n1", "n2", "n3"})}
+	c.bridge = b.call
+	path := filepath.Join(c.dir, etcdSyncFile)
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.changeMember("n4", true, nil); err == nil {
+		t.Fatal("failed pending write was ignored")
+	}
+	var op *MembershipOperation
+	if err := readJSON(filepath.Join(c.dir, "membership.json"), &op); err != nil || op == nil || op.Name != "n4" || c.operation == nil {
+		t.Fatalf("journal lost: %+v %v", op, err)
+	}
+	if len(b.synced)+len(b.configured) != 0 {
+		t.Fatal("delivery before persistence")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	c.cycle()
+	if c.operation != nil || len(b.synced) != 4 {
+		t.Fatalf("recovery failed: %+v %v", c.operation, b.synced)
 	}
 }

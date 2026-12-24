@@ -297,16 +297,10 @@ func TestEtcdSyncUpdatesConfigWithoutRestart(t *testing.T) {
 	if got.Cluster != next || got.State != "existing" || got.Token != "" {
 		t.Fatalf("unexpected synced config: %+v", got)
 	}
-	// Unknown peers are stripped from the stored cluster, not written raw.
+	// A lagging registry must not turn a partial update into an acknowledgement.
 	staleB, _ := json.Marshal(EtcdSync{Cluster: stale})
-	if _, e = existing.Call(context.Background(), Request{Operation: "etcd-sync", Data: staleB}); e != nil {
-		t.Fatal(e)
-	}
-	raw, _ = os.ReadFile(existing.path("etcd.json"))
-	got = EtcdStart{}
-	_ = json.Unmarshal(raw, &got)
-	if got.Cluster != "n1=https://10.203.0.1:2391,n2=https://10.203.0.2:2391,n3=https://10.203.0.3:2391" {
-		t.Fatalf("raw cluster written: %q", got.Cluster)
+	if _, e = existing.Call(context.Background(), Request{Operation: "etcd-sync", Data: staleB}); e == nil {
+		t.Fatal("sync acknowledged unknown voter")
 	}
 	// Invalid clusters are rejected (even when unchanged) and the file stays untouched.
 	badB, _ := json.Marshal(EtcdSync{Cluster: "n1=https://10.203.0.9:2391"})

@@ -212,8 +212,8 @@ func (c *Controller) saveEtcdSyncState(cluster string, pending []string) error {
 }
 
 // pushEtcdConfig attempts etcd-sync on the given participants and returns the
-// names that still need a retry. Old participants that reject the operation
-// and transport failures are left pending rather than wedging membership.
+// names that still need a retry. Only the explicit unsupported-operation
+// response from an older participant counts as an acknowledgement.
 func (c *Controller) pushEtcdConfig(ctx context.Context, cluster string, names []string) ([]string, error) {
 	pending := []string{}
 	var errs []error
@@ -233,22 +233,26 @@ func (c *Controller) pushEtcdConfig(ctx context.Context, cluster string, names [
 	return pending, errors.Join(errs...)
 }
 
-// syncEtcdConfig pushes the current member list into the saved bootstrap
-// config of every embedded participant. Running etcd processes ignore it until
-// they restart, but without it a restart after a membership change would read
-// a stale initial cluster (missing the new member or naming a removed one).
-// Failures are recorded in etcd-sync.json for cycle() to retry.
-func (c *Controller) syncEtcdConfig(ctx context.Context, records []Member) error {
-	cluster := etcdCluster(records)
+// queueEtcdSync replaces any older retry list before the membership or
+// bootstrap journal is cleared. A crash can cause duplicate RPCs, never
+// a missing delivery. The cluster includes all voters, even non-embedded ones.
+func (c *Controller) queueEtcdSync(records []Member) error {
 	names := make([]string, 0, len(records))
 	for _, m := range records {
-		names = append(names, m.Name)
+		if c.enrolled[m.Name].Transport == "embedded" {
+			names = append(names, m.Name)
+		}
 	}
-	pending, e := c.pushEtcdConfig(ctx, cluster, names)
-	if se := c.saveEtcdSyncState(cluster, pending); se != nil {
-		e = errors.Join(e, se)
+	if err := c.saveEtcdSyncState(etcdCluster(records), names); err != nil {
+		return fmt.Errorf("queue etcd configuration: %w", err)
 	}
-	return e
+	return nil
+}
+
+func (c *Controller) deliverEtcdSync() {
+	if err := c.flushEtcdSync(c.ctx); err != nil {
+		c.eventLevel("Синхронизация etcd.json: "+err.Error(), "error")
+	}
 }
 
 // flushEtcdSync retries the desired cluster on participants that missed it.
@@ -366,10 +370,14 @@ func (c *Controller) bootstrap(names []string, j *Job) error {
 	if e = c.publishRegistry(); e != nil {
 		return e
 	}
-	if se := c.syncEtcdConfig(c.ctx, records); se != nil {
-		c.eventLevel("Синхронизация etcd.json: "+se.Error(), "error")
+	if e = c.queueEtcdSync(records); e != nil {
+		return e
 	}
-	return os.Remove(path)
+	if e = os.Remove(path); e != nil {
+		return e
+	}
+	c.deliverEtcdSync()
+	return nil
 }
 func (c *Controller) journalMember(op *MembershipOperation) error {
 	if e := c.save("membership.json", op); e != nil {
@@ -378,6 +386,26 @@ func (c *Controller) journalMember(op *MembershipOperation) error {
 	c.operation = op
 	return nil
 }
+func (c *Controller) finishMembership(records []Member, seed bool, j *Job) error {
+	if err := c.saveMembers(records); err != nil {
+		return err
+	}
+	if err := c.queueEtcdSync(records); err != nil {
+		return err
+	}
+	if err := c.journalMember(nil); err != nil {
+		return err
+	}
+	// Remote calls are best effort only after the durable handoff.
+	if seed {
+		if err := c.seedAgentsAll(j); err != nil {
+			c.eventLevel("Настройка агентов mesh: "+err.Error(), "error")
+		}
+	}
+	c.deliverEtcdSync()
+	return nil
+}
+
 func (c *Controller) changeMember(name string, add bool, j *Job) error {
 	if _, ok := c.enrolled[name]; !ok {
 		return errors.New("неизвестная нода")
@@ -411,24 +439,8 @@ func (c *Controller) changeMember(name string, add bool, j *Job) error {
 			if e != nil {
 				return e
 			}
-			if e = c.saveMembers(records); e != nil {
-				return e
-			}
-			replay := c.operation != nil
-			if e = c.journalMember(nil); e != nil {
-				return e
-			}
-			if replay {
-				// Replaying after promotion: new participants may still lack
-				// the latest registry snapshot.
-				if e = c.seedAgentsAll(j); e != nil {
-					c.eventLevel("Настройка агентов mesh: "+e.Error(), "error")
-				}
-			}
-			if e = c.syncEtcdConfig(c.ctx, records); e != nil {
-				c.eventLevel("Синхронизация etcd.json: "+e.Error(), "error")
-			}
-			return nil
+			// After a promotion, replay also refreshes the agent registry.
+			return c.finishMembership(records, c.operation != nil, j)
 		}
 		for _, m := range members {
 			if m.Learner && (target == nil || m.ID != target.ID) {
@@ -554,17 +566,5 @@ func (c *Controller) changeMember(name string, add bool, j *Job) error {
 	if e != nil {
 		return e
 	}
-	if e = c.saveMembers(records); e != nil {
-		return e
-	}
-	if e = c.journalMember(nil); e != nil {
-		return e
-	}
-	if e = c.seedAgentsAll(j); e != nil {
-		c.eventLevel("Настройка агентов mesh: "+e.Error(), "error")
-	}
-	if e = c.syncEtcdConfig(c.ctx, records); e != nil {
-		c.eventLevel("Синхронизация etcd.json: "+e.Error(), "error")
-	}
-	return nil
+	return c.finishMembership(records, true, j)
 }

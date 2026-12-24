@@ -403,10 +403,14 @@ func (s *Service) etcdSync(p EtcdSync) error {
 	if e != nil {
 		return e
 	}
+	// An incoming cluster is authoritative. The local registry can lag
+	// behind, so retry instead of acknowledging a partial update.
+	if normalized != p.Cluster {
+		return errors.New("etcd cluster contains peers missing from the local registry")
+	}
 	if normalized == cur.Cluster {
 		return nil
 	}
-	next.Cluster = normalized
 	return agent.Atomic(s.path("etcd.json"), next)
 }
 
