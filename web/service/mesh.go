@@ -24,6 +24,7 @@ import (
 	"github.com/konstpic/sharx-code/v2/database"
 	"github.com/konstpic/sharx-code/v2/database/model"
 	"github.com/konstpic/sharx-code/v2/mesh"
+	"github.com/konstpic/sharx-code/v2/mesh/protocol"
 	"gorm.io/gorm"
 )
 
@@ -838,6 +839,24 @@ func meshHosts(db *gorm.DB) ([]meshHost, error) {
 	}
 	return out, nil
 }
+
+// meshAgentFailure maps a non-200 mesh agent response to an error. Only the
+// participant's 422 "unknown mesh operation" reply is the compatibility
+// sentinel; proxy/HTTP errors (404, 502, ...) stay ordinary delivery errors.
+func meshAgentFailure(status int, data []byte) error {
+	var failure struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(data, &failure)
+	if status == http.StatusUnprocessableEntity && failure.Error == protocol.ErrUnknownOperation.Error() {
+		return protocol.ErrUnknownOperation
+	}
+	if failure.Error != "" {
+		return errors.New(failure.Error)
+	}
+	return fmt.Errorf("mesh API HTTP %d; update the participant image", status)
+}
+
 func meshBridge(ctx context.Context, action string, body json.RawMessage) (any, error) {
 	if !meshMulti() {
 		return nil, errors.New("multi-node mode is disabled")
@@ -916,14 +935,7 @@ func meshBridge(ctx context.Context, action string, body json.RawMessage) (any, 
 			return nil, e
 		}
 		if resp.StatusCode != 200 {
-			var failure struct {
-				Error string `json:"error"`
-			}
-			_ = json.Unmarshal(data, &failure)
-			if failure.Error != "" {
-				return nil, errors.New(failure.Error)
-			}
-			return nil, fmt.Errorf("mesh API HTTP %d; update the participant image", resp.StatusCode)
+			return nil, meshAgentFailure(resp.StatusCode, data)
 		}
 		if !json.Valid(data) {
 			return nil, errors.New("invalid mesh API response")

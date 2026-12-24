@@ -30,6 +30,10 @@ type Node struct {
 
 var Name = regexp.MustCompile(`^[nb][1-9][0-9]{0,6}$`)
 
+// ErrUnknownOperation is returned by participants that predate a newer mesh
+// operation, so the controller can tell an old image from a transport failure.
+var ErrUnknownOperation = errors.New("unknown mesh operation")
+
 func Octet(ip string) int {
 	p := net.ParseIP(ip).To4()
 	if p == nil {

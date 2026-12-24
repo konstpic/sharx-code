@@ -268,6 +268,9 @@ func (c *Controller) Wake() {
 	}
 }
 func (c *Controller) rpc(action string, body any, out any) error {
+	return c.rpcCtx(c.ctx, action, body, out)
+}
+func (c *Controller) rpcCtx(ctx context.Context, action string, body any, out any) error {
 	if c.bridge == nil {
 		return errors.New("panel bridge unavailable")
 	}
@@ -275,7 +278,7 @@ func (c *Controller) rpc(action string, body any, out any) error {
 	if e != nil {
 		return e
 	}
-	obj, e := c.bridge(c.ctx, action, b)
+	obj, e := c.bridge(ctx, action, b)
 	if e != nil {
 		return e
 	}
@@ -717,24 +720,39 @@ func (c *Controller) installAgent(name string) error {
 	return e
 }
 func (c *Controller) seedAgents(j *Job) error {
+	return c.seedAgentsMode(j, false)
+}
+
+// seedAgentsAll configures every reachable participant and reports failures
+// together, so one unreachable node does not stop the rest of the mesh.
+func (c *Controller) seedAgentsAll(j *Job) error {
+	return c.seedAgentsMode(j, true)
+}
+
+func (c *Controller) seedAgentsMode(j *Job, keepGoing bool) error {
 	names := []string{}
 	for n := range c.enrolled {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	var errs []error
 	for _, n := range names {
 		if e := c.installAgent(n); e != nil {
-			return fmt.Errorf("agent %s: %w", n, e)
+			if !keepGoing {
+				return fmt.Errorf("agent %s: %w", n, e)
+			}
+			errs = append(errs, fmt.Errorf("agent %s: %w", n, e))
+			continue
 		}
 		if j != nil {
 			if c.enrolled[n].Transport == "embedded" {
 				c.step(j, "Встроенный mesh "+n+" настроен через API; ключ сохранён в томе участника")
 			} else {
-				c.step(j, "Go-агент "+n+" установлен; WireGuard private key сохранён на ноде")
+				c.step(j, "Go-агент "+n+" установлен; WireGuard private key сохранён в томе участника")
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 func (c *Controller) configurePorts() error {
 	ids := []int{}
