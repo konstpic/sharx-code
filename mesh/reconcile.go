@@ -82,7 +82,11 @@ func (c *Controller) cycle() {
 		if e = c.changeMember(c.operation.Name, c.operation.Kind == "add", nil); e != nil {
 			c.event("Восстановление состава etcd: " + e.Error())
 		}
-		return
+	}
+	if c.operation == nil && !c.bootstrapPending() {
+		if e = c.flushEtcdSync(c.ctx); e != nil {
+			c.event("Синхронизация etcd.json: " + e.Error())
+		}
 	}
 	c.probe()
 	if e = c.reconcileRelays(); e != nil {

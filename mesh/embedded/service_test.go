@@ -156,3 +156,288 @@ func TestConfigureAndRetiredEtcdPreserveIdentityAndData(t *testing.T) {
 		t.Fatal("arbitrary etcd endpoint accepted")
 	}
 }
+
+func etcdTestService(t *testing.T, etcdJSON *EtcdStart, withData bool) *Service {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "mesh")
+	s := &Service{dir: dir}
+	nodes := map[string]protocol.Node{
+		"n1":   {Overlay: "10.203.0.1"},
+		"n2":   {Overlay: "10.203.0.2"},
+		"n3":   {Overlay: "10.203.0.3"},
+		"n157": {Overlay: "10.203.0.157"},
+	}
+	if e := agent.Atomic(s.path("nodes.json"), nodes); e != nil {
+		t.Fatal(e)
+	}
+	cfg := agent.Config{Name: "n1", Overlay: "10.203.0.1", NodesFile: s.path("nodes.json")}
+	if e := agent.Atomic(s.path("config.json"), cfg); e != nil {
+		t.Fatal(e)
+	}
+	if withData {
+		if e := os.MkdirAll(filepath.Join(s.path("etcd-data"), "member"), 0700); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if etcdJSON != nil {
+		if e := agent.Atomic(s.path("etcd.json"), etcdJSON); e != nil {
+			t.Fatal(e)
+		}
+	}
+	return s
+}
+
+func clusterArg(t *testing.T, args []string) string {
+	t.Helper()
+	for _, a := range args {
+		if strings.HasPrefix(a, "--initial-cluster=") {
+			return strings.TrimPrefix(a, "--initial-cluster=")
+		}
+	}
+	t.Fatal("initial-cluster flag missing", args)
+	return ""
+}
+
+func TestEtcdArgsDropsStalePeersOnlyWithData(t *testing.T) {
+	freshCluster := "n1=https://10.203.0.1:2391,n2=https://10.203.0.2:2391,n3=https://10.203.0.3:2391"
+	stale := freshCluster + ",n160=https://10.203.0.160:2391"
+	fresh := etcdTestService(t, nil, false)
+	// Fresh bootstrap must not silently drop an unknown peer, omit the token,
+	// or accept a single-node cluster.
+	if _, e := fresh.etcdArgs(EtcdStart{Cluster: stale, State: "new", Token: "test"}); e == nil {
+		t.Fatal("fresh bootstrap accepted unknown peer")
+	}
+	if _, e := fresh.etcdArgs(EtcdStart{Cluster: freshCluster, State: "new"}); e == nil {
+		t.Fatal("fresh bootstrap accepted empty token")
+	}
+	if _, e := fresh.etcdArgs(EtcdStart{Cluster: "n1=https://10.203.0.1:2391", State: "new", Token: "test"}); e == nil {
+		t.Fatal("fresh bootstrap accepted single-node cluster")
+	}
+	args, e := fresh.etcdArgs(EtcdStart{Cluster: freshCluster, State: "new", Token: "test"})
+	if e != nil || clusterArg(t, args) != freshCluster {
+		t.Fatal(args, e)
+	}
+	// A fresh learner join without data-dir also uses initial-cluster and must
+	// not silently drop an unknown peer.
+	if _, e = fresh.etcdArgs(EtcdStart{Cluster: stale, State: "existing"}); e == nil {
+		t.Fatal("fresh join accepted unknown peer")
+	}
+	args, e = fresh.etcdArgs(EtcdStart{Cluster: freshCluster + ",n157=https://10.203.0.157:2391", State: "existing"})
+	if e != nil || clusterArg(t, args) != freshCluster+",n157=https://10.203.0.157:2391" {
+		t.Fatal(args, e)
+	}
+	// With an existing data directory etcd ignores --initial-cluster entirely,
+	// so stale peers from a previous membership are dropped instead of blocking.
+	withData := etcdTestService(t, nil, true)
+	args, e = withData.etcdArgs(EtcdStart{Cluster: stale, State: "new", Token: "test"})
+	if e != nil || clusterArg(t, args) != freshCluster {
+		t.Fatal(args, e)
+	}
+	args, e = withData.etcdArgs(EtcdStart{Cluster: stale, State: "existing"})
+	if e != nil || clusterArg(t, args) != freshCluster {
+		t.Fatal(args, e)
+	}
+	// A stale etcd.json naming only the local node plus a removed peer starts.
+	args, e = withData.etcdArgs(EtcdStart{Cluster: "n1=https://10.203.0.1:2391,n160=https://10.203.0.160:2391", State: "existing"})
+	if e != nil || clusterArg(t, args) != "n1=https://10.203.0.1:2391" {
+		t.Fatal(args, e)
+	}
+	// The local node must always be present and known endpoints must match.
+	if _, e = withData.etcdArgs(EtcdStart{Cluster: "n2=https://10.203.0.2:2391,n160=https://10.203.0.160:2391", State: "existing"}); e == nil {
+		t.Fatal("cluster without local node accepted")
+	}
+	for _, bad := range []string{
+		"n1=https://10.203.0.1:2391,n2=https://10.203.0.9:2391",
+		"n1=https://10.203.0.1:2391,n1=https://10.203.0.1:2391",
+		"n1=https://10.203.0.1:2391,",
+		"n1",
+	} {
+		if _, e = withData.etcdArgs(EtcdStart{Cluster: bad, State: "existing"}); e == nil {
+			t.Fatalf("malformed cluster accepted: %q", bad)
+		}
+	}
+}
+
+func TestEtcdSyncUpdatesConfigWithoutRestart(t *testing.T) {
+	s := etcdTestService(t, &EtcdStart{Cluster: "n1=https://10.203.0.1:2391,n2=https://10.203.0.2:2391", State: "new", Token: "tok"}, true)
+	next := "n1=https://10.203.0.1:2391,n2=https://10.203.0.2:2391,n157=https://10.203.0.157:2391"
+	b, _ := json.Marshal(EtcdSync{Cluster: next})
+	if _, e := s.Call(context.Background(), Request{Operation: "etcd-sync", Data: b}); e != nil {
+		t.Fatal(e)
+	}
+	raw, e := os.ReadFile(s.path("etcd.json"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	var got EtcdStart
+	if e = json.Unmarshal(raw, &got); e != nil {
+		t.Fatal(e)
+	}
+	if got.Cluster != next || got.State != "new" || got.Token != "tok" {
+		t.Fatalf("unexpected synced config: %+v", got)
+	}
+	s.mu.Lock()
+	up := s.etcdUp
+	s.mu.Unlock()
+	if up {
+		t.Fatal("etcd-sync started etcd")
+	}
+	// Idempotent repeat and preserved state for an existing bootstrap.
+	if _, e = s.Call(context.Background(), Request{Operation: "etcd-sync", Data: b}); e != nil {
+		t.Fatal(e)
+	}
+	existing := etcdTestService(t, &EtcdStart{Cluster: "n1=https://10.203.0.1:2391", State: "existing"}, true)
+	b, _ = json.Marshal(EtcdSync{Cluster: next})
+	if _, e = existing.Call(context.Background(), Request{Operation: "etcd-sync", Data: b}); e != nil {
+		t.Fatal(e)
+	}
+	raw, _ = os.ReadFile(existing.path("etcd.json"))
+	got = EtcdStart{}
+	_ = json.Unmarshal(raw, &got)
+	if got.Cluster != next || got.State != "existing" || got.Token != "" {
+		t.Fatalf("unexpected synced config: %+v", got)
+	}
+	// Unknown peers are stripped from the stored cluster, not written raw.
+	staleB, _ := json.Marshal(EtcdSync{Cluster: stale})
+	if _, e = existing.Call(context.Background(), Request{Operation: "etcd-sync", Data: staleB}); e != nil {
+		t.Fatal(e)
+	}
+	raw, _ = os.ReadFile(existing.path("etcd.json"))
+	got = EtcdStart{}
+	_ = json.Unmarshal(raw, &got)
+	if got.Cluster != "n1=https://10.203.0.1:2391,n2=https://10.203.0.2:2391,n3=https://10.203.0.3:2391" {
+		t.Fatalf("raw cluster written: %q", got.Cluster)
+	}
+	// Invalid clusters are rejected (even when unchanged) and the file stays untouched.
+	badB, _ := json.Marshal(EtcdSync{Cluster: "n1=https://10.203.0.9:2391"})
+	if _, e = existing.Call(context.Background(), Request{Operation: "etcd-sync", Data: badB}); e == nil {
+		t.Fatal("invalid cluster accepted")
+	}
+	emptyB, _ := json.Marshal(EtcdSync{})
+	if _, e = existing.Call(context.Background(), Request{Operation: "etcd-sync", Data: emptyB}); e == nil {
+		t.Fatal("empty cluster accepted")
+	}
+	raw2, _ := os.ReadFile(existing.path("etcd.json"))
+	if string(raw2) != string(raw) {
+		t.Fatal("failed sync changed etcd.json")
+	}
+	// An unchanged invalid stored config is still validated.
+	broken := etcdTestService(t, &EtcdStart{Cluster: "n1=https://10.203.0.9:2391", State: "existing"}, true)
+	brokenB, _ := json.Marshal(EtcdSync{Cluster: "n1=https://10.203.0.9:2391"})
+	if _, e = broken.Call(context.Background(), Request{Operation: "etcd-sync", Data: brokenB}); e == nil {
+		t.Fatal("unchanged invalid cluster accepted")
+	}
+	// A participant without etcd.json is not a member.
+	none := etcdTestService(t, nil, true)
+	if _, e = none.Call(context.Background(), Request{Operation: "etcd-sync", Data: b}); e == nil {
+		t.Fatal("sync accepted without etcd.json")
+	}
+}
+
+const stale = "n1=https://10.203.0.1:2391,n2=https://10.203.0.2:2391,n3=https://10.203.0.3:2391,n160=https://10.203.0.160:2391"
+
+func waitEtcdState(t *testing.T, s *Service, wantUp bool, wantErr string) {
+	t.Helper()
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		up, last := s.etcdUp, s.lastError
+		s.mu.Unlock()
+		if up == wantUp && (wantErr == "" || last == wantErr) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t.Fatalf("etcd state not reached: up=%v err=%q", s.etcdUp, s.lastError)
+}
+
+func TestEtcdStartReReadsConfigAndClearsError(t *testing.T) {
+	bin := t.TempDir()
+	stub := filepath.Join(bin, "etcd")
+	if e := os.WriteFile(stub, []byte("#!/bin/sh\nexec sleep 60\n"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	old := etcdBinary
+	etcdBinary = stub
+	t.Cleanup(func() { etcdBinary = old })
+	ctx, cancel := context.WithCancel(context.Background())
+	s := etcdTestService(t, &EtcdStart{Cluster: "n1=https://10.203.0.9:2391", State: "existing"}, true)
+	s.ctx, s.cancel = ctx, cancel
+	defer s.Close()
+	s.startEtcd()
+	waitEtcdState(t, s, false, "invalid etcd cluster")
+	// Fixing etcd.json is picked up without restarting the service.
+	if e := agent.Atomic(s.path("etcd.json"), EtcdStart{Cluster: stale, State: "existing"}); e != nil {
+		t.Fatal(e)
+	}
+	waitEtcdState(t, s, true, "")
+	s.mu.Lock()
+	if s.lastError != "" {
+		t.Fatalf("lastError not cleared: %q", s.lastError)
+	}
+	s.mu.Unlock()
+	cancel()
+	select {
+	case <-s.etcdDone:
+	case <-time.After(8 * time.Second):
+		t.Fatal("etcd goroutine did not stop")
+	}
+}
+
+func TestEtcdStartHonoursCancelledContext(t *testing.T) {
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "started")
+	stub := filepath.Join(bin, "etcd")
+	if e := os.WriteFile(stub, []byte("#!/bin/sh\ntouch '"+marker+"'\nexec sleep 60\n"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	old := etcdBinary
+	etcdBinary = stub
+	t.Cleanup(func() { etcdBinary = old })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s := etcdTestService(t, &EtcdStart{Cluster: stale, State: "existing"}, true)
+	s.ctx, s.cancel = ctx, cancel
+	defer s.Close()
+	s.startEtcd()
+	select {
+	case <-s.etcdDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled startEtcd did not exit")
+	}
+	if _, e := os.Stat(marker); !os.IsNotExist(e) {
+		t.Fatal("etcd was started after cancellation")
+	}
+}
+
+func TestEtcdRestartBackoffGrowsOnCrashLoop(t *testing.T) {
+	bin := t.TempDir()
+	starts := filepath.Join(bin, "starts")
+	stub := filepath.Join(bin, "etcd")
+	if e := os.WriteFile(stub, []byte("#!/bin/sh\necho x >> '"+starts+"'\nexit 1\n"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	oldBin, oldBase, oldMax, oldStable := etcdBinary, etcdRestartBackoff, etcdMaxBackoff, etcdStableRun
+	etcdBinary, etcdRestartBackoff, etcdMaxBackoff, etcdStableRun = stub, 10*time.Millisecond, 40*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() {
+		etcdBinary, etcdRestartBackoff, etcdMaxBackoff, etcdStableRun = oldBin, oldBase, oldMax, oldStable
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	s := etcdTestService(t, &EtcdStart{Cluster: stale, State: "existing"}, true)
+	s.ctx, s.cancel = ctx, cancel
+	s.startEtcd()
+	time.Sleep(500 * time.Millisecond)
+	s.Close()
+	b, e := os.ReadFile(starts)
+	if e != nil {
+		t.Fatal(e)
+	}
+	n := strings.Count(string(b), "x")
+	// With a growing backoff (10,20,40,40... ms) the stub runs ~13 times in
+	// 500ms; resetting the backoff before every run would launch it ~50 times.
+	if n < 3 || n > 25 {
+		t.Fatalf("restarts=%d; backoff did not grow", n)
+	}
+}

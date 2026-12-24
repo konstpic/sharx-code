@@ -17,11 +17,14 @@ import (
 )
 
 func (c *Controller) agentCall(name, operation string, data any, out any) error {
+	return c.agentCallCtx(c.ctx, name, operation, data, out)
+}
+func (c *Controller) agentCallCtx(ctx context.Context, name, operation string, data any, out any) error {
 	d, ok := c.enrolled[name]
 	if !ok || d.Transport != "embedded" {
 		return errors.New("embedded mesh participant missing")
 	}
-	return c.rpc("mesh-agent", map[string]any{"uuid": d.Node, "operation": operation, "data": data}, out)
+	return c.rpcCtx(ctx, "mesh-agent", map[string]any{"uuid": d.Node, "operation": operation, "data": data}, out)
 }
 func (c *Controller) enrollEmbedded(q EnrollRequest, j *Job) error {
 	if q.NodeID < 1 || q.NodeID > 9999999 || (q.Role != "entry" && q.Role != "exit") || (q.Kind != "" && q.Kind != "node" && q.Kind != "balancer") {

@@ -20,9 +20,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/konstpic/sharx-code/v2/logger"
 	"github.com/konstpic/sharx-code/v2/mesh/agent"
 	"github.com/konstpic/sharx-code/v2/mesh/protocol"
 )
+
+var meshLog = logger.WithComponent("mesh")
+
+// etcdBinary is a variable so tests can substitute a stub process.
+var etcdBinary = "/usr/local/bin/etcd"
 
 type Request struct {
 	Operation string          `json:"operation"`
@@ -41,6 +47,9 @@ type EtcdStart struct {
 	Cluster string `json:"cluster"`
 	State   string `json:"state"`
 	Token   string `json:"token"`
+}
+type EtcdSync struct {
+	Cluster string `json:"cluster"`
 }
 type EtcdTLS struct {
 	CA            string `json:"ca"`
@@ -307,37 +316,109 @@ func (s *Service) etcdPrepare(q EtcdTLS) error {
 	}
 	return nil
 }
+func (s *Service) etcdHasData() bool {
+	_, e := os.Stat(filepath.Join(s.path("etcd-data"), "member"))
+	return e == nil
+}
+
+// etcdArgs validates the saved bootstrap config. Without a member directory
+// etcd uses --initial-cluster to bootstrap/join, so every peer must be a live
+// registry member with its exact peer URL and a fresh "new" cluster must have
+// the 3/5/7 bootstrap size. With existing data etcd reads its membership from
+// the data directory and ignores --initial-cluster, so peers that have already
+// left the registry are dropped instead of preventing etcd from starting.
 func (s *Service) etcdArgs(q EtcdStart) ([]string, error) {
+	args, _, e := s.etcdArgsFor(q)
+	return args, e
+}
+
+// etcdArgsFor also returns the normalized cluster string.
+func (s *Service) etcdArgsFor(q EtcdStart) ([]string, string, error) {
 	c, e := s.config()
 	if e != nil {
-		return nil, e
+		return nil, "", e
 	}
 	b, e := os.ReadFile(c.NodesFile)
 	if e != nil {
-		return nil, e
+		return nil, "", e
 	}
 	var nodes map[string]protocol.Node
 	if e = json.Unmarshal(b, &nodes); e != nil {
-		return nil, e
+		return nil, "", e
 	}
+	hasData := s.etcdHasData()
+	strict := !hasData
 	own := false
 	seen := map[string]bool{}
+	cluster := []string{}
 	for _, item := range strings.Split(q.Cluster, ",") {
 		name, ep, ok := strings.Cut(item, "=")
+		if !ok || seen[name] {
+			return nil, "", errors.New("invalid etcd cluster")
+		}
 		n, known := nodes[name]
-		if !ok || !known || seen[name] || ep != "https://"+n.Overlay+":2391" {
-			return nil, errors.New("invalid etcd cluster")
+		if !known {
+			if strict {
+				return nil, "", errors.New("invalid etcd cluster")
+			}
+			continue
+		}
+		if ep != "https://"+n.Overlay+":2391" {
+			return nil, "", errors.New("invalid etcd cluster")
 		}
 		seen[name] = true
 		own = own || name == c.Name
+		cluster = append(cluster, item)
 	}
 	if !own || (q.State != "new" && q.State != "existing") || (q.State == "new" && q.Token == "") {
-		return nil, errors.New("invalid etcd bootstrap")
+		return nil, "", errors.New("invalid etcd bootstrap")
 	}
+	if !hasData && q.State == "new" && len(cluster) != 3 && len(cluster) != 5 && len(cluster) != 7 {
+		return nil, "", errors.New("invalid etcd bootstrap")
+	}
+	normalized := strings.Join(cluster, ",")
 	client := "https://" + c.Overlay + ":2399"
 	peer := "https://" + c.Overlay + ":2391"
-	return []string{"--name=" + c.Name, "--data-dir=" + s.path("etcd-data"), "--initial-cluster-state=" + q.State, "--initial-cluster=" + q.Cluster, "--initial-cluster-token=" + q.Token, "--listen-client-urls=" + client + ",https://127.0.0.1:2399", "--advertise-client-urls=" + client, "--listen-peer-urls=" + peer, "--initial-advertise-peer-urls=" + peer, "--cert-file=" + s.path("etcd-server.crt"), "--key-file=" + s.path("etcd-server.key"), "--trusted-ca-file=" + s.path("etcd-ca.crt"), "--client-cert-auth=true", "--peer-cert-file=" + s.path("etcd-server.crt"), "--peer-key-file=" + s.path("etcd-server.key"), "--peer-trusted-ca-file=" + s.path("etcd-ca.crt"), "--peer-client-cert-auth=true", "--auto-compaction-retention=1", "--quota-backend-bytes=268435456"}, nil
+	return []string{"--name=" + c.Name, "--data-dir=" + s.path("etcd-data"), "--initial-cluster-state=" + q.State, "--initial-cluster=" + normalized, "--initial-cluster-token=" + q.Token, "--listen-client-urls=" + client + ",https://127.0.0.1:2399", "--advertise-client-urls=" + client, "--listen-peer-urls=" + peer, "--initial-advertise-peer-urls=" + peer, "--cert-file=" + s.path("etcd-server.crt"), "--key-file=" + s.path("etcd-server.key"), "--trusted-ca-file=" + s.path("etcd-ca.crt"), "--client-cert-auth=true", "--peer-cert-file=" + s.path("etcd-server.crt"), "--peer-key-file=" + s.path("etcd-server.key"), "--peer-trusted-ca-file=" + s.path("etcd-ca.crt"), "--peer-client-cert-auth=true", "--auto-compaction-retention=1", "--quota-backend-bytes=268435456"}, normalized, nil
 }
+
+// etcdSync refreshes the saved bootstrap config of an existing member without
+// restarting etcd. A running etcd keeps using its data-dir membership; the new
+// file only takes effect if the process restarts later.
+func (s *Service) etcdSync(p EtcdSync) error {
+	b, e := os.ReadFile(s.path("etcd.json"))
+	if e != nil {
+		return errors.New("etcd not configured")
+	}
+	var cur EtcdStart
+	if e = json.Unmarshal(b, &cur); e != nil {
+		return errors.New("invalid etcd config")
+	}
+	if p.Cluster == "" {
+		return errors.New("invalid etcd cluster")
+	}
+	next := cur
+	next.Cluster = p.Cluster
+	_, normalized, e := s.etcdArgsFor(next)
+	if e != nil {
+		return e
+	}
+	if normalized == cur.Cluster {
+		return nil
+	}
+	next.Cluster = normalized
+	return agent.Atomic(s.path("etcd.json"), next)
+}
+
+// etcdStableRun is how long an etcd process must stay up before restart
+// backoff is reset to its minimum. The backoff bounds are variables so tests
+// can exercise restart behaviour quickly.
+var (
+	etcdStableRun      = 30 * time.Second
+	etcdRestartBackoff = 3 * time.Second
+	etcdMaxBackoff     = 30 * time.Second
+)
+
 func (s *Service) startEtcd() {
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.stopEtcd = cancel
@@ -347,57 +428,108 @@ func (s *Service) startEtcd() {
 	go func() {
 		defer s.wg.Done()
 		defer close(done)
-		b, e := os.ReadFile(s.path("etcd.json"))
-		var q EtcdStart
-		if e == nil {
-			e = json.Unmarshal(b, &q)
-		}
-		if e != nil {
-			s.error(e)
-			return
-		}
-		args, e := s.etcdArgs(q)
-		if e != nil {
-			s.error(e)
-			return
+		backoff := etcdRestartBackoff
+		lastErr := ""
+		report := func(prefix string, e error) {
+			if e.Error() != lastErr {
+				meshLog.Errorf("%s: %v", prefix, e)
+				lastErr = e.Error()
+			}
 		}
 		for ctx.Err() == nil {
-			cmd := exec.Command("/usr/local/bin/etcd", args...)
-			cmd.Stdout = os.Stdout
-			cmd.Stderr = os.Stderr
-			e = cmd.Start()
-			if e == nil {
-				s.mu.Lock()
-				s.etcdUp = true
-				s.mu.Unlock()
-				wait := make(chan error, 1)
-				go func() { wait <- cmd.Wait() }()
-				select {
-				case e = <-wait:
-				case <-ctx.Done():
-					_ = cmd.Process.Signal(syscall.SIGTERM)
-					select {
-					case <-wait:
-					case <-time.After(5 * time.Second):
-						_ = cmd.Process.Kill()
-						<-wait
-					}
-				}
-				s.mu.Lock()
-				s.etcdUp = false
-				s.mu.Unlock()
-			}
 			if ctx.Err() != nil {
 				return
 			}
-			s.error(e)
+			b, e := os.ReadFile(s.path("etcd.json"))
+			if os.IsNotExist(e) {
+				return
+			}
+			var q EtcdStart
+			if e == nil {
+				e = json.Unmarshal(b, &q)
+			}
+			var args []string
+			if e == nil {
+				args, e = s.etcdArgs(q)
+			}
+			if e != nil {
+				report("mesh embedded: etcd start rejected", e)
+				s.error(e)
+			} else {
+				if ctx.Err() != nil {
+					return
+				}
+				ran, err := s.runEtcd(ctx, args)
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					report("mesh embedded: etcd process failed", err)
+				}
+				// Only a process that stayed up resets the backoff; a crash
+				// loop keeps doubling the restart delay.
+				if ran >= etcdStableRun {
+					backoff = etcdRestartBackoff
+					lastErr = ""
+				}
+			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(3 * time.Second):
+			case <-time.After(backoff):
+			}
+			if backoff < etcdMaxBackoff {
+				backoff *= 2
+				if backoff > etcdMaxBackoff {
+					backoff = etcdMaxBackoff
+				}
 			}
 		}
 	}()
+}
+
+// runEtcd runs one etcd process until it exits or ctx is cancelled. It
+// returns how long the process ran (0 when it failed to start or ctx ended).
+func (s *Service) runEtcd(ctx context.Context, args []string) (time.Duration, error) {
+	if ctx.Err() != nil {
+		return 0, nil
+	}
+	cmd := exec.Command(etcdBinary, args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	e := cmd.Start()
+	ran := time.Duration(0)
+	if e == nil {
+		started := time.Now()
+		s.mu.Lock()
+		s.etcdUp = true
+		s.mu.Unlock()
+		s.error(nil)
+		wait := make(chan error, 1)
+		go func() { wait <- cmd.Wait() }()
+		select {
+		case e = <-wait:
+		case <-ctx.Done():
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			select {
+			case <-wait:
+			case <-time.After(5 * time.Second):
+				_ = cmd.Process.Kill()
+				<-wait
+			}
+		}
+		s.mu.Lock()
+		s.etcdUp = false
+		s.mu.Unlock()
+		if ctx.Err() == nil {
+			ran = time.Since(started)
+		}
+	}
+	if ctx.Err() != nil {
+		return 0, nil
+	}
+	s.error(e)
+	return ran, e
 }
 
 var proxyPaths = map[string]bool{"/v3/kv/range": true, "/v3/kv/put": true, "/v3/kv/deleterange": true, "/v3/lease/grant": true, "/v3/cluster/member/list": true, "/v3/cluster/member/add": true, "/v3/cluster/member/remove": true, "/v3/cluster/member/promote": true, "/v3/maintenance/status": true}
@@ -502,6 +634,12 @@ func (s *Service) Call(ctx context.Context, q Request) (any, error) {
 		}
 		s.startEtcd()
 		return map[string]bool{"ok": true}, nil
+	case "etcd-sync":
+		var p EtcdSync
+		if e := json.Unmarshal(q.Data, &p); e != nil {
+			return nil, e
+		}
+		return map[string]bool{"ok": true}, s.etcdSync(p)
 	case "etcd-marker":
 		if !json.Valid(q.Data) {
 			return nil, errors.New("invalid marker")
@@ -537,7 +675,7 @@ func (s *Service) Call(ctx context.Context, q Request) (any, error) {
 		_, _ = run(ctx, "ip", "addr", "del", cfg.Overlay+"/32", "dev", "lo")
 		return map[string]bool{"ok": true}, os.Remove(s.path("config.json"))
 	default:
-		return nil, errors.New("unknown mesh operation")
+		return nil, protocol.ErrUnknownOperation
 	}
 }
 
