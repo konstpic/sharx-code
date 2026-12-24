@@ -124,7 +124,7 @@ func TestTrafficMatrixAccountViews(t *testing.T) {
 		email    string
 		up, down int64
 		online   bool
-	}{{1, "first", 10, 20, true}, {2, "second", 0, 0, false}} {
+	}{{1, "first", 20, 10, true}, {2, "second", 0, 0, false}} {
 		m, err := snapshot.ForUser(tc.user)
 		if err != nil || len(m.Rows) != 1 || len(m.Nodes) != 1 || m.Nodes[0].Fetch != "ok" {
 			t.Fatalf("multi=%+v err=%v", m, err)

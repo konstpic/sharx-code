@@ -421,6 +421,7 @@ var (
 	etcdStableRun      = 30 * time.Second
 	etcdRestartBackoff = 3 * time.Second
 	etcdMaxBackoff     = 30 * time.Second
+	etcdRetryAfter     = time.After
 )
 
 func (s *Service) startEtcd() {
@@ -480,7 +481,7 @@ func (s *Service) startEtcd() {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(backoff):
+			case <-etcdRetryAfter(backoff):
 			}
 			if backoff < etcdMaxBackoff {
 				backoff *= 2

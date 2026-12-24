@@ -71,9 +71,11 @@ func (c *Controller) cycle() {
 	if e = c.reconcileIPs(); e != nil {
 		c.event("Обновление IP: " + e.Error())
 	}
+	var confirmed []EtcdMember
 	if !c.bootstrapPending() {
 		if ms, e := c.listMembers(); e == nil {
 			if records, e := c.records(ms); e == nil {
+				confirmed = ms
 				_ = c.cacheMembers(records)
 			}
 		}
@@ -95,6 +97,11 @@ func (c *Controller) cycle() {
 		c.balancerError = e.Error()
 	} else {
 		c.balancerError = ""
+	}
+	if len(confirmed) > 0 {
+		for name := range c.retiring {
+			c.retryRetirement(name, confirmed, nil)
+		}
 	}
 }
 

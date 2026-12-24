@@ -40,7 +40,7 @@ func TestNodeStatsReplay(t *testing.T) {
 		acks <- r.URL.Query().Get("ack")
 		// Deliberately repeat even after acknowledgment to test duplicate delivery.
 		_ = json.NewEncoder(w).Encode(NodeStatsResponse{BatchID: id,
-			Traffic:       []*NodeTraffic{{Tag: inbound.Tag, IsInbound: true, Up: 7, Down: 13}},
+			Traffic:       []*NodeTraffic{{Tag: inbound.Tag, IsInbound: true, Up: 7, Down: 13}, {Tag: "egress", IsOutbound: true, Up: 7}, {Tag: "egress", IsOutbound: true, Down: 13}},
 			ClientTraffic: []*NodeClientTraffic{{Email: "fixture-key", Up: 7, Down: 13}},
 			OnlineClients: []string{"fixture-key"},
 		})
@@ -69,6 +69,11 @@ func TestNodeStatsReplay(t *testing.T) {
 		check(db.First(&c, client.Id).Error)
 		if n.Up != up || n.Down != down || n.StatsBatchID != checkpoint || in.Up != up || in.Down != down || c.Up != down || c.Down != up {
 			t.Fatalf("node %d/%d inbound %d/%d client %d/%d checkpoint %q", n.Up, n.Down, in.Up, in.Down, c.Up, c.Down, n.StatsBatchID)
+		}
+		var obs []model.OutboundTraffics
+		check(db.Where("tag = ?", "egress").Find(&obs).Error)
+		if (up == 0 && len(obs) != 0) || (up != 0 && (len(obs) != 1 || obs[0].Up != up || obs[0].Down != down || obs[0].Total != up+down)) {
+			t.Fatalf("unexpected outbound counters: %+v", obs)
 		}
 		var details []model.ClientNodeTraffic
 		check(db.Where("node_id = ? AND client_id = ?", node.Id, client.Id).Find(&details).Error)
@@ -102,8 +107,8 @@ func TestNodeStatsReplay(t *testing.T) {
 
 func TestPlacementCounters(t *testing.T) {
 	var c placementCounters
-	c.publish(map[int]model.PlacementTraffic{1: {Up: 7}, 2: {Down: 11}})
-	c.publish(map[int]model.PlacementTraffic{1: {Down: 4}, 2: {Up: 3}})
+	c.publish(map[int]model.PlacementTraffic{1: {Up: 7}, 2: {Down: 11}}, 3)
+	c.publish(map[int]model.PlacementTraffic{1: {Down: 4}, 2: {Up: 3}}, 3)
 	if a, b := c.read(1), c.read(2); a.Up != 7 || a.Down != 4 || b.Up != 3 || b.Down != 11 {
 		t.Fatalf("crossed counters %v %v", a, b)
 	}

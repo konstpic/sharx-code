@@ -10,7 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -23,7 +25,6 @@ import (
 const (
 	xrayStopGracePeriod = 15 * time.Second
 	xrayStopKillWait    = 5 * time.Second
-	xrayStopPoll        = 50 * time.Millisecond
 )
 
 // GetBinaryName returns the Xray binary filename for the current OS and architecture.
@@ -135,6 +136,9 @@ func NewProcess(xrayConfig *Config) *Process {
 }
 
 type process struct {
+	lifecycle  sync.Mutex // serializes Start and Stop, never taken by the waiter
+	done       chan struct{}
+	state      sync.RWMutex
 	cmd        *exec.Cmd
 	runningPID atomic.Int64
 
@@ -161,13 +165,7 @@ func newProcess(config *Config) *process {
 
 // IsRunning returns true if the Xray process is currently running.
 func (p *process) IsRunning() bool {
-	if p.cmd == nil || p.cmd.Process == nil {
-		return false
-	}
-	if p.cmd.ProcessState == nil {
-		return true
-	}
-	return false
+	return p.runningPID.Load() != 0
 }
 
 // RunningPID identifies the supervised child for passive process inspection.
@@ -180,24 +178,31 @@ func (p *Process) RunningPID() int {
 
 // GetErr returns the last error encountered by the Xray process.
 func (p *process) GetErr() error {
+	p.state.RLock()
+	defer p.state.RUnlock()
 	return p.exitErr
 }
 
 // GetResult returns the last log line or error from the Xray process.
 func (p *process) GetResult() string {
-	if len(p.logWriter.lastLine) == 0 && p.exitErr != nil {
-		return p.exitErr.Error()
+	line, _ := p.logWriter.lastLine.Load().(string)
+	if err := p.GetErr(); line == "" && err != nil {
+		return err.Error()
 	}
-	return p.logWriter.lastLine
+	return line
 }
 
 // GetVersion returns the version string of the Xray process.
 func (p *process) GetVersion() string {
+	p.state.RLock()
+	defer p.state.RUnlock()
 	return p.version
 }
 
 // GetAPIPort returns the API port used by the Xray process.
 func (p *Process) GetAPIPort() int {
+	p.state.RLock()
+	defer p.state.RUnlock()
 	return p.apiPort
 }
 
@@ -208,21 +213,29 @@ func (p *Process) GetConfig() *Config {
 
 // GetOnlineClients returns the list of online clients for the Xray process.
 func (p *Process) GetOnlineClients() []string {
-	return p.onlineClients
+	p.state.RLock()
+	defer p.state.RUnlock()
+	return slices.Clone(p.onlineClients)
 }
 
 // SetOnlineClients sets the list of online clients for the Xray process.
 func (p *Process) SetOnlineClients(users []string) {
-	p.onlineClients = users
+	p.state.Lock()
+	defer p.state.Unlock()
+	p.onlineClients = slices.Clone(users)
 }
 
 // GetUptime returns the uptime of the Xray process in seconds.
 func (p *Process) GetUptime() uint64 {
+	p.state.RLock()
+	defer p.state.RUnlock()
 	return uint64(time.Since(p.startTime).Seconds())
 }
 
 // refreshAPIPort updates the API port from the inbound configs.
 func (p *process) refreshAPIPort() {
+	p.state.Lock()
+	defer p.state.Unlock()
 	for _, inbound := range p.config.InboundConfigs {
 		if inbound.Tag == "api" {
 			p.apiPort = inbound.Port
@@ -233,7 +246,10 @@ func (p *process) refreshAPIPort() {
 
 // refreshVersion updates the version string by running the Xray binary with -version.
 func (p *process) refreshVersion() {
-	if v := GetInstalledVersion(); v != "" {
+	v := GetInstalledVersion()
+	p.state.Lock()
+	defer p.state.Unlock()
+	if v != "" {
 		p.version = v
 	} else {
 		p.version = "Unknown"
@@ -260,6 +276,8 @@ func GetInstalledVersion() string {
 
 // Start launches the Xray process with the current configuration.
 func (p *process) Start() (err error) {
+	p.lifecycle.Lock()
+	defer p.lifecycle.Unlock()
 	if p.IsRunning() {
 		return errors.New("xray is already running")
 	}
@@ -267,7 +285,9 @@ func (p *process) Start() (err error) {
 	defer func() {
 		if err != nil {
 			logger.Error("Failure in running xray-core process: ", err)
+			p.state.Lock()
 			p.exitErr = err
+			p.state.Unlock()
 		}
 	}()
 
@@ -289,6 +309,7 @@ func (p *process) Start() (err error) {
 		return fmt.Errorf("xray binary not found at %s (expected name %s for this build): %w", binPath, GetBinaryName(), statErr)
 	}
 
+	p.logWriter.lastLine.Store("")
 	cmd := exec.Command(binPath, "-c", configPath)
 	cmd.Stdout = p.logWriter
 	cmd.Stderr = p.logWriter
@@ -297,24 +318,24 @@ func (p *process) Start() (err error) {
 		return fmt.Errorf("failed to start xray: %w", err)
 	}
 	p.cmd = cmd
-	pid := int64(cmd.Process.Pid)
-	p.runningPID.Store(pid)
+	done := make(chan struct{})
+	p.done = done
+	p.state.Lock()
+	p.startTime = time.Now()
+	p.exitErr = nil
+	p.state.Unlock()
+	p.runningPID.Store(int64(cmd.Process.Pid))
 
 	go func() {
 		werr := cmd.Wait()
-		p.runningPID.CompareAndSwap(pid, 0)
-		if werr == nil {
-			return
-		}
-		if runtime.GOOS == "windows" {
-			errStr := strings.ToLower(werr.Error())
-			if strings.Contains(errStr, "exit status 1") {
-				p.exitErr = werr
-				return
-			}
-		}
-		logger.Error("Failure in running xray-core:", werr)
+		p.state.Lock()
 		p.exitErr = werr
+		p.state.Unlock()
+		p.runningPID.Store(0)
+		close(done)
+		if werr != nil && !(runtime.GOOS == "windows" && strings.Contains(strings.ToLower(werr.Error()), "exit status 1")) {
+			logger.Error("Failure in running xray-core:", werr)
+		}
 	}()
 
 	p.refreshVersion()
@@ -377,6 +398,8 @@ func WriteConfigFile(xrayConfig *Config) (string, error) {
 // then SIGKILL on Unix if still running. Merely signaling without waiting left Xray listening
 // while the API already returned success.
 func (p *process) Stop() error {
+	p.lifecycle.Lock()
+	defer p.lifecycle.Unlock()
 	if p.cmd == nil || p.cmd.Process == nil {
 		return nil
 	}
@@ -391,20 +414,14 @@ func (p *process) Stop() error {
 			return err
 		}
 	} else {
-		if err := proc.Signal(syscall.SIGTERM); err != nil {
-			if errors.Is(err, os.ErrProcessDone) || !p.IsRunning() {
-				return nil
-			}
+		if err := proc.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return err
 		}
 	}
-
-	deadline := time.Now().Add(xrayStopGracePeriod)
-	for p.IsRunning() && time.Now().Before(deadline) {
-		time.Sleep(xrayStopPoll)
-	}
-	if !p.IsRunning() {
+	select {
+	case <-p.done:
 		return nil
+	case <-time.After(xrayStopGracePeriod):
 	}
 
 	if runtime.GOOS != "windows" {
@@ -412,9 +429,10 @@ func (p *process) Stop() error {
 		if err := proc.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			return err
 		}
-		deadline = time.Now().Add(xrayStopKillWait)
-		for p.IsRunning() && time.Now().Before(deadline) {
-			time.Sleep(xrayStopPoll)
+		select {
+		case <-p.done:
+			return nil
+		case <-time.After(xrayStopKillWait):
 		}
 	}
 

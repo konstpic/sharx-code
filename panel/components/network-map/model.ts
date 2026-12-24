@@ -1,7 +1,8 @@
 import { relayNodeId, type MeshView } from "../mesh/model";
 
 export type Bytes = { up: number; down: number };
-type Counter = Partial<Bytes>;
+type Sample = { sampledAt?: number; intervalSec?: number };
+type Counter = Partial<Bytes> & Sample;
 type Entity = { id: number; name?: string; enable?: boolean; status?: string };
 type Proxy = Entity & {
   remark?: string;
@@ -29,7 +30,7 @@ export type Sources = {
     Counter & {
       port: number;
       nodeId?: number;
-      nodeBindings?: { nodeId: number; traffic?: Bytes }[];
+      nodeBindings?: { nodeId: number; traffic?: Bytes & Sample }[];
     })[];
   hosts: (Entity & {
     address: string;
@@ -45,6 +46,7 @@ export type Sources = {
       id: number;
       inboundId: number;
       listenPort: number;
+      inboundPort?: number;
       enable: boolean;
       members?: { nodeId: number; enable: boolean }[];
     }[];
@@ -65,14 +67,14 @@ export const initial: Sources = {
   mesh: {},
   matrix: { multiNode: true },
 };
-export type Point = Bytes & { time: number };
+export type Point = Bytes & { time: number; ttl?: number };
 export const TTL = 30000;
 export class Rates {
   constructor(private windowMs = 0) {}
   private history = new Map<string, Point[]>();
-  private previous = new Map<string, Point>();
+  private previous = new Map<string, Point & { receivedAt: number }>();
   readonly series = new Map<string, Point[]>();
-  add(id: string, bytes: Counter, time: number) {
+  add(id: string, bytes: Counter, receivedAt: number) {
     const { up, down } = bytes;
     if (
       up == null ||
@@ -83,10 +85,20 @@ export class Rates {
       down < 0
     )
       return;
+    // Worker samples can span many WebSocket frames. Use the source clock
+    // for byte deltas and the browser clock for freshness.
+    const time = bytes.sampledAt ?? receivedAt;
+    const ttl = Math.max(TTL, (bytes.intervalSec ?? 0) * 2000 + 5000);
     const prev = this.previous.get(id);
-    if (prev && time - prev.time < 500) return;
-    this.previous.set(id, { up, down, time });
-    if (!prev || time - prev.time > TTL || up < prev.up || down < prev.down) {
+    if (prev && time >= prev.time && time - prev.time < 500) return;
+    this.previous.set(id, { up, down, time, ttl, receivedAt });
+    if (
+      !prev ||
+      time < prev.time ||
+      time - prev.time > ttl ||
+      up < prev.up ||
+      down < prev.down
+    ) {
       this.history.set(id, [{ time, up, down }]);
       this.series.delete(id);
       return;
@@ -100,10 +112,11 @@ export class Rates {
     this.history.set(id, history);
     const scale = 8 / 1000 / (time - base.time);
     const samples = (this.series.get(id) || []).filter(
-      (p) => time - p.time <= 60000,
+      (p) => receivedAt - p.time <= 60000,
     );
     samples.push({
-      time,
+      time: receivedAt,
+      ...(ttl > TTL ? { ttl } : {}),
       up: (up - base.up) * scale,
       down: (down - base.down) * scale,
     });
@@ -116,7 +129,7 @@ export class Rates {
   }
   prune(now: number) {
     for (const [id, p] of this.previous)
-      if (now - p.time > 60000) {
+      if (now - p.receivedAt > Math.max(60000, p.ttl ?? TTL)) {
         this.forget(id);
       }
   }
@@ -363,11 +376,15 @@ export function graph(
     for (const bal of data.pools) {
       for (const p of bal.pools ?? []) {
         const id = "b" + bal.id + "-" + p.id;
+        const port =
+          p.listenPort ||
+          p.inboundPort ||
+          data.inbounds.find((i) => i.id === p.inboundId)?.port;
         add(
           id,
           "pools",
           bal.name || "#" + bal.id,
-          "Pool #" + p.id + " · " + p.listenPort,
+          "Pool #" + p.id + (port ? " · " + port : ""),
           3,
           bal.enable === false || !p.enable,
           id,

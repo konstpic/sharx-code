@@ -1088,16 +1088,14 @@ func (s *SubService) genVmessLink(inbound *model.Inbound, email string) string {
 		}
 	case "xhttp":
 		xhttp, _ := stream["xhttpSettings"].(map[string]any)
-		baseObj["path"] = xhttp["path"].(string)
+		baseObj["path"] = mapGetString(xhttp, "path")
 		if host, ok := xhttp["host"].(string); ok && len(host) > 0 {
 			baseObj["host"] = host
 		} else {
 			headers, _ := xhttp["headers"].(map[string]any)
 			baseObj["host"] = searchHost(headers)
 		}
-		if m, ok := xhttp["mode"].(string); ok {
-			baseObj["mode"] = m
-		}
+		baseObj["mode"] = xhttpMode(xhttp)
 		applyXhttpPaddingToVmessObj(xhttp, baseObj)
 	}
 	security, _ := stream["security"].(string)
@@ -1262,16 +1260,14 @@ func (s *SubService) genVmessLinkWithClient(inbound *model.Inbound, client *mode
 		}
 	case "xhttp":
 		xhttp, _ := stream["xhttpSettings"].(map[string]any)
-		baseObj["path"] = xhttp["path"].(string)
+		baseObj["path"] = mapGetString(xhttp, "path")
 		if host, ok := xhttp["host"].(string); ok && len(host) > 0 {
 			baseObj["host"] = host
 		} else {
 			headers, _ := xhttp["headers"].(map[string]any)
 			baseObj["host"] = searchHost(headers)
 		}
-		if m, ok := xhttp["mode"].(string); ok {
-			baseObj["mode"] = m
-		}
+		baseObj["mode"] = xhttpMode(xhttp)
 		applyXhttpPaddingToVmessObj(xhttp, baseObj)
 	}
 	security, _ := stream["security"].(string)
@@ -1572,14 +1568,14 @@ func (s *SubService) genVlessLinkWithClient(inbound *model.Inbound, client *mode
 		}
 	case "xhttp":
 		xhttp, _ := stream["xhttpSettings"].(map[string]any)
-		params["path"] = xhttp["path"].(string)
+		params["path"] = mapGetString(xhttp, "path")
 		if host, ok := xhttp["host"].(string); ok && len(host) > 0 {
 			params["host"] = host
 		} else {
 			headers, _ := xhttp["headers"].(map[string]any)
 			params["host"] = searchHost(headers)
 		}
-		params["mode"] = xhttp["mode"].(string)
+		params["mode"] = xhttpMode(xhttp)
 		applyXhttpPaddingParams(xhttp, params)
 	}
 	security, _ := stream["security"].(string)
@@ -1810,14 +1806,14 @@ func (s *SubService) genVlessLink(inbound *model.Inbound, email string) string {
 		}
 	case "xhttp":
 		xhttp, _ := stream["xhttpSettings"].(map[string]any)
-		params["path"] = xhttp["path"].(string)
+		params["path"] = mapGetString(xhttp, "path")
 		if host, ok := xhttp["host"].(string); ok && len(host) > 0 {
 			params["host"] = host
 		} else {
 			headers, _ := xhttp["headers"].(map[string]any)
 			params["host"] = searchHost(headers)
 		}
-		params["mode"] = xhttp["mode"].(string)
+		params["mode"] = xhttpMode(xhttp)
 		applyXhttpPaddingParams(xhttp, params)
 	}
 	security, _ := stream["security"].(string)
@@ -2030,14 +2026,14 @@ func (s *SubService) genTrojanLinkWithClient(inbound *model.Inbound, client *mod
 		}
 	case "xhttp":
 		xhttp, _ := stream["xhttpSettings"].(map[string]any)
-		params["path"] = xhttp["path"].(string)
+		params["path"] = mapGetString(xhttp, "path")
 		if host, ok := xhttp["host"].(string); ok && len(host) > 0 {
 			params["host"] = host
 		} else {
 			headers, _ := xhttp["headers"].(map[string]any)
 			params["host"] = searchHost(headers)
 		}
-		params["mode"] = xhttp["mode"].(string)
+		params["mode"] = xhttpMode(xhttp)
 		applyXhttpPaddingParams(xhttp, params)
 	}
 	security, _ := stream["security"].(string)
@@ -2243,14 +2239,14 @@ func (s *SubService) genTrojanLink(inbound *model.Inbound, email string) string 
 		}
 	case "xhttp":
 		xhttp, _ := stream["xhttpSettings"].(map[string]any)
-		params["path"] = xhttp["path"].(string)
+		params["path"] = mapGetString(xhttp, "path")
 		if host, ok := xhttp["host"].(string); ok && len(host) > 0 {
 			params["host"] = host
 		} else {
 			headers, _ := xhttp["headers"].(map[string]any)
 			params["host"] = searchHost(headers)
 		}
-		params["mode"] = xhttp["mode"].(string)
+		params["mode"] = xhttpMode(xhttp)
 		applyXhttpPaddingParams(xhttp, params)
 	}
 	security, _ := stream["security"].(string)
@@ -2413,6 +2409,13 @@ func parseJSONMap(raw string) map[string]any {
 	return m
 }
 
+func xhttpMode(settings map[string]any) string {
+	if mode, _ := settings["mode"].(string); strings.TrimSpace(mode) != "" {
+		return mode
+	}
+	return "auto"
+}
+
 func mapGetString(m map[string]any, key string) string {
 	if m == nil {
 		return ""
@@ -2526,7 +2529,7 @@ func (s *SubService) genShadowsocksLinkWithClient(inbound *model.Inbound, client
 			} else if headers, _ := xhttp["headers"].(map[string]any); headers != nil {
 				params["host"] = searchHost(headers)
 			}
-			params["mode"] = mapGetString(xhttp, "mode")
+			params["mode"] = xhttpMode(xhttp)
 			applyXhttpPaddingParams(xhttp, params)
 		}
 	}
@@ -2743,7 +2746,7 @@ func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) st
 			} else if headers, _ := xhttp["headers"].(map[string]any); headers != nil {
 				params["host"] = searchHost(headers)
 			}
-			params["mode"] = mapGetString(xhttp, "mode")
+			params["mode"] = xhttpMode(xhttp)
 			applyXhttpPaddingParams(xhttp, params)
 		}
 	}

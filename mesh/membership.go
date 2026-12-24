@@ -297,7 +297,39 @@ func (c *Controller) pause(d time.Duration) error {
 		return nil
 	}
 }
+
+// An interrupted initial launch can still have unnamed peers. Never reseed
+// or publish a stale plan over a cluster with different peer URLs or voters.
+func (c *Controller) checkBootstrap(records []Member, members []EtcdMember, launching bool) error {
+	stale := errors.New("состав etcd отличается от плана установки; проверьте bootstrap.json")
+	expected := map[string]string{}
+	for _, r := range records {
+		expected[r.PeerURL] = r.Name
+	}
+	for _, m := range members {
+		if m.Learner || len(m.PeerURLs) != 1 {
+			return stale
+		}
+		name, ok := expected[m.PeerURLs[0]]
+		if !ok || (m.Name != name && !(launching && m.Name == "")) {
+			return stale
+		}
+		delete(expected, m.PeerURLs[0])
+	}
+	if len(expected) != 0 {
+		return stale
+	}
+	if !launching {
+		_, err := c.records(members)
+		return err
+	}
+	return nil
+}
+
 func (c *Controller) bootstrap(names []string, j *Job) error {
+	if c.operation != nil || len(c.retiring) != 0 {
+		return errors.New("завершите изменение состава etcd")
+	}
 	sort.Strings(names)
 	if len(names) != 3 && len(names) != 5 && len(names) != 7 {
 		return errors.New("выберите 3, 5 или 7 нод")
@@ -334,6 +366,17 @@ func (c *Controller) bootstrap(names []string, j *Job) error {
 		records = append(records, m)
 		cluster = append(cluster, n+"="+m.PeerURL)
 	}
+	if len(c.members) > 0 {
+		if etcdCluster(c.members) != etcdCluster(records) {
+			return errors.New("сохранённый состав etcd отличается от плана установки")
+		}
+		// If there is no quorum yet the remaining peers must still be launched.
+		if ms, err := c.listMembers(); err == nil {
+			if err = c.checkBootstrap(records, ms, true); err != nil {
+				return err
+			}
+		}
+	}
 	if e = c.cacheMembers(records); e != nil {
 		return e
 	}
@@ -366,6 +409,13 @@ func (c *Controller) bootstrap(names []string, j *Job) error {
 		if e = c.pause(3 * time.Second); e != nil {
 			return e
 		}
+	}
+	ms, e := c.listMembers()
+	if e != nil {
+		return e
+	}
+	if e = c.checkBootstrap(records, ms, false); e != nil {
+		return e
 	}
 	if e = c.publishRegistry(); e != nil {
 		return e
@@ -409,6 +459,14 @@ func (c *Controller) finishMembership(records []Member, seed bool, j *Job) error
 func (c *Controller) changeMember(name string, add bool, j *Job) error {
 	if _, ok := c.enrolled[name]; !ok {
 		return errors.New("неизвестная нода")
+	}
+	if c.bootstrapPending() {
+		return errors.New("сначала завершите первичную установку etcd")
+	}
+	if add {
+		if err := c.checkRetirement(name); err != nil {
+			return err
+		}
 	}
 	kind := "remove"
 	if add {
@@ -516,6 +574,9 @@ func (c *Controller) changeMember(name string, add bool, j *Job) error {
 			return nil
 		}
 		if target != nil {
+			if c.operation != nil && (c.operation.ID != target.ID || c.operation.Stage == "cleanup") {
+				return errors.New("удаляемый участник etcd изменился")
+			}
 			remaining := []EtcdMember{}
 			voters := 0
 			for _, m := range members {
@@ -549,14 +610,6 @@ func (c *Controller) changeMember(name string, add bool, j *Job) error {
 				return e
 			}
 		}
-		marker, _ := json.Marshal(map[string]any{"retired": true})
-		if e = c.put(name, "/etc/sharx-mesh-etcd/managed.json", marker, "600"); e != nil {
-			return e
-		}
-		if e = c.stopMemberProcess(name); e != nil {
-			return e
-		}
-		c.step(j, "etcd остановлен; данные сохранены на ноде")
 	}
 	members, e = c.listMembers()
 	if e != nil {
@@ -566,5 +619,17 @@ func (c *Controller) changeMember(name string, add bool, j *Job) error {
 	if e != nil {
 		return e
 	}
-	return c.finishMembership(records, true, j)
+	if !add {
+		task := c.retirementFor(name, c.operation.ID)
+		if e = c.setRetirement(name, &task); e != nil {
+			return e
+		}
+	}
+	if e = c.finishMembership(records, true, j); e != nil {
+		return e
+	}
+	if !add {
+		c.retryRetirement(name, members, j)
+	}
+	return nil
 }

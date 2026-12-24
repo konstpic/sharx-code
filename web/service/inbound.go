@@ -1646,8 +1646,12 @@ func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraff
 	var needRestart bool
 	clientService := ClientService{}
 	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
-		var err error
-		clientsToDisable, _, err = clientService.AddClientTraffic(tx, clientTraffics, s)
+		mapped := clientService.remapWireGuardStatEmailsToClientNames(clientTraffics)
+		mapped, err := withInboundFallback(tx, mapped, resetInboundDeltas(inboundTraffics))
+		if err != nil {
+			return err
+		}
+		clientsToDisable, _, err = clientService.addMappedClientTraffic(tx, mapped, nil)
 		if err != nil {
 			return err
 		}
@@ -1699,20 +1703,9 @@ func (s *InboundService) ApplyHysteriaFallbackFromCumulative(inboundTraffics []*
 	if len(inboundTraffics) == 0 {
 		return nil
 	}
-	db := database.GetDB()
-	tx := db.Begin()
-	var err error
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		} else {
-			tx.Commit()
-		}
-	}()
-
-	clientService := ClientService{}
-	err = clientService.AddHysteriaInboundTrafficFallbackFromCumulative(tx, inboundTraffics)
-	return err
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		return (&ClientService{}).AddHysteriaInboundTrafficFallbackFromCumulative(tx, inboundTraffics)
+	})
 }
 
 // ApplyHysteriaFallbackFromDeltas applies fallback directly from current reset=true inbound deltas.
@@ -1720,20 +1713,9 @@ func (s *InboundService) ApplyHysteriaFallbackFromDeltas(inboundTraffics []*xray
 	if len(inboundTraffics) == 0 {
 		return nil
 	}
-	db := database.GetDB()
-	tx := db.Begin()
-	var err error
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		} else {
-			tx.Commit()
-		}
-	}()
-
-	clientService := ClientService{}
-	err = clientService.AddHysteriaInboundTrafficFallbackFromDeltas(tx, inboundTraffics)
-	return err
+	return database.GetDB().Transaction(func(tx *gorm.DB) error {
+		return (&ClientService{}).AddHysteriaInboundTrafficFallbackFromDeltas(tx, inboundTraffics)
+	})
 }
 
 func (s *InboundService) addInboundTraffic(tx *gorm.DB, traffics []*xray.Traffic) error {

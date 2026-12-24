@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 
 	"github.com/konstpic/sharx-code/v2/logger"
 )
@@ -16,7 +17,7 @@ func NewLogWriter() *LogWriter {
 
 // LogWriter processes and filters log output from the Xray process, handling crash detection and message filtering.
 type LogWriter struct {
-	lastLine string
+	lastLine atomic.Value // string
 }
 
 var (
@@ -63,7 +64,7 @@ func (lw *LogWriter) Write(m []byte) (n int, err error) {
 	// Check if the message contains a crash
 	if crashRegex.MatchString(message) {
 		logger.Debug("Core crash detected:\n", message)
-		lw.lastLine = message
+		lw.lastLine.Store(message)
 		err1 := writeCrashReport(m)
 		if err1 != nil {
 			logger.Error("Unable to write crash report:", err1)
@@ -91,7 +92,7 @@ func (lw *LogWriter) Write(m []byte) (n int, err error) {
 					Channel:   "access",
 					Component: "xray",
 				})
-				lw.lastLine = ""
+				lw.lastLine.Store("")
 				continue
 			}
 
@@ -107,7 +108,7 @@ func (lw *LogWriter) Write(m []byte) (n int, err error) {
 					Component: "xray",
 				})
 				logger.PushLogToLokiWithComponent(logLevel, normalizedMsg, "xray", "")
-				lw.lastLine = ""
+				lw.lastLine.Store("")
 				continue
 			}
 			if strings.Contains(msgBodyLower, "failed") {
@@ -170,7 +171,7 @@ func (lw *LogWriter) Write(m []byte) (n int, err error) {
 			}
 			// Also send directly to Loki with xray component
 			logger.PushLogToLokiWithComponent(logLevel, msgBody, "xray", "")
-			lw.lastLine = ""
+			lw.lastLine.Store("")
 		} else if msg != "" {
 			msgLower := strings.ToLower(msg)
 			normalizedMsg, hasUserConn := normalizeXrayInfoMessage(msg)
@@ -184,7 +185,7 @@ func (lw *LogWriter) Write(m []byte) (n int, err error) {
 					Channel:   "access",
 					Component: "xray",
 				})
-				lw.lastLine = msg
+				lw.lastLine.Store(msg)
 				continue
 			}
 
@@ -199,7 +200,7 @@ func (lw *LogWriter) Write(m []byte) (n int, err error) {
 					Component: "xray",
 				})
 				logger.PushLogToLokiWithComponent(logLevel, normalizedMsg, "xray", "")
-				lw.lastLine = msg
+				lw.lastLine.Store(msg)
 				continue
 			}
 			if strings.Contains(msgLower, "failed") {
@@ -223,7 +224,7 @@ func (lw *LogWriter) Write(m []byte) (n int, err error) {
 			}
 			// Also send directly to Loki with xray component
 			logger.PushLogToLokiWithComponent(logLevel, msg, "xray", "")
-			lw.lastLine = msg
+			lw.lastLine.Store(msg)
 		}
 	}
 

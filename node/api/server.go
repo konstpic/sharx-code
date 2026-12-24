@@ -31,6 +31,7 @@ import (
 	nodeConfig "github.com/konstpic/sharx-code/v2/node/config"
 	"github.com/konstpic/sharx-code/v2/node/geopush"
 	nodeLogs "github.com/konstpic/sharx-code/v2/node/logs"
+	"github.com/konstpic/sharx-code/v2/node/statsnapshot"
 	"github.com/konstpic/sharx-code/v2/node/telemt"
 	"github.com/konstpic/sharx-code/v2/node/telemtweb"
 	"github.com/konstpic/sharx-code/v2/node/udphopnat"
@@ -444,7 +445,7 @@ func (s *Server) applyConfig(c *gin.Context) {
 	// "bind: address already in use" against the still-running front whenever the two changed
 	// in the same apply, with no automatic recovery — the operator had to notice, stop the
 	// stale sidecar/inbound by hand, and reapply.
-	sidecarErr := s.applySidecarPayloads(telemtRaw, amneziawgRaw, telemtWebRaw)
+	status := s.applySidecarPayloads(telemtRaw, amneziawgRaw, telemtWebRaw)
 
 	// udphop NAT intents ride the same envelope (an empty list means "remove
 	// the stale rules"). Reconcile is best-effort: warnings go to the log and
@@ -461,12 +462,11 @@ func (s *Server) applyConfig(c *gin.Context) {
 	}
 	if applyErr != nil {
 		logger.Errorf("Failed to apply config: %v", applyErr)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": applyErr.Error()})
-		return
+		status.record("xray", "failed", applyErr.Error())
+	} else {
+		status.record("xray", "applied", "")
 	}
-
-	if sidecarErr != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": sidecarErr.Error()})
+	if status.writeFailure(c) {
 		return
 	}
 
@@ -474,6 +474,7 @@ func (s *Server) applyConfig(c *gin.Context) {
 	appliedAt := time.Now().Unix()
 	resp := gin.H{
 		"message":      "Configuration applied successfully",
+		"components":   status.components,
 		"appliedAt":    appliedAt,
 		"configSha256": cfgHashHex,
 		"xrayVersion":  st["version"],
@@ -510,38 +511,12 @@ func (s *Server) reconcileUDPHopNat(udphopNatRaw json.RawMessage) []string {
 	return udphopnat.Reconcile(udphopnat.ExecRunner, intents)
 }
 
-func (s *Server) applySidecarPayloads(telemtRaw, amneziawgRaw, telemtWebRaw json.RawMessage) error {
-	var expirationErr error
-	if s.telemtManager != nil && len(telemtRaw) > 0 && string(telemtRaw) != "null" {
-		var telemtPayloads []telemt.Payload
-		if err := json.Unmarshal(telemtRaw, &telemtPayloads); err != nil {
-			logger.Warningf("telemt: invalid JSON: %v", err)
-		} else if err := s.telemtManager.Apply(telemtPayloads); err != nil {
-			logger.Warningf("telemt: apply: %v", err)
-			if errors.Is(err, telemt.ErrExpirationUpdate) {
-				expirationErr = err
-			}
-		}
-	}
-
-	if s.amneziawgManager != nil && len(amneziawgRaw) > 0 && string(amneziawgRaw) != "null" {
-		var awgPayloads []amneziawg.Payload
-		if err := json.Unmarshal(amneziawgRaw, &awgPayloads); err != nil {
-			logger.Warningf("amneziawg: invalid JSON: %v", err)
-		} else if err := s.amneziawgManager.Apply(awgPayloads); err != nil {
-			logger.Warningf("amneziawg: apply: %v", err)
-		}
-	}
-
-	if s.telemtWebManager != nil && len(telemtWebRaw) > 0 && string(telemtWebRaw) != "null" {
-		var vhosts []telemtweb.Vhost
-		if err := json.Unmarshal(telemtWebRaw, &vhosts); err != nil {
-			logger.Warningf("telemtweb: invalid JSON: %v", err)
-		} else if err := s.telemtWebManager.Apply(vhosts); err != nil {
-			logger.Warningf("telemtweb: apply: %v", err)
-		}
-	}
-	return expirationErr
+func (s *Server) applySidecarPayloads(telemtRaw, amneziawgRaw, telemtWebRaw json.RawMessage) applyStatus {
+	status := applyStatus{components: make(map[string]string)}
+	applySidecar(&status, "telemt", telemtRaw, s.telemtManager != nil, s.telemtManager.Apply)
+	applySidecar(&status, "amneziawg", amneziawgRaw, s.amneziawgManager != nil, s.amneziawgManager.Apply)
+	applySidecar(&status, "telemtWeb", telemtWebRaw, s.telemtWebManager != nil, s.telemtWebManager.Apply)
+	return status
 }
 
 // applySidecars updates Telemt / AmneziaWG sidecars without touching Xray-core.
@@ -580,8 +555,8 @@ func (s *Server) applySidecars(c *gin.Context) {
 	}
 
 	logger.Infof("apply-sidecars: syncing sidecars (Xray untouched)")
-	if err := s.applySidecarPayloads(requestData.Telemt, requestData.AmneziaWG, requestData.TelemtWeb); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	status := s.applySidecarPayloads(requestData.Telemt, requestData.AmneziaWG, requestData.TelemtWeb)
+	if status.writeFailure(c) {
 		return
 	}
 
@@ -594,6 +569,7 @@ func (s *Server) applySidecars(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"message":          "Sidecars applied successfully",
+		"components":       status.components,
 		"appliedAt":        time.Now().Unix(),
 		"telemtRunning":    tCount > 0,
 		"telemtCount":      tCount,
@@ -753,7 +729,7 @@ func (s *Server) stats(c *gin.Context) {
 	var stats *xray.NodeStats
 	var err error
 	if reset && c.Query("delivery") == "replay" {
-		stats, err = s.statsDelivery.next(c.Query("ack"), func() (*xray.NodeStats, error) { return s.collectStats(true) })
+		stats, err = s.statsDelivery.next(c.Query("ack"), s.sampleStats)
 	} else {
 		stats, err = s.collectStats(reset)
 	}
@@ -766,7 +742,11 @@ func (s *Server) stats(c *gin.Context) {
 }
 
 func (s *Server) collectStats(reset bool) (*xray.NodeStats, error) {
-	stats, err := s.xrayManager.GetStats(reset)
+	return s.statsDelivery.poll(reset, false, "", s.sampleStats)
+}
+
+func (s *Server) sampleStats(poll statsnapshot.Poll) (*xray.NodeStats, error) {
+	stats, err := s.xrayManager.GetStats(!poll.ReadOnly)
 	if errors.Is(err, xray.ErrXrayNotReady) {
 		logXrayNotReadyThrottled("stats")
 		stats = &xray.NodeStats{}
@@ -774,10 +754,10 @@ func (s *Server) collectStats(reset bool) (*xray.NodeStats, error) {
 		return nil, err
 	}
 	if s.telemtManager != nil {
-		s.telemtManager.MergeTelemtIntoNodeStats(&stats.Traffic, &stats.ClientTraffic, &stats.OnlineClients)
+		s.telemtManager.MergeStats(&stats.Traffic, &stats.ClientTraffic, &stats.OnlineClients, poll)
 	}
 	if s.amneziawgManager != nil {
-		s.amneziawgManager.MergeAmneziaWgIntoNodeStats(&stats.Traffic, &stats.ClientTraffic, &stats.OnlineClients)
+		s.amneziawgManager.MergeStats(&stats.Traffic, &stats.ClientTraffic, &stats.OnlineClients, poll)
 	}
 	return stats, nil
 }

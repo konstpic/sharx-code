@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/konstpic/sharx-code/v2/xray"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ClientService provides business logic for managing clients.
@@ -141,6 +143,24 @@ func (s *ClientService) GetClients(userId int) ([]*model.ClientEntity, error) {
 	return clients, nil
 }
 
+// SaveClientExpiryIfCurrent prevents asynchronous list and WebSocket reads
+// from restoring an expired status after a reset or a change to the limits.
+func SaveClientExpiryIfCurrent(db *gorm.DB, client *model.ClientEntity, status string) bool {
+	res := db.Model(&model.ClientEntity{}).
+		Where("id = ? AND status = ? AND up = ? AND down = ?", client.Id, client.Status, client.Up, client.Down).
+		Where("COALESCE(total_gb, 0) = ? AND COALESCE(expiry_time, 0) = ?", client.TotalGB, client.ExpiryTime).
+		Update("status", status)
+	if res.Error != nil {
+		logger.Warningf("Failed to update status for client %s: %v", client.Name, res.Error)
+		return false
+	}
+	if res.RowsAffected == 0 {
+		return false
+	}
+	client.Status = status
+	return true
+}
+
 func refreshClientExpiry(db *gorm.DB, client *model.ClientEntity) {
 	// Check if client exceeded limits and update status if needed (but keep Enable = true)
 	now := time.Now().Unix() * 1000
@@ -158,10 +178,8 @@ func refreshClientExpiry(db *gorm.DB, client *model.ClientEntity) {
 		// Only update if status changed
 		if client.Status != status {
 			oldClientForNotify := *client
-			client.Status = status
-			err := db.Model(&model.ClientEntity{}).Where("id = ?", client.Id).Update("status", status).Error
-			if err != nil {
-				logger.Warningf("Failed to update status for client %s: %v", client.Name, err)
+			if !SaveClientExpiryIfCurrent(db, client, status) {
+				return
 			}
 			tgbotService := Tgbot{}
 			if tgbotService.IsRunning() {
@@ -1675,7 +1693,7 @@ func (s *ClientService) ConvertClientToEntity(client *model.Client, userId int) 
 	}
 }
 
-// DisableClientsByName removes expired clients from Xray API and updates their status.
+// DisableClientsByName rebuilds Xray settings after a client expires.
 // This is called after AddClientTraffic marks clients as expired.
 func (s *ClientService) DisableClientsByName(clientsToDisable map[string]string, inboundService *InboundService) (bool, error) {
 	if len(clientsToDisable) == 0 {
@@ -1688,39 +1706,8 @@ func (s *ClientService) DisableClientsByName(clientsToDisable map[string]string,
 	db := database.GetDB()
 	needRestart := false
 
-	// Update client status in database (but keep Enable = true)
-	emails := make([]string, 0, len(clientsToDisable))
-	for email := range clientsToDisable {
-		emails = append(emails, email)
-	}
-
-	// Get clients and update their status
-	var clients []*model.ClientEntity
-	if err := db.Where("LOWER(name) IN (?)", emails).Find(&clients).Error; err == nil {
-		for _, client := range clients {
-			// Status should already be set by AddClientTraffic, but ensure it's set
-			if client.Status != "expired_traffic" && client.Status != "expired_time" {
-				// Determine status based on limits
-				now := time.Now().Unix() * 1000
-				totalUsed := client.Up + client.Down
-				trafficLimit := int64(client.TotalGB * 1024 * 1024 * 1024)
-				trafficExceeded := client.TotalGB > 0 && totalUsed >= trafficLimit
-				timeExpired := client.ExpiryTime > 0 && client.ExpiryTime <= now
-
-				if trafficExceeded {
-					client.Status = "expired_traffic"
-				} else if timeExpired {
-					client.Status = "expired_time"
-				}
-			}
-		}
-		for _, cl := range clients {
-			// Only the status is ours to write; a whole-row save would revert concurrent admin edits.
-			db.Model(&model.ClientEntity{}).Where("id = ?", cl.Id).Update("status", cl.Status)
-		}
-	}
-
-	// Update inbound settings to remove expired clients
+	// Callers already committed the expiry. Never write status again from
+	// this asynchronous task: a reset may have reactivated the client.
 	// Get all affected inbounds
 	allTags := make(map[string]bool)
 	for _, tag := range clientsToDisable {
@@ -1767,38 +1754,78 @@ func (s *ClientService) DisableClientsByName(clientsToDisable map[string]string,
 	return needRestart, nil
 }
 
+// A nil ids slice selects all clients of this user. System resets are always
+// scoped to a single client and record the cadence timestamp in the same commit.
+type clientTrafficReset struct {
+	userID                int
+	ids                   []int
+	system                bool
+	reactivateTimeExpired bool
+}
+
+// Lock the same rows, in the same order, as the collector. Keep all Xray and
+// node API calls outside the transaction and return only clients to reactivate.
+func (r clientTrafficReset) apply() ([]model.ClientEntity, error) {
+	var expired []model.ClientEntity
+	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		q := tx.Model(&model.ClientEntity{}).Order("id").Clauses(clause.Locking{Strength: "UPDATE"})
+		if !r.system {
+			q = q.Where("user_id = ?", r.userID)
+		}
+		if r.ids != nil {
+			q = q.Where("id IN ?", r.ids)
+		}
+		var ids []int
+		if err := q.Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if r.ids != nil && len(ids) != len(r.ids) {
+			if r.system {
+				return gorm.ErrRecordNotFound
+			}
+			return common.NewError("Some clients not found or access denied")
+		}
+
+		statuses := []string{"expired_traffic"}
+		if r.reactivateTimeExpired {
+			statuses = append(statuses, "expired_time")
+		}
+		updates := map[string]any{"up": 0, "down": 0, "all_time": 0}
+		if r.system {
+			updates["last_traffic_reset_time"] = time.Now().UnixMilli()
+		}
+		// Limit bind parameters for a reset of a large account. Only touch IDs
+		// actually locked above, even if a new client is created during reset.
+		for batch := range slices.Chunk(ids, 1000) {
+			var clients []model.ClientEntity
+			if err := tx.Where("id IN ? AND status IN ?", batch, statuses).Find(&clients).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&model.ClientEntity{}).Where("id IN ?", batch).Updates(updates).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("client_id IN ?", batch).Delete(&model.ClientNodeTraffic{}).Error; err != nil {
+				return err
+			}
+			if len(clients) > 0 {
+				if err := tx.Model(&model.ClientEntity{}).Where("id IN ? AND status IN ?", batch, statuses).Update("status", "active").Error; err != nil {
+					return err
+				}
+				expired = append(expired, clients...)
+			}
+		}
+		return nil
+	})
+	return expired, err
+}
+
 // ResetAllClientTraffics resets traffic counters for all clients of a specific user.
 // Returns whether Xray needs restart and any error.
 func (s *ClientService) ResetAllClientTraffics(userId int) (bool, error) {
-	db := database.GetDB()
-
-	// Get all clients that were expired due to traffic before reset
-	var expiredClients []model.ClientEntity
-	err := db.Where("user_id = ? AND status = ?", userId, "expired_traffic").Find(&expiredClients).Error
+	expiredClients, err := (clientTrafficReset{userID: userId}).apply()
 	if err != nil {
 		return false, err
 	}
-
-	// Reset traffic for all clients of this user in ClientEntity table
-	result := db.Model(&model.ClientEntity{}).
-		Where("user_id = ?", userId).
-		Updates(map[string]interface{}{
-			"up":       0,
-			"down":     0,
-			"all_time": 0,
-		})
-
-	if result.Error != nil {
-		return false, result.Error
-	}
-
-	_ = db.Where("client_id IN (?)", db.Model(&model.ClientEntity{}).Select("id").Where("user_id = ?", userId)).Delete(&model.ClientNodeTraffic{}).Error
-
-	// Reset status to "active" for clients expired due to traffic
-	// This will allow clients to be re-added to Xray if they were removed
-	db.Model(&model.ClientEntity{}).
-		Where("user_id = ? AND status = ?", userId, "expired_traffic").
-		Update("status", "active")
 
 	// Re-add expired clients to Xray if they were removed
 	needRestart := false
@@ -1916,76 +1943,24 @@ func (s *ClientService) ResetAllClientTraffics(userId int) (bool, error) {
 // ResetClientTraffic resets traffic counter for a specific client.
 // Returns whether Xray needs restart and any error.
 func (s *ClientService) ResetClientTraffic(userId int, clientId int) (bool, error) {
-	// Get client and verify ownership
-	client, err := s.GetClient(clientId)
-	if err != nil {
-		return false, err
-	}
-	if client.UserId != userId {
-		return false, common.NewError("Client not found or access denied")
-	}
-
-	return s.resetClientTrafficCore(client)
+	return s.resetClientTrafficCore(userId, clientId, false)
 }
 
-// ResetClientTrafficSystem resets one client's traffic the same way ResetClientTraffic does,
-// but without an owning-user check and additionally stamping last_traffic_reset_time — for
-// system-triggered resets (the calendar-aligned cadence job) rather than an authenticated
-// admin action.
+// ResetClientTrafficSystem is the calendar job's single-client reset.
 func (s *ClientService) ResetClientTrafficSystem(clientId int) (bool, error) {
-	client, err := s.GetClient(clientId)
-	if err != nil {
-		return false, err
-	}
-	needRestart, err := s.resetClientTrafficCore(client)
-	if err != nil {
-		return needRestart, err
-	}
-	db := database.GetDB()
-	if uerr := db.Model(&model.ClientEntity{}).
-		Where("id = ?", clientId).
-		Update("last_traffic_reset_time", time.Now().UnixMilli()).Error; uerr != nil {
-		logger.Warningf("ResetClientTrafficSystem: failed to stamp last_traffic_reset_time for client %d: %v", clientId, uerr)
-	}
-	return needRestart, nil
+	return s.resetClientTrafficCore(0, clientId, true)
 }
 
-// resetClientTrafficCore zeroes client's traffic counters, clears its per-node traffic rows,
-// reactivates it if it was expired due to traffic/time, and re-adds it to Xray when needed.
-// Shared by the authenticated single-client reset and the system-triggered cadence job.
-func (s *ClientService) resetClientTrafficCore(client *model.ClientEntity) (bool, error) {
-	db := database.GetDB()
-	clientId := client.Id
-	userId := client.UserId
-
-	// Check if client was expired due to traffic
-	wasExpired := client.Status == "expired_traffic" || client.Status == "expired_time"
-
-	// Reset traffic in ClientEntity
-	result := db.Model(&model.ClientEntity{}).
-		Where("id = ? AND user_id = ?", clientId, userId).
-		Updates(map[string]interface{}{
-			"up":       0,
-			"down":     0,
-			"all_time": 0,
-		})
-
-	if result.Error != nil {
-		return false, result.Error
+func (s *ClientService) resetClientTrafficCore(userID, clientId int, system bool) (bool, error) {
+	expired, err := (clientTrafficReset{
+		userID: userID, ids: []int{clientId}, system: system, reactivateTimeExpired: true,
+	}).apply()
+	if err != nil || len(expired) == 0 {
+		return false, err
 	}
-
-	_ = db.Where("client_id = ?", clientId).Delete(&model.ClientNodeTraffic{}).Error
-
-	// Reset status to "active" if client was expired due to traffic
-	if wasExpired {
-		db.Model(&model.ClientEntity{}).
-			Where("id = ? AND user_id = ?", clientId, userId).
-			Update("status", "active")
-	}
-
-	// Re-add client to Xray if it was expired and is now active
+	client := &expired[0]
 	needRestart := false
-	if wasExpired && client.Enable {
+	if client.Enable {
 		inboundService := InboundService{}
 		settingService := SettingService{}
 		multiMode, _ := settingService.GetMultiNodeMode()
@@ -2295,47 +2270,9 @@ func (s *ClientService) BulkResetTraffic(userId int, clientIds []int) (bool, err
 		return false, nil
 	}
 
-	db := database.GetDB()
-
-	// Verify all clients belong to user
-	var count int64
-	err := db.Model(&model.ClientEntity{}).
-		Where("id IN ? AND user_id = ?", clientIds, userId).
-		Count(&count).Error
+	expiredClients, err := (clientTrafficReset{userID: userId, ids: clientIds}).apply()
 	if err != nil {
 		return false, err
-	}
-	if int(count) != len(clientIds) {
-		return false, common.NewError("Some clients not found or access denied")
-	}
-
-	// Get clients that were expired due to traffic before reset
-	var expiredClients []model.ClientEntity
-	err = db.Where("id IN ? AND user_id = ? AND status = ?", clientIds, userId, "expired_traffic").Find(&expiredClients).Error
-	if err != nil {
-		return false, err
-	}
-
-	// Reset traffic for selected clients
-	result := db.Model(&model.ClientEntity{}).
-		Where("id IN ? AND user_id = ?", clientIds, userId).
-		Updates(map[string]interface{}{
-			"up":       0,
-			"down":     0,
-			"all_time": 0,
-		})
-
-	if result.Error != nil {
-		return false, result.Error
-	}
-
-	_ = db.Where("client_id IN ?", clientIds).Delete(&model.ClientNodeTraffic{}).Error
-
-	// Reset status to "active" for clients expired due to traffic
-	if len(expiredClients) > 0 {
-		db.Model(&model.ClientEntity{}).
-			Where("id IN ? AND user_id = ? AND status = ?", clientIds, userId, "expired_traffic").
-			Update("status", "active")
 	}
 
 	// Re-add expired clients to Xray if they were removed

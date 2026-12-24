@@ -116,6 +116,7 @@ type Controller struct {
 	ports         map[string]int
 	relays        map[string]*RelayState
 	operation     *MembershipOperation
+	retiring      map[string]retirement
 	observations  map[string]protocol.Observation
 	routes        map[string]map[string]string
 	matrix        map[string]map[string]map[string]agent.PathResult
@@ -200,7 +201,7 @@ func NewController(ctx context.Context, dir string, bridge Bridge) (*Controller,
 	for _, v := range []struct {
 		path   string
 		target any
-	}{{"enrolled.json", &c.enrolled}, {"ports.json", &c.ports}, {"flags.json", &c.flags}, {"relays.json", &c.relays}, {"events.json", &c.events}, {"membership.json", &c.operation}} {
+	}{{"enrolled.json", &c.enrolled}, {"ports.json", &c.ports}, {"flags.json", &c.flags}, {"relays.json", &c.relays}, {"events.json", &c.events}, {"membership.json", &c.operation}, {retirementsFile, &c.retiring}} {
 		if e := loadOptional(filepath.Join(dir, v.path), v.target); e != nil {
 			return fail(fmt.Errorf("cannot read mesh state %s", v.path))
 		}
@@ -547,6 +548,9 @@ func (c *Controller) enroll(q EnrollRequest, j *Job) error {
 		return errors.New("для установки нужен IPv4 включённой ноды")
 	}
 	name := "n" + strconv.Itoa(q.NodeID)
+	if err := c.checkRetirement(name); err != nil {
+		return err
+	}
 	d := Enrolled{Host: host, User: q.User, Sudo: q.User != "root", Role: q.Role, Node: fmt.Sprintf("node-%d", q.NodeID), Fingerprint: q.Fingerprint, SSHPort: q.SSHPort, KeyType: q.KeyType}
 	if old, ok := c.enrolled[name]; ok {
 		if old.Host != host || old.Role != q.Role {

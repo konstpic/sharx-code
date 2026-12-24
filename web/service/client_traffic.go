@@ -3,6 +3,7 @@ package service
 
 import (
 	"encoding/json"
+	"math/bits"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/konstpic/sharx-code/v2/xray"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // bpsPair holds last computed upload/download speeds (bits per second) for panel display.
@@ -28,11 +30,8 @@ var (
 	panelLiveSpeedMu sync.RWMutex
 	panelLiveSpeed   map[int]bpsPair
 
-	hysteriaInboundCumulativeMap = make(map[string]struct {
-		up   int64
-		down int64
-	})
-	hysteriaInboundCumulativeMu sync.Mutex
+	hysteriaInboundCumulativeMap = make(map[string]inboundCounter)
+	hysteriaInboundCumulativeMu  sync.Mutex
 )
 
 func setPanelClientLiveSpeeds(m map[int]bpsPair) {
@@ -79,9 +78,6 @@ func MergePanelClientLiveSpeedInto(c *model.ClientEntity) {
 	}
 }
 
-// AddClientTraffic updates client traffic statistics and returns clients that need to be disabled.
-// This method handles traffic tracking for clients in the new architecture (ClientEntity).
-// After updating client traffic, it synchronizes inbound traffic as the sum of all its clients' traffic.
 // saveClientTrafficFields writes back only the columns the traffic accounting changes. It must not save whole rows: the
 // clients were loaded at the start of the tick, and a full save would overwrite anything an admin changed since (HWID
 // and IP limits, expiry, comment, group ...) with the stale copy. status is written only when statusBefore says this
@@ -107,11 +103,24 @@ func saveClientTrafficFields(tx *gorm.DB, clients []*model.ClientEntity, statusB
 	return nil
 }
 
-func (s *ClientService) AddClientTraffic(tx *gorm.DB, traffics []*xray.ClientTraffic, _ *InboundService, history ...*trafficHistoryBatch) (map[string]string, map[int]bool, error) {
-	return s.addMappedClientTraffic(tx, s.remapWireGuardStatEmailsToClientNames(traffics), history...)
+// AddClientTraffic also supports callers that have not yet started a transaction.
+// Row locks must cover the entire read, quota accounting, history and write.
+func (s *ClientService) AddClientTraffic(db *gorm.DB, traffics []*xray.ClientTraffic, _ *InboundService, history ...*trafficHistoryBatch) (map[string]string, map[int]bool, error) {
+	mapped := s.remapWireGuardStatEmailsToClientNames(traffics)
+	if _, ok := db.Statement.ConnPool.(gorm.TxCommitter); ok {
+		return s.addMappedClientTraffic(db, mapped, nil, history...)
+	}
+	var disable map[string]string
+	var affected map[int]bool
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		disable, affected, err = s.addMappedClientTraffic(tx, mapped, nil, history...)
+		return err
+	})
+	return disable, affected, err
 }
 
-func (s *ClientService) addMappedClientTraffic(tx *gorm.DB, traffics []*xray.ClientTraffic, history ...*trafficHistoryBatch) (map[string]string, map[int]bool, error) {
+func (s *ClientService) addMappedClientTraffic(tx *gorm.DB, traffics []*xray.ClientTraffic, perNode []perNodeClientDelta, history ...*trafficHistoryBatch) (map[string]string, map[int]bool, error) {
 	clientsToDisable := make(map[string]string) // map[email]tag
 	affectedInboundIds := make(map[int]bool)    // Track affected inbounds for traffic sync
 
@@ -179,9 +188,9 @@ func (s *ClientService) addMappedClientTraffic(tx *gorm.DB, traffics []*xray.Cli
 		return clientsToDisable, affectedInboundIds, nil
 	}
 
-	// Load ClientEntity records for these emails
+	// Resolve identities only. Read accounting state once all IDs are known and locked.
 	var clientEntities []*model.ClientEntity
-	err := tx.Model(&model.ClientEntity{}).Where("LOWER(name) IN (?)", emails).Find(&clientEntities).Error
+	err := tx.Model(&model.ClientEntity{}).Select("id", "name").Where("LOWER(name) IN (?)", emails).Find(&clientEntities).Error
 	if err != nil {
 		return nil, nil, err
 	}
@@ -200,9 +209,11 @@ func (s *ClientService) addMappedClientTraffic(tx *gorm.DB, traffics []*xray.Cli
 		}
 		if len(unmatched) > 0 {
 			var fallbackClients []*model.ClientEntity
-			if ferr := tx.Model(&model.ClientEntity{}).
+			if ferr := tx.Model(&model.ClientEntity{}).Select("id", "name", "password", "uuid").
 				Where("LOWER(password) IN (?) OR LOWER(uuid) IN (?)", unmatched, unmatched).
-				Find(&fallbackClients).Error; ferr == nil {
+				Find(&fallbackClients).Error; ferr != nil {
+				return nil, nil, ferr
+			} else {
 				matchedClientIDs := make(map[int]struct{})
 				for _, c := range clientEntities {
 					matchedClientIDs[c.Id] = struct{}{}
@@ -286,6 +297,21 @@ func (s *ClientService) addMappedClientTraffic(tx *gorm.DB, traffics []*xray.Cli
 		historyBatch = history[0]
 	}
 
+	// Serialize against all reset modes and concurrent collectors. Both paths
+	// lock clients in ID order before modifying any per-node counters.
+	if len(clientEntities) > 0 {
+		ids := make([]int, 0, len(clientEntities))
+		for _, c := range clientEntities {
+			ids = append(ids, c.Id)
+		}
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", ids).Order("id").Find(&clientEntities).Error; err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := applyClientNodeTrafficDeltas(tx, perNode, historyBatch); err != nil {
+		return nil, nil, err
+	}
+
 	// Update traffic for each client
 	// Statuses as loaded: only a status this tick changed may be written back (see saveClientTrafficFields).
 	statusBefore := make(map[int]string, len(clientEntities))
@@ -301,8 +327,8 @@ func (s *ClientService) addMappedClientTraffic(tx *gorm.DB, traffics []*xray.Cli
 
 		// Check limits BEFORE adding traffic
 		currentUsed := client.Up + client.Down
-		newUp := trafficData.Up
-		newDown := trafficData.Down
+		newUp := nonnegative(trafficData.Up)
+		newDown := nonnegative(trafficData.Down)
 		newTotal := newUp + newDown
 
 		// Check if time is already expired
@@ -318,19 +344,13 @@ func (s *ClientService) addMappedClientTraffic(tx *gorm.DB, traffics []*xray.Cli
 				newDown = 0
 				newTotal = 0
 			} else if newTotal > remaining {
-				// Would exceed, add only up to the limit
-				allowedTraffic := remaining
-				// Proportionally distribute allowed traffic between up and down
-				if newTotal > 0 {
-					ratio := float64(allowedTraffic) / float64(newTotal)
-					newUp = int64(float64(newUp) * ratio)
-					newDown = int64(float64(newDown) * ratio)
-					newTotal = allowedTraffic
-				} else {
-					newUp = 0
-					newDown = 0
-					newTotal = 0
-				}
+				// Round once and give the other direction the exact remainder.
+				// Use a full-width product even for large byte counts.
+				hi, lo := bits.Mul64(uint64(newUp), uint64(remaining))
+				up, _ := bits.Div64(hi, lo, uint64(newTotal))
+				newUp = int64(up)
+				newDown = remaining - newUp
+				newTotal = remaining
 			}
 		}
 
@@ -367,19 +387,13 @@ func (s *ClientService) addMappedClientTraffic(tx *gorm.DB, traffics []*xray.Cli
 		// Mark client with expired status if limit exceeded or time expired
 		if (finalTrafficExceeded || timeExpired) && client.Enable {
 			oldClientForNotify := *client
-			// Update status if not already set or if reason changed
-			shouldUpdateStatus := false
-			if finalTrafficExceeded && client.Status != "expired_traffic" {
-				client.Status = "expired_traffic"
-				shouldUpdateStatus = true
-			} else if timeExpired && client.Status != "expired_time" {
-				client.Status = "expired_time"
-				shouldUpdateStatus = true
+			// Match refreshClientExpiry when both limits expire together.
+			status := "expired_traffic"
+			if timeExpired {
+				status = "expired_time"
 			}
-
-			// Only add to disable list if status was just set (not already expired)
-			// This prevents repeated attempts to remove already-removed clients
-			if shouldUpdateStatus {
+			if client.Status != status {
+				client.Status = status
 				// Mark for removal from Xray API - get all inbound IDs for this client
 				clientInboundIds, err := s.GetInboundIdsForClient(client.Id)
 				if err == nil && len(clientInboundIds) > 0 {
@@ -474,298 +488,117 @@ func (s *ClientService) addMappedClientTraffic(tx *gorm.DB, traffics []*xray.Cli
 	return clientsToDisable, affectedInboundIds, nil
 }
 
-// AddHysteriaInboundTrafficFallbackFromCumulative applies Hysteria traffic to clients using
-// cumulative (reset=false) inbound counters and local delta calculation.
-// Safety rule: apply only to inbounds that have exactly one enabled client assignment.
-func (s *ClientService) AddHysteriaInboundTrafficFallbackFromCumulative(tx *gorm.DB, inboundTraffics []*xray.Traffic) error {
-	if len(inboundTraffics) == 0 {
-		return nil
-	}
+type inboundCounter struct {
+	up, down int64
+}
 
-	// Convert cumulative counters to per-tick deltas per inbound tag.
-	cumulative := make(map[string]struct {
-		up   int64
-		down int64
-	})
-	for _, t := range inboundTraffics {
+// A reset=true poll ends the previous cumulative interval, including for
+// zero-byte rows. Never compare cumulative readings across that reset.
+func resetInboundDeltas(rows []*xray.Traffic) map[string]inboundCounter {
+	deltas := make(map[string]inboundCounter)
+	hysteriaInboundCumulativeMu.Lock()
+	defer hysteriaInboundCumulativeMu.Unlock()
+	for _, t := range rows {
 		if t == nil || !t.IsInbound || strings.TrimSpace(t.Tag) == "" || t.Tag == "api" {
 			continue
 		}
-		cumulative[t.Tag] = struct {
-			up   int64
-			down int64
-		}{up: t.Up, down: t.Down}
+		delete(hysteriaInboundCumulativeMap, t.Tag)
+		if t.Up > 0 || t.Down > 0 {
+			deltas[t.Tag] = inboundCounter{up: t.Up, down: t.Down}
+		}
 	}
-	if len(cumulative) == 0 {
-		return nil
-	}
+	return deltas
+}
 
-	tagDelta := make(map[string]struct {
-		up   int64
-		down int64
-	})
-
+// AddHysteriaInboundTrafficFallbackFromCumulative is for reset=false sources only.
+func (s *ClientService) AddHysteriaInboundTrafficFallbackFromCumulative(tx *gorm.DB, rows []*xray.Traffic) error {
+	deltas := make(map[string]inboundCounter)
 	hysteriaInboundCumulativeMu.Lock()
-	for tag, cur := range cumulative {
-		prev, ok := hysteriaInboundCumulativeMap[tag]
-		hysteriaInboundCumulativeMap[tag] = cur
-		if !ok {
+	for _, t := range rows {
+		if t == nil || !t.IsInbound || strings.TrimSpace(t.Tag) == "" || t.Tag == "api" {
 			continue
 		}
-		du := cur.up - prev.up
-		dd := cur.down - prev.down
-		// Counter reset / xray restart / wrap-around: skip negative jumps.
-		if du < 0 || dd < 0 {
+		prev, ok := hysteriaInboundCumulativeMap[t.Tag]
+		hysteriaInboundCumulativeMap[t.Tag] = inboundCounter{up: t.Up, down: t.Down}
+		if !ok || t.Up < prev.up || t.Down < prev.down || (t.Up == prev.up && t.Down == prev.down) {
 			continue
 		}
-		if du == 0 && dd == 0 {
-			continue
-		}
-		tagDelta[tag] = struct {
-			up   int64
-			down int64
-		}{up: du, down: dd}
+		deltas[t.Tag] = inboundCounter{up: t.Up - prev.up, down: t.Down - prev.down}
 	}
 	hysteriaInboundCumulativeMu.Unlock()
-
-	if len(tagDelta) == 0 {
-		logger.Debug("Hy2 fallback: no positive inbound deltas in this tick")
-		return nil
-	}
-
-	tags := make([]string, 0, len(tagDelta))
-	for tag := range tagDelta {
-		tags = append(tags, tag)
-	}
-
-	var inbounds []*model.Inbound
-	if err := tx.Model(&model.Inbound{}).Where("tag IN (?)", tags).Find(&inbounds).Error; err != nil {
-		return err
-	}
-
-	inboundByID := make(map[int]*model.Inbound, len(inbounds))
-	hysteriaInboundIDs := make([]int, 0, len(inbounds))
-	for _, inb := range inbounds {
-		switch model.NormalizeProtocol(inb.Protocol) {
-		case model.Hysteria, model.Hysteria2, model.WireGuard:
-			hysteriaInboundIDs = append(hysteriaInboundIDs, inb.Id)
-			inboundByID[inb.Id] = inb
-		}
-	}
-	if len(hysteriaInboundIDs) == 0 {
-		return nil
-	}
-
-	var maps []*model.ClientInboundMapping
-	if err := tx.Model(&model.ClientInboundMapping{}).Where("inbound_id IN (?)", hysteriaInboundIDs).Find(&maps).Error; err != nil {
-		return err
-	}
-	if len(maps) == 0 {
-		return nil
-	}
-
-	clientIDsByInbound := make(map[int][]int)
-	clientIDSet := make(map[int]struct{})
-	for _, m := range maps {
-		clientIDsByInbound[m.InboundId] = append(clientIDsByInbound[m.InboundId], m.ClientId)
-		clientIDSet[m.ClientId] = struct{}{}
-	}
-
-	clientIDs := make([]int, 0, len(clientIDSet))
-	for id := range clientIDSet {
-		clientIDs = append(clientIDs, id)
-	}
-	var clients []*model.ClientEntity
-	if err := tx.Model(&model.ClientEntity{}).Where("id IN (?)", clientIDs).Find(&clients).Error; err != nil {
-		return err
-	}
-	clientByID := make(map[int]*model.ClientEntity, len(clients))
-	for _, c := range clients {
-		clientByID[c.Id] = c
-	}
-
-	nowMs := time.Now().UnixMilli()
-	onlineSet := make(map[string]struct{})
-	onlineList := make([]string, 0)
-	for inboundID, ids := range clientIDsByInbound {
-		inb := inboundByID[inboundID]
-		if inb == nil {
-			continue
-		}
-		d, ok := tagDelta[inb.Tag]
-		if !ok || (d.up == 0 && d.down == 0) {
-			continue
-		}
-
-		enabled := make([]*model.ClientEntity, 0, len(ids))
-		for _, id := range ids {
-			c := clientByID[id]
-			if c != nil && c.Enable {
-				enabled = append(enabled, c)
-			}
-		}
-		if len(enabled) != 1 {
-			// Ambiguous attribution for shared hysteria inbound: skip to avoid wrong billing.
-			logger.Debugf("Hy2 fallback: skip inbound %s (id=%d), enabled clients=%d", inb.Tag, inboundID, len(enabled))
-			continue
-		}
-
-		c := enabled[0]
-		logger.Debugf("Hy2 fallback: apply tag=%s delta(up=%d,down=%d) to client=%s",
-			inb.Tag, d.up, d.down, c.Name)
-		c.Up += d.down
-		c.Down += d.up
-		c.AllTime += d.up + d.down
-		c.LastOnline = nowMs
-		key := strings.ToLower(strings.TrimSpace(c.Name))
-		if key != "" {
-			if _, ok := onlineSet[key]; !ok {
-				onlineSet[key] = struct{}{}
-				onlineList = append(onlineList, c.Name)
-			}
-		}
-	}
-
-	if len(onlineList) > 0 {
-		setPanelOnlineClients(onlineList)
-	}
-
-	logger.Debugf("Hy2 fallback: saving %d clients, online=%d", len(clients), len(onlineList))
-	return s.applyHysteriaTagDeltas(tx, tagDelta)
+	return s.applyHysteriaTagDeltas(tx, deltas)
 }
 
-// AddHysteriaInboundTrafficFallbackFromDeltas applies already-delta inbound traffic (reset=true path)
-// for Hysteria/Hysteria2 when user>>> stats are missing.
-func (s *ClientService) AddHysteriaInboundTrafficFallbackFromDeltas(tx *gorm.DB, inboundTraffics []*xray.Traffic) error {
-	if len(inboundTraffics) == 0 {
-		return nil
-	}
-	tagDelta := make(map[string]struct {
-		up   int64
-		down int64
-	})
-	for _, t := range inboundTraffics {
-		if t == nil || !t.IsInbound || strings.TrimSpace(t.Tag) == "" || t.Tag == "api" {
-			continue
-		}
-		if t.Up == 0 && t.Down == 0 {
-			continue
-		}
-		tagDelta[t.Tag] = struct {
-			up   int64
-			down int64
-		}{up: t.Up, down: t.Down}
-	}
-	if len(tagDelta) == 0 {
-		return nil
-	}
-	return s.applyHysteriaTagDeltas(tx, tagDelta)
+func (s *ClientService) AddHysteriaInboundTrafficFallbackFromDeltas(tx *gorm.DB, rows []*xray.Traffic) error {
+	return s.applyHysteriaTagDeltas(tx, resetInboundDeltas(rows))
 }
 
-func (s *ClientService) applyHysteriaTagDeltas(tx *gorm.DB, tagDelta map[string]struct {
-	up   int64
-	down int64
-}) error {
-	if len(tagDelta) == 0 {
-		return nil
+func (s *ClientService) applyHysteriaTagDeltas(tx *gorm.DB, deltas map[string]inboundCounter) error {
+	rows, err := withInboundFallback(tx, nil, deltas)
+	if err != nil || len(rows) == 0 {
+		return err
 	}
-	tags := make([]string, 0, len(tagDelta))
-	for tag := range tagDelta {
+	_, _, err = s.addMappedClientTraffic(tx, rows, nil)
+	return err
+}
+
+// Only a single enabled assignment makes attribution unambiguous. Merge
+// fallback rows before accounting so normal quotas, history and locking apply.
+func withInboundFallback(tx *gorm.DB, rows []*xray.ClientTraffic, deltas map[string]inboundCounter) ([]*xray.ClientTraffic, error) {
+	if len(deltas) == 0 {
+		return rows, nil
+	}
+	tags := make([]string, 0, len(deltas))
+	for tag := range deltas {
 		tags = append(tags, tag)
 	}
-
-	var inbounds []*model.Inbound
-	if err := tx.Model(&model.Inbound{}).Where("tag IN (?)", tags).Find(&inbounds).Error; err != nil {
-		return err
+	var candidates []struct {
+		InboundID                 int
+		Tag, Name, Password, UUID string
 	}
-	inboundByID := make(map[int]*model.Inbound, len(inbounds))
-	hysteriaInboundIDs := make([]int, 0, len(inbounds))
-	for _, inb := range inbounds {
-		switch model.NormalizeProtocol(inb.Protocol) {
-		case model.Hysteria, model.Hysteria2, model.WireGuard:
-			hysteriaInboundIDs = append(hysteriaInboundIDs, inb.Id)
-			inboundByID[inb.Id] = inb
+	err := tx.Table("inbounds AS i").
+		Select("i.id AS inbound_id, i.tag, c.name, c.password, c.uuid").
+		Joins("JOIN client_inbound_mappings AS m ON m.inbound_id = i.id").
+		Joins("JOIN client_entities AS c ON c.id = m.client_id AND c.enable").
+		Where("i.tag IN ? AND LOWER(TRIM(i.protocol)) IN ?", tags, []model.Protocol{model.Hysteria, model.Hysteria2, model.WireGuard}).
+		Scan(&candidates).Error
+	if err != nil || len(candidates) == 0 {
+		return rows, err
+	}
+	counts := make(map[int]int)
+	for _, c := range candidates {
+		counts[c.InboundID]++
+	}
+	// Some cores report a password or UUID, and an unscoped user stat can
+	// already cover any of that client's inbounds. Prefer the explicit row.
+	type key struct {
+		email   string
+		inbound int
+	}
+	reported := make(map[key]bool)
+	for _, row := range rows {
+		if row != nil {
+			reported[key{strings.ToLower(strings.TrimSpace(row.Email)), row.InboundId}] = true
 		}
 	}
-	if len(hysteriaInboundIDs) == 0 {
-		return nil
-	}
-
-	var maps []*model.ClientInboundMapping
-	if err := tx.Model(&model.ClientInboundMapping{}).Where("inbound_id IN (?)", hysteriaInboundIDs).Find(&maps).Error; err != nil {
-		return err
-	}
-	if len(maps) == 0 {
-		return nil
-	}
-
-	clientIDsByInbound := make(map[int][]int)
-	clientIDSet := make(map[int]struct{})
-	for _, m := range maps {
-		clientIDsByInbound[m.InboundId] = append(clientIDsByInbound[m.InboundId], m.ClientId)
-		clientIDSet[m.ClientId] = struct{}{}
-	}
-	clientIDs := make([]int, 0, len(clientIDSet))
-	for id := range clientIDSet {
-		clientIDs = append(clientIDs, id)
-	}
-	var clients []*model.ClientEntity
-	if err := tx.Model(&model.ClientEntity{}).Where("id IN (?)", clientIDs).Find(&clients).Error; err != nil {
-		return err
-	}
-	clientByID := make(map[int]*model.ClientEntity, len(clients))
-	for _, c := range clients {
-		clientByID[c.Id] = c
-	}
-
-	nowMs := time.Now().UnixMilli()
-	historyBatch := newTrafficHistoryBatch(nowMs)
-	onlineSet := make(map[string]struct{})
-	onlineList := make([]string, 0)
-	speedFrom := liveSpeedTracker.startTick(nowMs)
-	for inboundID, ids := range clientIDsByInbound {
-		inb := inboundByID[inboundID]
-		if inb == nil {
+	for _, c := range candidates {
+		if counts[c.InboundID] != 1 {
 			continue
 		}
-		d, ok := tagDelta[inb.Tag]
-		if !ok || (d.up == 0 && d.down == 0) {
-			continue
-		}
-		enabled := make([]*model.ClientEntity, 0, len(ids))
-		for _, id := range ids {
-			c := clientByID[id]
-			if c != nil && c.Enable {
-				enabled = append(enabled, c)
+		alreadyReported := false
+		for _, value := range []string{c.Name, c.Password, c.UUID} {
+			value = strings.ToLower(strings.TrimSpace(value))
+			if value != "" && (reported[key{value, 0}] || reported[key{value, c.InboundID}]) {
+				alreadyReported = true
+				break
 			}
 		}
-		if len(enabled) != 1 {
-			continue
-		}
-		c := enabled[0]
-
-		// Fallback path also feeds the speed tracker, otherwise the Speed column stays empty
-		// when traffic is attributed only via hysteria inbound deltas.
-		liveSpeedTracker.observe(c.Id, speedFrom, nowMs, d.down, d.up)
-		historyBatch.Samples = append(historyBatch.Samples, accountedTrafficSample{ID: c.Id, BeforeUp: c.Up, BeforeDown: c.Down, Up: d.down, Down: d.up, RawUp: d.down, RawDown: d.up})
-
-		c.Up += d.down
-		c.Down += d.up
-		c.AllTime += d.up + d.down
-		c.LastOnline = nowMs
-		key := strings.ToLower(strings.TrimSpace(c.Name))
-		if key != "" {
-			if _, ok := onlineSet[key]; !ok {
-				onlineSet[key] = struct{}{}
-				onlineList = append(onlineList, c.Name)
-			}
+		if !alreadyReported {
+			d := deltas[c.Tag]
+			rows = append(rows, &xray.ClientTraffic{InboundId: c.InboundID, Email: c.Name, Up: d.up, Down: d.down})
 		}
 	}
-	if len(onlineList) > 0 {
-		setPanelOnlineClients(onlineList)
-	}
-	setPanelClientLiveSpeeds(liveSpeedTracker.snapshot(time.Now().UnixMilli()))
-	return saveClientTrafficFields(tx, clients, nil, historyBatch)
+	return rows, nil
 }
 
 // syncInboundTrafficFromClients synchronizes inbound traffic as the sum of all its clients' traffic.

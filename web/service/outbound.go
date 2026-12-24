@@ -2,6 +2,9 @@ package service
 
 import (
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/konstpic/sharx-code/v2/database"
 	"github.com/konstpic/sharx-code/v2/database/model"
@@ -10,6 +13,7 @@ import (
 	"github.com/konstpic/sharx-code/v2/xray"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // OutboundService provides business logic for managing Xray outbound configurations.
@@ -31,35 +35,34 @@ func (s *OutboundService) AddTraffic(traffics []*xray.Traffic, clientTraffics []
 }
 
 func (s *OutboundService) addOutboundTraffic(tx *gorm.DB, traffics []*xray.Traffic) error {
-	if len(traffics) == 0 {
+	byTag := make(map[string]model.OutboundTraffics)
+	for _, t := range traffics {
+		if t == nil || !t.IsOutbound || strings.TrimSpace(t.Tag) == "" {
+			continue
+		}
+		row := byTag[t.Tag]
+		row.Tag = t.Tag
+		row.Up += t.Up
+		row.Down += t.Down
+		row.Total = row.Up + row.Down
+		byTag[t.Tag] = row
+	}
+	if len(byTag) == 0 {
 		return nil
 	}
-
-	var err error
-
-	for _, traffic := range traffics {
-		if traffic.IsOutbound {
-
-			var outbound model.OutboundTraffics
-
-			err = tx.Model(&model.OutboundTraffics{}).Where("tag = ?", traffic.Tag).
-				FirstOrCreate(&outbound).Error
-			if err != nil {
-				return err
-			}
-
-			outbound.Tag = traffic.Tag
-			outbound.Up = outbound.Up + traffic.Up
-			outbound.Down = outbound.Down + traffic.Down
-			outbound.Total = outbound.Up + outbound.Down
-
-			err = tx.Save(&outbound).Error
-			if err != nil {
-				return err
-			}
-		}
+	// Lock shared tags in a stable order across concurrent collectors.
+	rows := make([]model.OutboundTraffics, 0, len(byTag))
+	for _, tag := range slices.Sorted(maps.Keys(byTag)) {
+		rows = append(rows, byTag[tag])
 	}
-	return nil
+	return tx.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "tag"}},
+		DoUpdates: clause.Assignments(map[string]any{
+			"up":    gorm.Expr("outbound_traffics.up + EXCLUDED.up"),
+			"down":  gorm.Expr("outbound_traffics.down + EXCLUDED.down"),
+			"total": gorm.Expr("outbound_traffics.up + outbound_traffics.down + EXCLUDED.total"),
+		}),
+	}).CreateInBatches(&rows, 500).Error
 }
 
 func (s *OutboundService) GetOutboundsTraffic() ([]*model.OutboundTraffics, error) {

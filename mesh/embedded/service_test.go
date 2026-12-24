@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -414,24 +415,44 @@ func TestEtcdRestartBackoffGrowsOnCrashLoop(t *testing.T) {
 		t.Fatal(e)
 	}
 	oldBin, oldBase, oldMax, oldStable := etcdBinary, etcdRestartBackoff, etcdMaxBackoff, etcdStableRun
-	etcdBinary, etcdRestartBackoff, etcdMaxBackoff, etcdStableRun = stub, 10*time.Millisecond, 40*time.Millisecond, 50*time.Millisecond
+	etcdBinary, etcdRestartBackoff, etcdMaxBackoff, etcdStableRun = stub, 10*time.Millisecond, 40*time.Millisecond, time.Minute
+	// Observe the requested timers directly. Process startup latency under
+	// load is unrelated to backoff and can exceed an entire retry window.
+	oldAfter := etcdRetryAfter
+	var delays []time.Duration
+	want := []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond, 40 * time.Millisecond}
+	done := make(chan struct{})
+	etcdRetryAfter = func(d time.Duration) <-chan time.Time {
+		delays = append(delays, d)
+		if len(delays) == len(want) {
+			close(done)
+			return nil // wait for cancellation
+		}
+		return time.After(0)
+	}
 	t.Cleanup(func() {
+		etcdRetryAfter = oldAfter
 		etcdBinary, etcdRestartBackoff, etcdMaxBackoff, etcdStableRun = oldBin, oldBase, oldMax, oldStable
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	s := etcdTestService(t, &EtcdStart{Cluster: stale, State: "existing"}, true)
 	s.ctx, s.cancel = ctx, cancel
+	defer s.Close()
 	s.startEtcd()
-	time.Sleep(500 * time.Millisecond)
-	s.Close()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("restart loop did not reach the maximum backoff")
+	}
+	if !slices.Equal(delays, want) {
+		t.Fatalf("restart delays %v, want %v", delays, want)
+	}
 	b, e := os.ReadFile(starts)
 	if e != nil {
 		t.Fatal(e)
 	}
 	n := strings.Count(string(b), "x")
-	// With a growing backoff (10,20,40,40... ms) the stub runs ~13 times in
-	// 500ms; resetting the backoff before every run would launch it ~50 times.
-	if n < 3 || n > 25 {
-		t.Fatalf("restarts=%d; backoff did not grow", n)
+	if n != len(want) {
+		t.Fatalf("starts=%d, want %d", n, len(want))
 	}
 }

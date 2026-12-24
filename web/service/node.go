@@ -1440,6 +1440,10 @@ func isExpectedNodeStatsFailure(err error) bool {
 	return false
 }
 
+func (h *NodePublicHealth) hasStatsSource() bool {
+	return h.XrayRunning || h.TelemtRunning || h.TelemtCount > 0 || h.AmneziaWgRunning || h.AmneziaWgCount > 0
+}
+
 // GetNodePublicHealth fetches the node /health response (xrayRunning, no auth).
 func (s *NodeService) GetNodePublicHealth(node *model.Node) (*NodePublicHealth, error) {
 	client, err := s.createHTTPClient(node, 5*time.Second)
@@ -1818,7 +1822,7 @@ func (s *NodeService) ClientTrafficSnapshot() (*ClientTrafficSnapshot, error) {
 	for _, n := range nodesWithInbounds {
 		node := n
 		go func() {
-			if h, hErr := s.GetNodePublicHealth(node); hErr == nil && !h.XrayRunning {
+			if h, hErr := s.GetNodePublicHealth(node); hErr == nil && !h.hasStatsSource() {
 				ch <- fetchResult{node: node, skip: true}
 				return
 			}
@@ -1979,9 +1983,11 @@ func (snap *ClientTrafficSnapshot) ForUser(userId int) (*ClientTrafficPerNodeRes
 			} else if t := a.traffic[el]; t != nil {
 				up, down = t.up, t.down
 			}
+			// Both the per-node table and live fallback use core directions.
+			// Match the client perspective of the standalone view.
 			vals[i] = ClientTrafficPerNodeCell{
-				Up:     up,
-				Down:   down,
+				Up:     down,
+				Down:   up,
 				Online: a.online[el],
 				OK:     true,
 			}
@@ -2263,20 +2269,15 @@ func (s *NodeService) CollectNodeStats() error {
 		node  *model.Node
 		stats *NodeStatsResponse
 		err   error
-		skip  bool // set when /health reports xray not running (avoids /stats 503)
+		skip  bool // no active stats source on the worker
 	}
 
 	results := make(chan nodeStatsResult, len(nodesWithInbounds))
 	for _, node := range nodesWithInbounds {
 		go func(n *model.Node) {
-			if h, hErr := s.GetNodePublicHealth(n); hErr == nil && !h.XrayRunning {
-				telemtActive := h.TelemtRunning || h.TelemtCount > 0
-				if !telemtActive {
-					logger.Debugf("[Node: %s] Skipping stats: xray not running and telemt inactive (GET /health)", n.Name)
-					results <- nodeStatsResult{node: n, skip: true}
-					return
-				}
-				logger.Debugf("[Node: %s] Xray not running but telemt active — still collecting stats (GET /health)", n.Name)
+			if h, hErr := s.GetNodePublicHealth(n); hErr == nil && !h.hasStatsSource() {
+				results <- nodeStatsResult{node: n, skip: true}
+				return
 			}
 			// Use reset=true to get delta traffic (incremental values) instead of cumulative
 			// This prevents double-counting when adding to database
@@ -2290,6 +2291,7 @@ func (s *NodeService) CollectNodeStats() error {
 		Up   int64
 		Down int64
 	}) // nodeId -> traffic
+	var outboundDeltas []*xray.Traffic
 	placementDeltas := make(map[int]model.PlacementTraffic)
 	inboundTrafficMap := make(map[int]struct {
 		Up   int64
@@ -2400,10 +2402,17 @@ func (s *NodeService) CollectNodeStats() error {
 		var nodeUp int64
 		var nodeDown int64
 
-		// Process traffic by tag (inbound traffic)
+		// Include outbound counters in the same checkpoint without counting
+		// the same bytes twice in node totals.
 		for _, nt := range result.stats.Traffic {
+			if nt == nil {
+				continue
+			}
+			if nt.IsOutbound {
+				outboundDeltas = append(outboundDeltas, &xray.Traffic{Tag: nt.Tag, IsOutbound: true, Up: nt.Up, Down: nt.Down})
+			}
 			if !nt.IsInbound {
-				continue // Skip outbound traffic
+				continue
 			}
 
 			// Map tag to inboundId
@@ -2525,18 +2534,19 @@ func (s *NodeService) CollectNodeStats() error {
 	var clientsToDisable map[string]string
 	if len(allClientTraffics) > 0 {
 		historyBatch := newTrafficHistoryBatch(sampleAt)
-		if err := applyClientNodeTrafficDeltas(tx, perNodeDeltas, historyBatch); err != nil {
-			return err
-		}
-		clientsToDisable, _, err = clientService.addMappedClientTraffic(tx, allClientTraffics, historyBatch)
+		clientsToDisable, _, err = clientService.addMappedClientTraffic(tx, allClientTraffics, perNodeDeltas, historyBatch)
 		if err != nil {
 			return err
 		}
 	}
+	if err := (&OutboundService{}).addOutboundTraffic(tx, outboundDeltas); err != nil {
+		return err
+	}
 	if err := tx.Commit().Error; err != nil {
 		return err
 	}
-	placementTraffic.publish(placementDeltas)
+	interval, _ := settingService.GetNodeStatsCollectionIntervalSec()
+	placementTraffic.publish(placementDeltas, interval)
 	if len(clientsToDisable) > 0 {
 		go func() {
 			if _, err := clientService.DisableClientsByName(clientsToDisable, inboundService); err != nil {

@@ -455,6 +455,7 @@ func (m *Manager) Apply(payloads []Payload) error {
 		root = "/app/amneziawg"
 	}
 
+	var configureErr error
 	for tag, p := range want {
 		conf := p.Conf
 		h := sha256.Sum256([]byte(conf))
@@ -485,6 +486,9 @@ func (m *Manager) Apply(payloads []Payload) error {
 					cur.configured = true
 					cur.peerEmails = copyPeerEmails(p.PeerEmails)
 				}
+			}
+			if !cur.configured {
+				configureErr = fmt.Errorf("amneziawg: failed to configure %s", tag)
 			}
 			continue
 		}
@@ -538,7 +542,12 @@ func (m *Manager) Apply(payloads []Payload) error {
 			if err := reconcileInterfaceMTU(iface, p.MTU); err != nil {
 				return err
 			}
+		} else {
+			configureErr = fmt.Errorf("amneziawg: failed to configure %s", tag)
 		}
+	}
+	if configureErr != nil {
+		return configureErr
 	}
 	m.commitReplaySnapshot(payloads)
 	return nil

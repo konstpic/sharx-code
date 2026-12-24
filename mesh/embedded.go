@@ -42,6 +42,9 @@ func (c *Controller) enrollEmbedded(q EnrollRequest, j *Job) error {
 	}
 	uuid += strconv.Itoa(q.NodeID)
 	name := prefix + strconv.Itoa(q.NodeID)
+	if err := c.checkRetirement(name); err != nil {
+		return err
+	}
 	var rows []struct {
 		UUID    string `json:"uuid"`
 		Address string `json:"address"`
@@ -184,9 +187,18 @@ func (t *agentTransport) CloseIdleConnections() {
 	}
 }
 
-func (c *Controller) stopMemberProcess(name string) error {
+func (c *Controller) stopRetiredMember(name string) error {
+	marker := json.RawMessage(`{"retired":true}`)
 	if c.enrolled[name].Transport == "embedded" {
-		return c.agentCall(name, "etcd-stop", nil, nil)
+		ctx, cancel := context.WithTimeout(c.ctx, etcdSyncTimeout)
+		defer cancel()
+		if err := c.agentCallCtx(ctx, name, "etcd-marker", marker, nil); err != nil {
+			return err
+		}
+		return c.agentCallCtx(ctx, name, "etcd-stop", nil, nil)
+	}
+	if err := c.put(name, "/etc/sharx-mesh-etcd/managed.json", marker, "600"); err != nil {
+		return err
 	}
 	_, e := c.remote(name, "if docker inspect sharx-mesh-etcd >/dev/null 2>&1; then docker rm -f sharx-mesh-etcd >/dev/null; fi", nil, 45*time.Second)
 	return e

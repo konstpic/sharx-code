@@ -749,6 +749,9 @@ func (c *Controller) remove(name string, j *Job) error {
 	if !known {
 		return errors.New("неизвестная нода")
 	}
+	if err := c.checkRetirement(name); err != nil {
+		return err
+	}
 	if c.operation != nil {
 		return errors.New("завершите изменение состава etcd")
 	}
@@ -901,5 +904,5 @@ func (c *Controller) repairRelay(name string, s *RelayState, hosts []Host) error
 // Pending journals live on the panel's persistent volume; never in the image.
 func (c *Controller) bootstrapPending() bool {
 	_, e := os.Stat(filepath.Join(c.dir, "bootstrap.json"))
-	return e == nil
+	return !os.IsNotExist(e)
 }

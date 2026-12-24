@@ -1,9 +1,7 @@
 package amneziawg
 
 import (
-	"encoding/json"
 	"net"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -11,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/konstpic/sharx-code/v2/node/statsnapshot"
 	"github.com/konstpic/sharx-code/v2/xray"
 )
 
@@ -35,6 +34,11 @@ type awgDumpPeer struct {
 // MergeAmneziaWgIntoNodeStats polls `awg show dump` for each running sidecar and merges
 // per-peer transfer deltas into traffic / clientTraffic (same shape as Xray stats).
 func (m *Manager) MergeAmneziaWgIntoNodeStats(traffic *[]*xray.Traffic, clientTraffic *[]*xray.ClientTraffic, onlineClients *[]string) {
+	m.MergeStats(traffic, clientTraffic, onlineClients, statsnapshot.Poll{})
+}
+
+// MergeStats samples the running instances using the requested baseline policy.
+func (m *Manager) MergeStats(traffic *[]*xray.Traffic, clientTraffic *[]*xray.ClientTraffic, onlineClients *[]string, poll statsnapshot.Poll) {
 	if m == nil || clientTraffic == nil {
 		return
 	}
@@ -117,7 +121,11 @@ func (m *Manager) MergeAmneziaWgIntoNodeStats(traffic *[]*xray.Traffic, clientTr
 			continue
 		}
 		snapPath := filepath.Join(row.stateDir, awgTransferSnapshotFile)
-		prev := loadAwgTransferSnapshot(snapPath)
+		var prev awgTransferSnapshot
+		if err := poll.Load(snapPath, &prev); err != nil {
+			lg.Warningf("amneziawg stats: load snapshot: %v", err)
+			continue
+		}
 		if prev.Peers == nil {
 			prev.Peers = make(map[string]awgPeerTransfer)
 		}
@@ -168,7 +176,7 @@ func (m *Manager) MergeAmneziaWgIntoNodeStats(traffic *[]*xray.Traffic, clientTr
 			}
 		}
 
-		if err := saveAwgTransferSnapshot(snapPath, next); err != nil {
+		if err := poll.Save(snapPath, next); err != nil {
 			lg.Debugf("amneziawg stats: %s: save snapshot: %v", row.tag, err)
 		}
 
@@ -220,30 +228,6 @@ func deltaCounter(cur, old uint64, had bool) uint64 {
 		return cur - old
 	}
 	return cur
-}
-
-func loadAwgTransferSnapshot(path string) awgTransferSnapshot {
-	b, err := os.ReadFile(path)
-	if err != nil || len(b) == 0 {
-		return awgTransferSnapshot{}
-	}
-	var s awgTransferSnapshot
-	if json.Unmarshal(b, &s) != nil {
-		return awgTransferSnapshot{}
-	}
-	return s
-}
-
-func saveAwgTransferSnapshot(path string, s awgTransferSnapshot) error {
-	tmp := path + ".tmp"
-	b, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }
 
 const awgSessionHandshakeWindow = 180

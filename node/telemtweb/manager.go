@@ -303,8 +303,11 @@ func (m *Manager) stopLocked() error {
 		return nil
 	}
 	logger.Infof("telemtweb: stopping TLS front")
+	// Shutdown closes registered listeners itself. Closing first can make
+	// a successful removal report net.ErrClosed. Also close explicitly on
+	// return in case Serve has not registered this listener yet.
 	if listener != nil {
-		_ = listener.Close()
+		defer listener.Close()
 	}
 	return srv.Shutdown(context.Background())
 }

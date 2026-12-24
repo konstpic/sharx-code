@@ -250,7 +250,7 @@ function MapView() {
   const columns = groups.map((g) => g.map((n) => coords.get(n.id)!));
   const current = (id?: string) => {
     const p = id ? series.get(id)?.at(-1) : undefined;
-    return p && now - p.time < TTL ? p : undefined;
+    return p && now - p.time < (p.ttl ?? TTL) ? p : undefined;
   };
   const aggregate = new Map<string, Point>();
   for (const n of nodes) {

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"net"
 	"time"
 
@@ -54,4 +55,30 @@ func resolveHost(h string) string {
 	case <-time.After(5 * time.Second):
 	}
 	return ""
+}
+
+// nginx uses literal IPs. Re-resolve hostnames locally instead of relying
+// on a mismatched panel hash to trigger an Apply.
+func (m *Manager) watchDNS() {
+	for {
+		time.Sleep(30 * time.Second)
+		m.refreshDNS(resolveForNginx)
+	}
+}
+
+func (m *Manager) refreshDNS(resolve func(spec.Spec) spec.Spec) {
+	m.mu.Lock()
+	s, want := m.desired, m.want
+	m.mu.Unlock()
+	if !want || s.Engine != spec.EngineNginx {
+		return
+	}
+	for _, p := range s.Pools {
+		for _, member := range p.Members {
+			if net.ParseIP(member.Host) == nil {
+				_ = m.applyResolved(context.Background(), s, resolve(s), true)
+				return
+			}
+		}
+	}
 }

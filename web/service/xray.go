@@ -792,9 +792,6 @@ func (s *XrayService) InboundsForWorkerNode(node *model.Node) ([]*model.Inbound,
 	if node == nil {
 		return nil, fmt.Errorf("node is nil")
 	}
-	if s.inboundService == (InboundService{}) {
-		s.inboundService = InboundService{}
-	}
 
 	nodeInbounds := make(map[int][]*model.Inbound)
 	allInbounds, err := s.inboundService.GetAllInbounds()
@@ -834,9 +831,6 @@ func (s *XrayService) BuildWorkerXrayConfigForNode(node *model.Node) ([]byte, er
 func (s *XrayService) BuildWorkerXrayConfigForNodeWithMeta(node *model.Node) ([]byte, string, error) {
 	if node == nil {
 		return nil, "", fmt.Errorf("node is nil")
-	}
-	if s.settingService == (SettingService{}) {
-		s.settingService = SettingService{}
 	}
 
 	if err := s.settingService.EnsureXrayTemplateConfigValid(); err != nil {

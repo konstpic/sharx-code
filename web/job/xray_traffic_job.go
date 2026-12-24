@@ -49,9 +49,8 @@ func (j *XrayTrafficJob) Run() {
 	if !j.xrayService.IsXrayRunning() {
 		return
 	}
-	// Take cumulative snapshot BEFORE reset=true polling, otherwise counters are zeroed by the
-	// regular collector and Hy2 fallback cannot derive deltas.
-	cumulativeTraffics, _, cumulativeErr := j.xrayService.GetXrayTrafficNoReset()
+	// Use only the reset=true snapshot. AddTraffic derives missing single-client
+	// inbound stats from this same interval before committing both counters.
 	traffics, clientTraffics, err := j.xrayService.GetXrayTraffic()
 	if err != nil {
 		return
@@ -64,23 +63,6 @@ func (j *XrayTrafficJob) Run() {
 	err, needRestart0 := j.inboundService.AddTraffic(traffics, clientTraffics)
 	if err != nil {
 		logger.Warning("add inbound traffic failed:", err)
-	}
-	// Hysteria2 fallback: some Xray builds don't emit user>>>... stats for Hy2, so clientTraffics
-	// may be empty while inbound counters still grow. Use reset=false cumulative counters and local
-	// delta calculation to attribute traffic in the safe single-client-per-inbound case.
-	if len(clientTraffics) == 0 {
-		// First try direct reset=true deltas from this tick (fast path).
-		if ferr := j.inboundService.ApplyHysteriaFallbackFromDeltas(traffics); ferr != nil {
-			logger.Warningf("hysteria delta fallback accounting failed: %v", ferr)
-		}
-		// Then also run cumulative snapshot fallback for cores/builds where per-tick values are unstable.
-		if cumulativeErr == nil {
-			if ferr := j.inboundService.ApplyHysteriaFallbackFromCumulative(cumulativeTraffics); ferr != nil {
-				logger.Warningf("hysteria fallback accounting failed: %v", ferr)
-			}
-		} else {
-			logger.Warningf("failed to fetch cumulative xray traffic for hysteria fallback: %v", cumulativeErr)
-		}
 	}
 	err, needRestart1 := j.outboundService.AddTraffic(traffics, clientTraffics)
 	if err != nil {
@@ -184,13 +166,7 @@ func (j *XrayTrafficJob) broadcastWebSocketEvents() {
 						status = "expired_time"
 					}
 					// Update status if changed (for real-time WebSocket updates)
-					if client.Status != status {
-						client.Status = status
-						// Update in DB
-						if err := db.Model(&model.ClientEntity{}).Where("id = ?", client.Id).Update("status", status).Error; err != nil {
-							logger.Warningf("Failed to update status for client %s: %v", client.Name, err)
-						}
-
+					if client.Status != status && service.SaveClientExpiryIfCurrent(db, client, status) {
 						// Collect client for API removal if enabled
 						if client.Enable && len(inboundIds) > 0 {
 							// Get tag from first inbound

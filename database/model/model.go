@@ -551,8 +551,10 @@ type InboundNodeMapping struct {
 
 // PlacementTraffic holds transient byte counters since this mapping was first sampled.
 type PlacementTraffic struct {
-	Up   int64 `json:"up"`
-	Down int64 `json:"down"`
+	SampledAt   int64 `json:"sampledAt,omitempty"` // Unix milliseconds at collection
+	IntervalSec int   `json:"intervalSec,omitempty"`
+	Up          int64 `json:"up"`
+	Down        int64 `json:"down"`
 }
 
 // InboundNodeBindingView is returned to the panel for editing subscription-facing node rows.

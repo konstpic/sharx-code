@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/konstpic/sharx-code/v2/node/statsnapshot"
 	"github.com/konstpic/sharx-code/v2/xray"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -56,6 +57,11 @@ type promOctetsSnapshot struct {
 // per-user octet deltas into traffic / clientTraffic. Snapshots are persisted under the
 // instance state dir to derive deltas from cumulative Telemt counters.
 func (m *Manager) MergeTelemtIntoNodeStats(traffic *[]*xray.Traffic, clientTraffic *[]*xray.ClientTraffic, onlineClients *[]string) {
+	m.MergeStats(traffic, clientTraffic, onlineClients, statsnapshot.Poll{})
+}
+
+// MergeStats samples the running instances using the requested baseline policy.
+func (m *Manager) MergeStats(traffic *[]*xray.Traffic, clientTraffic *[]*xray.ClientTraffic, onlineClients *[]string, poll statsnapshot.Poll) {
 	if m == nil || clientTraffic == nil {
 		return
 	}
@@ -139,7 +145,7 @@ func (m *Manager) MergeTelemtIntoNodeStats(traffic *[]*xray.Traffic, clientTraff
 		baseURL := "http://" + net.JoinHostPort(host, port)
 		authHeader := strings.TrimSpace(doc.Server.API.AuthHeader)
 
-		if merged := m.mergeTelemtPrometheusCounters(tag, doc, clientTraffic, &clientIdx, traffic, addOnline); merged {
+		if merged := m.mergeTelemtPrometheusCounters(tag, doc, clientTraffic, &clientIdx, traffic, addOnline, poll); merged {
 			continue
 		}
 
@@ -150,7 +156,11 @@ func (m *Manager) MergeTelemtIntoNodeStats(traffic *[]*xray.Traffic, clientTraff
 		}
 
 		snapPath := filepath.Join(root, telemtOctetsSnapshotFile)
-		prev := loadOctetsSnapshot(snapPath)
+		var prev octetsSnapshot
+		if err := poll.Load(snapPath, &prev); err != nil {
+			lg.Warningf("telemt stats: load snapshot: %v", err)
+			continue
+		}
 		if prev.Users == nil {
 			prev.Users = make(map[string]uint64)
 		}
@@ -206,7 +216,7 @@ func (m *Manager) MergeTelemtIntoNodeStats(traffic *[]*xray.Traffic, clientTraff
 		}
 
 		// Persist users still in Telemt; drop removed users from snapshot.
-		if err := saveOctetsSnapshot(snapPath, next); err != nil {
+		if err := poll.Save(snapPath, next); err != nil {
 			lg.Debugf("telemt stats: %s: save snapshot: %v", tag, err)
 		}
 
@@ -272,18 +282,6 @@ func contextWithTimeout(d time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), d)
 }
 
-func loadOctetsSnapshot(path string) octetsSnapshot {
-	b, err := os.ReadFile(path)
-	if err != nil || len(b) == 0 {
-		return octetsSnapshot{}
-	}
-	var s octetsSnapshot
-	if json.Unmarshal(b, &s) != nil {
-		return octetsSnapshot{}
-	}
-	return s
-}
-
 func (m *Manager) mergeTelemtPrometheusCounters(
 	tag string,
 	doc telemtTomlRoot,
@@ -291,6 +289,7 @@ func (m *Manager) mergeTelemtPrometheusCounters(
 	clientIdx *map[string]int,
 	traffic *[]*xray.Traffic,
 	addOnline func(string),
+	poll statsnapshot.Poll,
 ) bool {
 	metricsURL := telemtMetricsURL(doc)
 	if metricsURL == "" {
@@ -310,7 +309,11 @@ func (m *Manager) mergeTelemtPrometheusCounters(
 
 	root := m.stateDirForTag(tag)
 	snapPath := filepath.Join(root, telemtPromSnapshotFile)
-	prev := loadPromOctetsSnapshot(snapPath)
+	var prev promOctetsSnapshot
+	if err := poll.Load(snapPath, &prev); err != nil {
+		lg.Warningf("telemt stats: load snapshot: %v", err)
+		return true
+	}
 	if prev.Users == nil {
 		prev.Users = make(map[string]promUserOctets)
 	}
@@ -351,7 +354,7 @@ func (m *Manager) mergeTelemtPrometheusCounters(
 			}
 		}
 	}
-	if err := savePromOctetsSnapshot(snapPath, next); err != nil {
+	if err := poll.Save(snapPath, next); err != nil {
 		lg.Debugf("telemt stats: %s: save prom snapshot: %v", tag, err)
 	}
 	// Single inbound traffic entry with the REAL tag so panel CollectNodeStats can map
@@ -477,40 +480,4 @@ func deltaCounter(cur, old uint64, had bool) uint64 {
 		return cur - old
 	}
 	return cur
-}
-
-func loadPromOctetsSnapshot(path string) promOctetsSnapshot {
-	b, err := os.ReadFile(path)
-	if err != nil || len(b) == 0 {
-		return promOctetsSnapshot{}
-	}
-	var s promOctetsSnapshot
-	if json.Unmarshal(b, &s) != nil {
-		return promOctetsSnapshot{}
-	}
-	return s
-}
-
-func savePromOctetsSnapshot(path string, s promOctetsSnapshot) error {
-	tmp := path + ".tmp"
-	b, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
-func saveOctetsSnapshot(path string, s octetsSnapshot) error {
-	tmp := path + ".tmp"
-	b, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
 }

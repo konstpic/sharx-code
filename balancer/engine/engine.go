@@ -27,11 +27,13 @@ type Manager struct {
 	dir string
 
 	mu        sync.Mutex
-	cur       spec.Spec
+	cur       spec.Spec // resolved addresses used by the running engine
+	desired   spec.Spec // original panel spec, including temporarily unresolved members
 	hash      string
 	rendered  string
 	engine    string
 	cmd       *exec.Cmd
+	exited    <-chan error
 	want      bool // the process should be running
 	lastErr   string
 	appliedAt time.Time
@@ -46,6 +48,7 @@ func New(dir string) *Manager {
 	m := &Manager{dir: dir, version: map[string]string{}, socks: newSockTracker()}
 	go m.collectLoop()
 	go m.watchHealth()
+	go m.watchDNS()
 	go m.watchSystem()
 	go m.watchLogLevel()
 	logger.SetSource("balancer")
@@ -90,63 +93,155 @@ func (m *Manager) Apply(ctx context.Context, s spec.Spec) error {
 	if err := s.Validate(); err != nil {
 		return m.fail(err)
 	}
-	panelHash := s.Hash()
-	if s.Engine == spec.EngineNginx {
-		s = resolveForNginx(s)
-		if len(s.Pools) == 0 {
-			return m.fail(errors.New("no pool has a resolvable backend"))
-		}
+	resolved := s
+	if s.Engine == spec.EngineNginx && len(s.Pools) > 0 {
+		resolved = resolveForNginx(s)
 	}
-	text, err := render.Render(s)
-	if err != nil {
-		return m.fail(err)
-	}
-	if err := os.MkdirAll(m.dir, 0o755); err != nil {
-		return m.fail(err)
-	}
+	return m.applyResolved(ctx, s, resolved, false)
+}
+
+func (m *Manager) applyResolved(ctx context.Context, desired, s spec.Spec, refresh bool) error {
+	panelHash := desired.Hash()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.rendered == text && m.engine == s.Engine && m.cmd != nil {
+	// DNS work runs outside the lock. A newer Apply or Stop wins.
+	if refresh && (!m.want || panelHash != m.hash) {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return m.failLocked(err)
+	}
+	if len(desired.Pools) > 0 && len(s.Pools) == 0 {
+		return m.failLocked(errors.New("no pool has a resolvable backend"))
+	}
+	var text string
+	if len(s.Pools) > 0 {
+		var err error
+		text, err = render.Render(s)
+		if err != nil {
+			return m.failLocked(err)
+		}
+	}
+	unchanged := m.rendered == text && m.engine == s.Engine && m.cmd != nil
+	if unchanged && m.hash == panelHash {
 		m.lastErr = ""
-		m.cur = s
-		m.hash = s.Hash()
-		logConfig.Debugf("apply: config unchanged, nothing to reload (spec %s)", panelHash[:12])
 		return nil
 	}
 
-	candidate := m.livePath(s.Engine) + ".new"
+	if err := os.MkdirAll(m.dir, 0o755); err != nil {
+		return m.failLocked(err)
+	}
+	// spec.json is the source of truth for Restore. Publish it only after
+	// activation succeeds, including when a hostname resolves to the same IP.
+	path := filepath.Join(m.dir, "spec.json")
+	data, err := json.Marshal(desired)
+	if err != nil {
+		return m.failLocked(err)
+	}
+	defer os.Remove(path + ".new")
+	if err = os.WriteFile(path+".new", data, 0o600); err != nil {
+		return m.failLocked(err)
+	}
+	commit := func() error { return os.Rename(path+".new", path) }
+	switch {
+	case len(desired.Pools) == 0:
+		if err = commit(); err == nil {
+			m.stopLocked()
+		}
+	case unchanged:
+		err = commit()
+	default:
+		err = m.activateLocked(ctx, s.Engine, text, commit)
+	}
+	if err != nil {
+		return m.failLocked(err)
+	}
+	m.engine, m.desired, m.cur, m.hash, m.rendered = s.Engine, desired, s, panelHash, text
+	m.lastErr, m.appliedAt = "", time.Now()
+	warnKeepalive(s)
+	logConfig.Infof("apply: config applied engine=%s pools=%d spec=%s %s", s.Engine, len(s.Pools), panelHash[:12], describePools(s))
+	return nil
+}
+
+func (m *Manager) activateLocked(ctx context.Context, engine, text string, commit func() error) error {
+	live := m.livePath(engine)
+	candidate := live + ".new"
+	defer os.Remove(candidate)
 	if err := os.WriteFile(candidate, []byte(text), 0o600); err != nil {
-		return m.failLocked(err)
+		return err
 	}
-	if out, err := checkConfig(ctx, s.Engine, candidate); err != nil {
-		_ = os.Remove(candidate)
-		return m.failLocked(fmt.Errorf("%s rejected the config: %v: %s", s.Engine, err, truncate(out)))
+	if out, err := checkConfig(ctx, engine, candidate); err != nil {
+		return fmt.Errorf("%s rejected the config: %v: %s", engine, err, truncate(out))
 	}
-	live := m.livePath(s.Engine)
+	// Keep the previous file available for atomic rollback, even if the
+	// engine exits and its supervisor is already waiting to restart it.
+	backup := live + ".previous"
+	if err := os.Remove(backup); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	hadLive := true
+	if err := os.Link(live, backup); os.IsNotExist(err) {
+		hadLive = false
+	} else if err != nil {
+		return err
+	}
 	if err := os.Rename(candidate, live); err != nil {
-		return m.failLocked(err)
+		_ = os.Remove(backup)
+		return err
 	}
 
-	if m.cmd != nil && m.engine != s.Engine {
+	oldEngine, oldWant := m.engine, m.want
+	switched := m.cmd != nil && oldEngine != engine
+	if switched {
 		m.stopLocked()
 	}
-	m.engine = s.Engine
-	warnKeepalive(s)
-	if m.cmd == nil {
-		if err := m.startLocked(live); err != nil {
-			return m.failLocked(err)
+	m.engine = engine
+	start := m.cmd == nil
+	var err error
+	if start {
+		err = m.startLocked(live)
+		if err == nil {
+			// Start only confirms exec. Catch immediate startup failures
+			// (e.g. a bind error) before committing a new restart target.
+			select {
+			case exit := <-m.exited:
+				m.cmd, m.exited = nil, nil
+				err = fmt.Errorf("%s exited during startup: %v", engine, exit)
+			case <-time.After(200 * time.Millisecond):
+			}
 		}
-	} else if err := m.reloadLocked(); err != nil {
-		return m.failLocked(err)
+	} else {
+		err = m.reloadLocked()
 	}
-
-	m.cur, m.hash, m.rendered = s, s.Hash(), text
-	m.lastErr, m.appliedAt = "", time.Now()
-	logConfig.Infof("apply: config applied engine=%s pools=%d spec=%s %s", s.Engine, len(s.Pools), panelHash[:12], describePools(s))
-	if b, err := json.Marshal(s); err == nil {
-		_ = os.WriteFile(filepath.Join(m.dir, "spec.json"), b, 0o600)
+	activated := err == nil
+	if activated {
+		err = commit()
 	}
-	return nil
+	if err == nil {
+		_ = os.Remove(backup)
+		return nil
+	}
+	if start && activated {
+		m.stopLocked()
+	}
+	m.engine, m.want = oldEngine, oldWant
+	var rollback error
+	if hadLive {
+		rollback = os.Rename(backup, live)
+	} else {
+		rollback = os.Remove(live)
+	}
+	if rollback != nil && engine == oldEngine {
+		m.want = false // never let the supervisor launch a rejected file
+	} else if switched && oldWant {
+		rollback = errors.Join(rollback, m.startLocked(m.livePath(oldEngine)))
+	} else if activated && !start {
+		rollback = errors.Join(rollback, m.reloadLocked())
+	}
+	if rollback != nil {
+		return errors.Join(err, fmt.Errorf("engine rollback failed: %w", rollback))
+	}
+	return err
 }
 
 func (m *Manager) fail(err error) error {
@@ -158,7 +253,7 @@ func (m *Manager) fail(err error) error {
 func (m *Manager) failLocked(err error) error {
 	m.lastErr = err.Error()
 	m.cnt.applyErrors.Add(1)
-	logConfig.Errorf("apply failed, the previous config keeps running: %v", err)
+	logConfig.Errorf("apply failed: %v", err)
 	return err
 }
 
@@ -198,22 +293,24 @@ func (m *Manager) startLocked(live string) error {
 		finish()
 		return err
 	}
-	m.cmd, m.want = cmd, true
+	exited := make(chan error, 1)
+	m.cmd, m.want, m.exited = cmd, true, exited
 	logEngine.Infof("%s started pid=%d", m.engine, cmd.Process.Pid)
-	go m.supervise(cmd, live, finish)
+	go m.supervise(cmd, live, finish, exited)
 	return nil
 }
 
 // supervise restarts the engine if it exits while it should be running.
-func (m *Manager) supervise(cmd *exec.Cmd, live string, finish func()) {
+func (m *Manager) supervise(cmd *exec.Cmd, live string, finish func(), exited chan<- error) {
 	err := cmd.Wait()
+	exited <- err // startup and shutdown waiters hold m.mu
 	finish()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cmd != cmd {
 		return // replaced or stopped on purpose
 	}
-	m.cmd = nil
+	m.cmd, m.exited = nil, nil
 	if !m.want {
 		return
 	}
@@ -223,7 +320,7 @@ func (m *Manager) supervise(cmd *exec.Cmd, live string, finish func()) {
 		time.Sleep(2 * time.Second)
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if m.want && m.cmd == nil {
+		if m.want && m.cmd == nil && live == m.livePath(m.engine) {
 			if err := m.startLocked(live); err != nil {
 				m.lastErr = err.Error()
 			}
@@ -246,10 +343,17 @@ func (m *Manager) reloadLocked() error {
 
 func (m *Manager) stopLocked() {
 	m.want = false
-	cmd := m.cmd
-	m.cmd = nil
+	cmd, exited := m.cmd, m.exited
+	m.cmd, m.exited = nil, nil
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
+		// Give the old engine time to release the port before a switch.
+		if exited != nil {
+			select {
+			case <-exited:
+			case <-time.After(2 * time.Second):
+			}
+		}
 	}
 }
 
