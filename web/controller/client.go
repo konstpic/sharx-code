@@ -886,6 +886,11 @@ func (a *ClientController) resetClientTraffic(c *gin.Context) {
 func (a *ClientController) delDepletedClients(c *gin.Context) {
 	user := dataUser(c)
 	count, needRestart, err := a.clientService.DelDepletedClients(user.Id)
+	// Other inbounds may still require a restart after a partial rebuild failure.
+	if needRestart {
+		a.xrayService.RestartXrayAsync(false)
+	}
+
 	if err != nil {
 		logger.Errorf("Failed to delete depleted clients: %v", err)
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
@@ -894,12 +899,6 @@ func (a *ClientController) delDepletedClients(c *gin.Context) {
 
 	if count > 0 {
 		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.delDepletedClientsSuccess"), nil)
-		if needRestart {
-			// In multi-node mode, this will send config to nodes immediately
-			// In single mode, this will restart local Xray
-			// Restart asynchronously to avoid blocking the response
-			a.xrayService.RestartXrayAsync(false)
-		}
 	} else {
 		jsonMsg(c, "No depleted clients found", nil)
 	}
@@ -1028,16 +1027,17 @@ func (a *ClientController) bulkDelete(c *gin.Context) {
 		return
 	}
 	needRestart, err := a.clientService.BulkDelete(user.Id, req.ClientIds)
+	// Other inbounds may still require a restart after a partial rebuild failure.
+	if needRestart {
+		a.xrayService.RestartXrayAsync(false)
+	}
+
 	if err != nil {
 		logger.Errorf("Failed to delete clients: %v", err)
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	jsonMsg(c, "Clients deleted successfully", nil)
-	if needRestart {
-		// Restart asynchronously to avoid blocking the response
-		a.xrayService.RestartXrayAsync(false)
-	}
 }
 
 // bulkEnable enables or disables selected clients.

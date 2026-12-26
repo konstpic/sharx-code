@@ -304,16 +304,17 @@ func (a *ClientGroupController) bulkDelete(c *gin.Context) {
 		clientIds[i] = client.Id
 	}
 	needRestart, err := a.clientService.BulkDelete(user.Id, clientIds)
+	// Other inbounds may still require a restart after a partial rebuild failure.
+	if needRestart {
+		a.xrayService.RestartXrayAsync(false)
+	}
+
 	if err != nil {
 		logger.Errorf("Failed to delete clients in group: %v", err)
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
 	jsonMsg(c, "Clients deleted successfully", nil)
-	if needRestart {
-		// Restart asynchronously to avoid blocking the response
-		a.xrayService.RestartXrayAsync(false)
-	}
 }
 
 // bulkEnable enables or disables all clients in a group.
