@@ -5,6 +5,7 @@ import { Network, Activity, Route, Database } from "lucide-react";
 import { Surface } from "@/components/panel";
 import { Button, Input, PillTag, SelectNative } from "@/components/ui";
 import {
+  QUIC_MIN_MESH_MTU,
   freshAgent,
   linkMetric,
   meshEdges,
@@ -634,7 +635,12 @@ ${online ? tr("online", "Agent online") : tr("unknown", "No fresh data")}${membe
             <tbody className="divide-y divide-[var(--border)]">
               {names
                 .filter((n) => nodes[n].role === "exit")
-                .map((n) => (
+                .map((n) => {
+                  // An active relay shows the MTU of its path towards the entries.
+                  const relay = view.relays?.[n]?.mtu != null
+                    ? view.relays[n]
+                    : undefined;
+                  return (
                   <tr key={n}>
                     <td className={td}>
                       <div className="font-medium">{label(n)}</div>
@@ -679,6 +685,33 @@ ${online ? tr("online", "Agent online") : tr("unknown", "No fresh data")}${membe
                           {reasonLabel(view.relays[n].reason!)}
                         </p>
                       )}
+                      {relay && (relay.mtu ?? 0) > 0 && (
+                        <p className="mt-2 max-w-60 font-mono text-xs text-[var(--fg-muted)]">
+                          {tr("mtuPath", "Path MTU")} {relay.mtu}
+                          {!relay.mtu_known &&
+                            (relay.mtu_stale?.length ? (
+                              <>
+                                {` · ${tr("mtuStale", "partly assumed 1280: no fresh data from")} `}
+                                {relay.mtu_stale.map(label).join(", ")}
+                              </>
+                            ) : (
+                              ` · ${tr("mtuAssumed", "partly assumed 1280: an agent image without the MTU settings")}`
+                            ))}
+                        </p>
+                      )}
+                      {relay?.mtu_warning && (
+                        <p
+                          role="alert"
+                          className="mt-2 max-w-80 text-xs text-amber-700 dark:text-amber-400"
+                        >
+                          {t("pages.mesh.mtuWarning", {
+                            mtu: relay.mtu,
+                            min: QUIC_MIN_MESH_MTU,
+                            defaultValue:
+                              "WG path MTU {{mtu}} < {{min}}: the QUIC/UDP relay (Hysteria2) of this exit does not work with Xray ≤ 26.11.9; Xray ≥ 26.12.22 connects, but adds ≈200 ms per connection. Enable auto MTU or set MTU ≥ {{min}}.",
+                          })}
+                        </p>
+                      )}
                     </td>
                     <td className={td}>
                       <SelectNative
@@ -703,7 +736,8 @@ ${online ? tr("online", "Agent online") : tr("unknown", "No fresh data")}${membe
                       </SelectNative>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
             </tbody>
           </table>
         </div>

@@ -42,6 +42,13 @@ type Setup struct {
 	CA      string                   `json:"ca"`
 	Cert    string                   `json:"cert"`
 	Key     string                   `json:"key"`
+	// MTU and MTUAuto seed the WireGuard MTU into config.json so a restart
+	// comes up with the right value before etcd is reachable and after the
+	// etcd key is deleted. Panels that predate the MTU settings omit both:
+	// configure then writes the default 1280/false into config.json, while
+	// the live value in etcd is left untouched.
+	MTU     int  `json:"mtu,omitempty"`
+	MTUAuto bool `json:"mtu_auto,omitempty"`
 }
 type EtcdStart struct {
 	Cluster string `json:"cluster"`
@@ -258,6 +265,9 @@ func (s *Service) configure(ctx context.Context, q Setup) error {
 	if e := validateTLS(q.CA, q.Cert, q.Key, ""); e != nil {
 		return e
 	}
+	if q.MTU != 0 && !protocol.ValidMTU(q.MTU) {
+		return errors.New("invalid mesh MTU")
+	}
 	pub, e := s.identity(ctx)
 	if e != nil {
 		return e
@@ -277,7 +287,7 @@ func (s *Service) configure(ctx context.Context, q Setup) error {
 	if e = agent.Atomic(s.path("nodes.json"), q.Nodes); e != nil {
 		return e
 	}
-	cfg := agent.Config{Name: q.Name, Overlay: q.Overlay, KeyFile: s.path("wireguard.key"), NodesFile: s.path("nodes.json"), Etcd: q.Etcd, TLS: agent.TLSFiles{CA: s.path("ca.crt"), Cert: s.path("client.crt"), Key: s.path("client.key")}}
+	cfg := agent.Config{Name: q.Name, Overlay: q.Overlay, KeyFile: s.path("wireguard.key"), NodesFile: s.path("nodes.json"), Etcd: q.Etcd, MTU: protocol.ClampMTU(q.MTU), MTUAuto: q.MTUAuto && q.MTU != 0, TLS: agent.TLSFiles{CA: s.path("ca.crt"), Cert: s.path("client.crt"), Key: s.path("client.key")}}
 	if e = agent.Atomic(s.path("config.json"), cfg); e != nil {
 		return e
 	}
