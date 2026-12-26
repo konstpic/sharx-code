@@ -37,6 +37,7 @@ func (c *Controller) cycle() {
 	if e != nil {
 		return
 	}
+	c.mtuSynced(c.publishMTUSettings(c.ctx, s, kv[protocol.SettingsKey]))
 	c.observations = map[string]protocol.Observation{}
 	c.routes = map[string]map[string]string{}
 	for k, v := range kv {
@@ -93,6 +94,7 @@ func (c *Controller) cycle() {
 	if e = c.reconcileRelays(); e != nil {
 		c.event("Релей: " + e.Error())
 	}
+	c.loadRelayHosts()
 	if e = c.reconcileBalancer(); e != nil {
 		c.balancerError = e.Error()
 	} else {

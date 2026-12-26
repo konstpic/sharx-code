@@ -10,6 +10,10 @@ import {
   relayNodeId,
   sameScope,
   scopeLabel,
+  nodeMTULabel,
+  nodeMTURange,
+  meshSettingsMTU,
+  QUIC_MIN_MESH_MTU,
   toggleScope,
   type MeshView,
   type RelayInboundOption,
@@ -200,5 +204,46 @@ describe("relay scope helpers", () => {
     expect(scopeLabel([42], "Все")).toBe("#42");
     expect(scopeLabel([47, 42], "Все")).toBe("#42, #47");
     expect(scopeLabel([50, 42, 47], "Все")).toBe("#42, #47 +1");
+  });
+});
+
+describe("mesh WireGuard MTU", () => {
+  it("keeps the QUIC threshold at the measured 1308", () => {
+    expect(QUIC_MIN_MESH_MTU).toBe(1308);
+  });
+  it("shows one value for equal links and a range for auto mode", () => {
+    expect(nodeMTULabel({ mtu_min: 1420, mtu_max: 1420 })).toBe("1420");
+    expect(nodeMTULabel({ mtu_min: 1280, mtu_max: 1420 })).toBe(
+      "1280–1420",
+    );
+    expect(nodeMTURange({ mtu_min: 1280, mtu_max: 1420 })).toEqual([1280, 1420]);
+  });
+  it("reports nothing for agents that predate the setting", () => {
+    // What the controller publishes for an agent image without the MTU settings.
+    expect(nodeMTULabel({ mtu_min: null, mtu_max: null })).toBeNull();
+    expect(nodeMTULabel({})).toBeNull();
+    // An agent without a single peer: reported, but no link to show.
+    expect(nodeMTULabel({ mtu_min: null, mtu_max: null })).toBeNull();
+    expect(nodeMTULabel({ mtu_min: 0, mtu_max: 0 })).toBeNull();
+    expect(nodeMTULabel(undefined)).toBeNull();
+  });
+  it("sends a valid manual MTU, or none once auto mode leaves it out", () => {
+    expect(
+      meshSettingsMTU({ interval: 30, mtu: 1360, mtu_auto: false }),
+    ).toEqual({ interval: 30, mtu: 1360, mtu_auto: false });
+    // The value behind the disabled input is out of range: the stored one is kept.
+    expect(
+      meshSettingsMTU({ interval: 30, mtu: 9999, mtu_auto: true }),
+    ).toEqual({ interval: 30, mtu_auto: true });
+    expect(meshSettingsMTU({ interval: 30, mtu: 0, mtu_auto: true })).toEqual(
+      { interval: 30, mtu_auto: true },
+    );
+    expect(
+      meshSettingsMTU({ interval: 30, mtu: 1308, mtu_auto: true }),
+    ).toEqual({ interval: 30, mtu: 1308, mtu_auto: true });
+    // Manual mode keeps the refusal: the value is what the agents get.
+    expect(
+      meshSettingsMTU({ interval: 30, mtu: 9999, mtu_auto: false }),
+    ).toEqual({ interval: 30, mtu: 9999, mtu_auto: false });
   });
 });

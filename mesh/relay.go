@@ -27,6 +27,9 @@ type Host struct {
 	Enabled     bool     `json:"enabled"`
 	Eligible    bool     `json:"mesh_eligible"`
 	InboundID   int      `json:"inbound_id,omitempty"`
+	// UDP marks a host whose inbound is carried over UDP/QUIC datagrams; the
+	// relay MTU warning depends on it.
+	UDP bool `json:"udp,omitempty"`
 	// SubscriptionSNI is the SNI override of the subscription link. Empty
 	// means the link falls back to the host address.
 	SubscriptionSNI string `json:"subscription_sni,omitempty"`

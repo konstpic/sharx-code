@@ -35,6 +35,12 @@ export type MeshView = {
       etcd?: boolean;
       leader?: boolean;
       relay?: boolean;
+      /** Live WireGuard MTU of this node's links: the smallest and the largest among its peers. */
+      mtu_min?: number | null;
+      mtu_max?: number | null;
+      /** false: the agent image predates the MTU settings; null: no report. */
+      mtu_reported?: boolean | null;
+      mtu_error?: Record<string, string> | null;
     }[];
   };
   overlay?: {
@@ -62,6 +68,28 @@ export type MeshView = {
       reason?: string;
       /** Inbound IDs relayed for this exit; null/empty means all. */
       scope?: number[] | null;
+      /** Smallest MTU on the way from this exit to every entry. */
+      mtu?: number;
+      mtu_known?: boolean;
+      mtu_low?: boolean;
+      /** mtu_low and a relayed inbound carried over UDP/QUIC. */
+      mtu_quic?: boolean;
+      /** Set when the QUIC warning is due: mtu_quic, or a low path whose inbounds could not be looked up. */
+      mtu_warning?: string;
+      /** Agents of the path that are not heard of at all: the assumed 1280 is stale data, not an old image. */
+      mtu_stale?: string[];
+    }
+  >;
+  /** Per exit: the path MTU and the links nobody reported (counted as 1280). */
+  relay_mtu?: Record<
+    string,
+    {
+      mtu: number;
+      known: boolean;
+      unknown?: string[];
+      low: boolean;
+      /** null: the inbounds could not be looked up, so the transport is unknown. */
+      udp: boolean | null;
     }
   >;
   relay_modes?: Record<string, string>;
@@ -173,6 +201,59 @@ export function meshTransits(view: MeshView, now: number) {
 export function linkMetric(link?: MeshLink, unit = "ms", locale = "en") {
   if (!link) return "—";
   return `${link.rtt == null ? "—" : `${link.rtt.toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${unit}`} · ${link.loss == null ? "—" : `${Math.round(link.loss * 100)}%`}`;
+}
+
+/** WireGuard MTU that still carries the first QUIC packet (Hysteria2) a server sends. */
+export const QUIC_MIN_MESH_MTU = 1308;
+
+/** Range of the WireGuard MTU the mesh settings accept. */
+export const MESH_MTU_MIN = 1280;
+export const MESH_MTU_MAX = 1420;
+
+/** A manual MTU the mesh API accepts as it is. */
+export function validMeshMTU(value: number): boolean {
+  return (
+    Number.isInteger(value) && value >= MESH_MTU_MIN && value <= MESH_MTU_MAX
+  );
+}
+
+/**
+ * The MTU field of a mesh settings request. In auto mode the manual value
+ * never reaches the agents, so one left out of range must not get the save
+ * refused behind a disabled input: it is left out, and the stored value is kept.
+ */
+export function meshSettingsMTU<T extends { mtu?: number; mtu_auto?: boolean }>(
+  settings: T,
+): Omit<T, "mtu"> & { mtu?: number } {
+  const { mtu, ...rest } = settings;
+  return settings.mtu_auto && !validMeshMTU(mtu ?? 0)
+    ? rest
+    : { ...rest, mtu };
+}
+
+type NodeMTU = { mtu_min?: number | null; mtu_max?: number | null } | null;
+
+/** Smallest and largest MTU among the links a node reports; null when it reports none. */
+export function nodeMTURange(node?: NodeMTU): [number, number] | null {
+  const lo = node?.mtu_min,
+    hi = node?.mtu_max;
+  if (
+    typeof lo !== "number" ||
+    typeof hi !== "number" ||
+    !Number.isInteger(lo) ||
+    !Number.isInteger(hi) ||
+    lo <= 0 ||
+    hi <= 0
+  )
+    return null;
+  return [lo, hi];
+}
+
+/** One MTU per link of a node, or "min–max" when auto mode gave them different values. */
+export function nodeMTULabel(node?: NodeMTU): string | null {
+  const range = nodeMTURange(node);
+  if (!range) return null;
+  return range[0] === range[1] ? String(range[0]) : `${range[0]}–${range[1]}`;
 }
 
 /** Remna-style radial topology: entries at left, exits on an arc; one role uses a full ring. */

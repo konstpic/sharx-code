@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/konstpic/sharx-code/v2/balancer/spec"
 	"github.com/konstpic/sharx-code/v2/database"
 	"github.com/konstpic/sharx-code/v2/database/model"
 	"github.com/konstpic/sharx-code/v2/mesh"
@@ -36,6 +37,31 @@ type MeshSettings struct {
 	Probes       []mesh.ProbeTarget `json:"probes,omitempty"`
 	BalancerUUID string             `json:"balancer_uuid"`
 	Interval     int                `json:"interval"`
+	// MTU is the WireGuard MTU of the mesh links (1280..1420, unset = 1280);
+	// with MTUAuto every link derives its own value from its underlay.
+	MTU     int  `json:"mtu"`
+	MTUAuto bool `json:"mtu_auto"`
+	// MTUSet and MTUAutoSet report whether the request carried the field. A
+	// client that predates the MTU settings omits both, and a save from it
+	// keeps the stored values (as it does for Probes).
+	MTUSet     bool `json:"-"`
+	MTUAutoSet bool `json:"-"`
+}
+
+// UnmarshalJSON decodes over the current values and records which MTU fields
+// the request carried.
+func (c *MeshSettings) UnmarshalJSON(b []byte) error {
+	type plain MeshSettings // no method set: does not recurse here
+	if e := json.Unmarshal(b, (*plain)(c)); e != nil {
+		return e
+	}
+	var fields map[string]json.RawMessage
+	if e := json.Unmarshal(b, &fields); e != nil {
+		return e
+	}
+	_, c.MTUSet = fields["mtu"]
+	_, c.MTUAutoSet = fields["mtu_auto"]
+	return nil
 }
 
 // enrolledEntry mirrors a row in mesh/enrolled.json. The Mesh controller
@@ -589,6 +615,7 @@ func MeshConfig() (MeshSettings, error) {
 	var c MeshSettings
 	c.Interval = 30
 	c.ProbePorts = []int{}
+	c.MTU = protocol.MTUDefault
 	b, e := os.ReadFile(filepath.Join(meshDirectory(), "settings.json"))
 	if errors.Is(e, os.ErrNotExist) {
 		return c, nil
@@ -596,8 +623,12 @@ func MeshConfig() (MeshSettings, error) {
 	if e != nil {
 		return c, e
 	}
-	e = json.Unmarshal(b, &c)
-	return c, e
+	if e = json.Unmarshal(b, &c); e != nil {
+		return c, e
+	}
+	// settings.json written before the MTU settings carries no MTU.
+	c.MTU = protocol.ClampMTU(c.MTU)
+	return c, nil
 }
 func ValidateMeshSettings(c MeshSettings) error {
 	if c.Interval < 15 || c.Interval > 300 {
@@ -608,6 +639,9 @@ func ValidateMeshSettings(c MeshSettings) error {
 	}
 	if c.RelayAddress != "" && net.ParseIP(c.RelayAddress) == nil && !meshDNS.MatchString(c.RelayAddress) {
 		return errors.New("адрес релея должен быть IP или именем хоста без URL/порта")
+	}
+	if c.MTU != 0 && !protocol.ValidMTU(c.MTU) {
+		return errors.New("MTU WireGuard должен быть от 1280 до 1420")
 	}
 	if len(c.ProbePorts) > 8 {
 		return errors.New("не больше восьми портов для проверок")
@@ -650,12 +684,24 @@ func saveMeshConfigLocked(c MeshSettings) error {
 	if !meshMulti() {
 		return errors.New("mesh доступен только в multi-node режиме")
 	}
-	if e := ValidateMeshSettings(c); e != nil {
-		return e
-	}
 	// Do not change relay destinations underneath a durable in-flight/saved restore plan.
 	old, e := MeshConfig()
 	if e != nil {
+		return e
+	}
+	// A request that predates the MTU settings omits both fields: keep the
+	// stored values instead of resetting every link to 1280. A field that is
+	// present must be valid; nothing is clamped silently.
+	if !c.MTUSet && c.MTU == 0 {
+		c.MTU = old.MTU
+	}
+	if !c.MTUAutoSet && !c.MTUAuto {
+		c.MTUAuto = old.MTUAuto
+	}
+	if !protocol.ValidMTU(c.MTU) {
+		return errors.New("MTU WireGuard должен быть от 1280 до 1420")
+	}
+	if e := ValidateMeshSettings(c); e != nil {
 		return e
 	}
 	// The stock web UI does not know about per-node probes yet; a save from it
@@ -781,6 +827,9 @@ type meshHost struct {
 	Nodes           []string `json:"nodes"`
 	Enabled         bool     `json:"enabled"`
 	Eligible        bool     `json:"mesh_eligible"`
+	// UDP: the inbound is carried over UDP/QUIC datagrams (the mesh relay
+	// MTU warning depends on it).
+	UDP bool `json:"udp,omitempty"`
 }
 
 func meshHosts(db *gorm.DB) ([]meshHost, error) {
@@ -809,11 +858,32 @@ func meshHosts(db *gorm.DB) ([]meshHost, error) {
 	for _, r := range rows {
 		ownPublished[[2]int{r.InboundId, r.NodeId}] = r.PublishedPort
 	}
+	// Load every inbound referenced by the hosts in one query: this runs in
+	// the controller cycle (mesh "hosts" bridge), so per-host lookups here are
+	// an N+1 that grows with the number of placement hosts.
+	inboundIDs := make([]int, 0, len(hosts))
+	seenInbound := map[int]bool{}
+	for _, h := range hosts {
+		if h.InboundId != nil && !seenInbound[*h.InboundId] {
+			seenInbound[*h.InboundId] = true
+			inboundIDs = append(inboundIDs, *h.InboundId)
+		}
+	}
+	inbounds := map[int]model.Inbound{}
+	if len(inboundIDs) > 0 {
+		var list []model.Inbound
+		if e := db.Where("id IN ?", inboundIDs).Find(&list).Error; e != nil {
+			return nil, e
+		}
+		for _, ib := range list {
+			inbounds[ib.Id] = ib
+		}
+	}
 	out := []meshHost{}
 	for _, h := range hosts {
-		var ib model.Inbound
-		if e := db.First(&ib, *h.InboundId).Error; e != nil {
-			return nil, e
+		ib, ok := inbounds[*h.InboundId]
+		if !ok {
+			return nil, gorm.ErrRecordNotFound
 		}
 		port := h.Port
 		if port == 0 {
@@ -835,6 +905,7 @@ func meshHosts(db *gorm.DB) ([]meshHost, error) {
 			Nodes:           []string{fmt.Sprint("node-", *h.NodeId)},
 			Enabled:         h.Enable,
 			Eligible:        eligible,
+			UDP:             PoolTransport(ib.Protocol, ib.StreamSettings) == spec.ProtoUDP,
 		})
 	}
 	return out, nil

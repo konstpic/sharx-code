@@ -42,6 +42,10 @@ type Settings struct {
 	Probes       []ProbeTarget `json:"probes,omitempty"`
 	Balancer     string        `json:"balancer_uuid"`
 	Interval     int           `json:"interval"`
+	// MTU is the WireGuard MTU of the mesh links (1280..1420, unset = 1280);
+	// with MTUAuto every link derives its own value from its underlay.
+	MTU     int  `json:"mtu"`
+	MTUAuto bool `json:"mtu_auto"`
 }
 type Member struct {
 	Name      string `json:"name"`
@@ -101,24 +105,32 @@ type ExitHealth struct {
 	WG     Health
 }
 type Controller struct {
-	dir           string
-	ctx           context.Context
-	cancel        context.CancelFunc
-	bridge        Bridge
-	signer        ssh.Signer
-	ca            *x509.Certificate
-	caKey         any
-	caPEM         []byte
-	settings      Settings
-	enrolled      map[string]Enrolled
-	members       []Member
-	flags         Flags
-	ports         map[string]int
-	relays        map[string]*RelayState
-	operation     *MembershipOperation
-	retiring      map[string]retirement
-	observations  map[string]protocol.Observation
-	routes        map[string]map[string]string
+	dir          string
+	ctx          context.Context
+	cancel       context.CancelFunc
+	bridge       Bridge
+	signer       ssh.Signer
+	ca           *x509.Certificate
+	caKey        any
+	caPEM        []byte
+	settings     Settings
+	enrolled     map[string]Enrolled
+	members      []Member
+	flags        Flags
+	ports        map[string]int
+	relays       map[string]*RelayState
+	operation    *MembershipOperation
+	retiring     map[string]retirement
+	observations map[string]protocol.Observation
+	routes       map[string]map[string]string
+	// relayHosts are the placement hosts of active relays: the inbound
+	// transport behind the relay MTU warning. relayHostsOK stays false until
+	// a lookup succeeds, so a failed one means "unknown", never "no UDP".
+	relayHosts   []Host
+	relayHostsOK bool
+	// mtuSyncError is the failure to mirror the MTU settings into etcd that
+	// the journal already carries; an unchanged one is not repeated.
+	mtuSyncError  string
 	matrix        map[string]map[string]map[string]agent.PathResult
 	targets       map[string]map[string]map[string]agent.PathResult
 	health        map[string]*ExitHealth
@@ -195,6 +207,7 @@ func NewController(ctx context.Context, dir string, bridge Bridge) (*Controller,
 	if e := readJSON(filepath.Join(dir, "settings.json"), &c.settings); e != nil {
 		return fail(e)
 	}
+	c.settings.MTU = protocol.ClampMTU(c.settings.MTU)
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return fail(e)
 	}
@@ -367,15 +380,24 @@ func (c *Controller) publish() {
 	top := []any{}
 	inventory := map[string]any{}
 	relay := map[string]any{}
+	relayMTU := map[string]any{}
 	modes := map[string]string{}
 	exits := map[string]any{}
 	obs := protocol.Graph{}
 	routes := map[string]map[string]string{}
 	for n, d := range c.enrolled {
-		var age any
+		var age, mtuMin, mtuMax, mtuError any
+		// mtuReported separates an agent that predates the MTU settings (false)
+		// from one that has not been heard of at all (null). An agent without
+		// a single peer reports an empty map, which still counts as reported.
+		var mtuReported any
 		if o, ok := c.observations[n]; ok {
 			age = time.Now().Unix() - o.TS
 			obs[n] = o.Links
+			// Only the range leaves the controller: the status is polled every
+			// few seconds, and a per-peer map of every node would dominate it.
+			mtuMin, mtuMax = mtuRange(o.MTU)
+			mtuError, mtuReported = o.MTUErrors, o.MTU != nil
 		}
 		routes[n] = c.routes[n]
 		inventory[n] = map[string]any{"host": d.Host, "overlay": d.Overlay, "role": d.Role, "rw_node": d.Node, "transport": d.Transport}
@@ -390,7 +412,7 @@ func (c *Controller) publish() {
 		if state := c.relays[n]; state != nil {
 			relayOn = state.On
 		}
-		top = append(top, map[string]any{"name": n, "role": d.Role, "underlay": d.Host, "overlay": d.Overlay, "agent_age": age, "etcd": isMember, "leader": leader == n, "relay": relayOn})
+		top = append(top, map[string]any{"name": n, "role": d.Role, "underlay": d.Host, "overlay": d.Overlay, "agent_age": age, "etcd": isMember, "leader": leader == n, "relay": relayOn, "mtu_min": mtuMin, "mtu_max": mtuMax, "mtu_reported": mtuReported, "mtu_error": mtuError})
 		if d.Role == "exit" {
 			mode := c.flags.Modes[n]
 			if mode == "" {
@@ -412,13 +434,37 @@ func (c *Controller) publish() {
 				}
 			}
 		}
-		relay[n] = map[string]any{"hostIds": hostIDs, "on": s.On, "pending": s.Operation != nil, "hosts": len(s.Saved), "reason": s.Reason, "since": s.Since, "scope": s.Scope}
+		view := map[string]any{"hostIds": hostIDs, "on": s.On, "pending": s.Operation != nil, "hosts": len(s.Saved), "reason": s.Reason, "since": s.Since, "scope": s.Scope}
+		relay[n] = view
+		// MTU of the path towards every entry, with a warning when it cannot
+		// carry the first QUIC packet of a relayed UDP/QUIC inbound.
+		if relayActive(s) {
+			mtu, unknown := c.relayPathMTU(n)
+			udp, udpKnown := c.relayUDP(s, c.enrolled[n].Node)
+			low := mtu > 0 && mtu < protocol.QUICMinMTU
+			view["mtu"], view["mtu_known"], view["mtu_low"], view["mtu_quic"] = mtu, len(unknown) == 0, low, low && udp
+			// Inbounds that could not be looked up do not hide the warning:
+			// it is advisory, and a false alarm costs less than a missed one.
+			if w := RelayMTUWarning(mtu, udp || !udpKnown); w != "" {
+				view["mtu_warning"] = w
+			}
+			// Who is behind an assumed 1280: an agent that is not heard of
+			// at all (stale data) is named; the others report, but no MTU.
+			if stale := c.staleMTUNodes(unknown); len(stale) > 0 {
+				view["mtu_stale"] = stale
+			}
+			path := map[string]any{"mtu": mtu, "known": len(unknown) == 0, "unknown": unknown, "low": low, "udp": nil}
+			if udpKnown {
+				path["udp"] = udp
+			}
+			relayMTU[n] = path
+		}
 	}
 	_, bootstrapErr := os.Stat(filepath.Join(c.dir, "bootstrap.json"))
 	sort.Slice(top, func(i, j int) bool {
 		return top[i].(map[string]any)["name"].(string) < top[j].(map[string]any)["name"].(string)
 	})
-	view := map[string]any{"snapshot_at": time.Now().Unix(), "settings": c.settings, "implementation": "go", "enrolled": inventory, "inventory": inventory, "quorum": quorum, "etcd_mtls": true, "topology": map[string]any{"nodes": top}, "overlay": map[string]any{"nodes": c.seed(), "obs": obs, "route": routes, "etcd_up": c.storeHealthy()}, "relay_modes": modes, "relays": relay, "auto_relay": c.flags.AutoRelay, "auto_balancer": c.flags.AutoBalancer, "auto_ip_update": c.flags.AutoIP, "pinned_disabled": c.flags.Pinned, "exits": exits, "events": c.events, "cycles": c.cycles, "last_cycle": c.lastCycle, "probe_matrix": c.matrix, "probe_targets": c.targetView(), "balancer_error": c.balancerError, "bootstrap_pending": bootstrapErr == nil, "etcd_operation": c.operation}
+	view := map[string]any{"snapshot_at": time.Now().Unix(), "settings": c.settings, "implementation": "go", "enrolled": inventory, "inventory": inventory, "quorum": quorum, "etcd_mtls": true, "topology": map[string]any{"nodes": top}, "overlay": map[string]any{"nodes": c.seed(), "obs": obs, "route": routes, "etcd_up": c.storeHealthy()}, "relay_modes": modes, "relays": relay, "relay_mtu": relayMTU, "auto_relay": c.flags.AutoRelay, "auto_balancer": c.flags.AutoBalancer, "auto_ip_update": c.flags.AutoIP, "pinned_disabled": c.flags.Pinned, "exits": exits, "events": c.events, "cycles": c.cycles, "last_cycle": c.lastCycle, "probe_matrix": c.matrix, "probe_targets": c.targetView(), "balancer_error": c.balancerError, "bootstrap_pending": bootstrapErr == nil, "etcd_operation": c.operation}
 	b, _ := json.Marshal(view)
 	c.view.Store(b)
 }
@@ -711,7 +757,7 @@ func (c *Controller) installAgent(name string) error {
 	for _, m := range c.members {
 		eps = append(eps, m.ClientURL)
 	}
-	cfg := agent.Config{Name: name, Overlay: d.Overlay, KeyFile: "/etc/wireguard/sharx-mesh.key", NodesFile: "/etc/sharx-mesh/nodes.json", Etcd: eps, TLS: agent.TLSFiles{CA: "/etc/sharx-mesh/tls/ca.crt", Cert: "/etc/sharx-mesh/tls/client.crt", Key: "/etc/sharx-mesh/tls/client.key"}}
+	cfg := agent.Config{Name: name, Overlay: d.Overlay, KeyFile: "/etc/wireguard/sharx-mesh.key", NodesFile: "/etc/sharx-mesh/nodes.json", Etcd: eps, MTU: c.settings.MTU, MTUAuto: c.settings.MTUAuto, TLS: agent.TLSFiles{CA: "/etc/sharx-mesh/tls/ca.crt", Cert: "/etc/sharx-mesh/tls/client.crt", Key: "/etc/sharx-mesh/tls/client.key"}}
 	b, _ := json.Marshal(cfg)
 	if e = c.put(name, "/etc/sharx-mesh/config.json", b, "600"); e != nil {
 		return e
@@ -810,7 +856,17 @@ func (c *Controller) publishRegistry() error {
 	if e = s.Put(c.ctx, protocol.Prefix+"registry", c.seed(), 0); e != nil {
 		return e
 	}
-	return s.Put(c.ctx, protocol.Prefix+"control/etcd", map[string]any{"members": c.members}, 0)
+	// The agents learn the etcd member list from this key. A bootstrap only
+	// caches the list locally and membership changes are rare, so without
+	// this write a lost key never comes back.
+	if e = s.Put(c.ctx, protocol.Prefix+"control/etcd", map[string]any{"members": c.members}, 0); e != nil {
+		return e
+	}
+	// The MTU settings are a mirror: enroll, relay and membership flows must
+	// not fail because it could not be written. It comes last, so the keys
+	// above never depend on it.
+	c.mtuSynced(c.syncMTUSettings(c.ctx, s))
+	return nil
 }
 func (c *Controller) storeHealthy() bool {
 	if c.quorum == nil {

@@ -51,8 +51,14 @@ func NewMeshController(g *gin.RouterGroup) {
 			jsonMsg(c, "Неверные настройки mesh", e)
 			return
 		}
-		e := service.SaveMeshConfig(settings)
-		jsonObj(c, settings, e)
+		if e := service.SaveMeshConfig(settings); e != nil {
+			jsonObj(c, settings, e)
+			return
+		}
+		// The stored settings, not the request: a field the request left out
+		// inherits the stored value, and the client must see what now applies.
+		saved, e := service.MeshConfig()
+		jsonObj(c, saved, e)
 	})
 	g.POST("/ssh-hostkey", func(c *gin.Context) {
 		var q struct {
