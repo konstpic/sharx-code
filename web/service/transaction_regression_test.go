@@ -93,6 +93,11 @@ func TestDepletedClientRebuildsAllAssignments(t *testing.T) {
 	first := seedInbound(t, db, 14001, model.VLESS)
 	second := seedInbound(t, db, 14002, model.VLESS)
 	drop := seedClient(t, db, "depleted")
+	drop.TotalGB = 1
+	drop.Up = 1 << 30
+	if err := db.Save(drop).Error; err != nil {
+		t.Fatal(err)
+	}
 	keep := seedClient(t, db, "remaining")
 	for _, m := range []model.ClientInboundMapping{{ClientId: drop.Id, InboundId: first.Id}, {ClientId: drop.Id, InboundId: second.Id}, {ClientId: keep.Id, InboundId: second.Id}} {
 		if err := db.Create(&m).Error; err != nil {
@@ -111,5 +116,26 @@ func TestDepletedClientRebuildsAllAssignments(t *testing.T) {
 	}
 	if !strings.Contains(second.Settings, keep.Name) || strings.Contains(second.Settings, drop.Name) {
 		t.Fatalf("stale second inbound: %s", second.Settings)
+	}
+}
+
+func TestHWIDCommitFailure(t *testing.T) {
+	db := testdb.New(t)
+	c := seedClient(t, db, "device-owner")
+	for _, q := range []string{
+		`CREATE FUNCTION reject_device() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'device commit rejected'; END $$`,
+		`CREATE CONSTRAINT TRIGGER reject_device AFTER INSERT ON client_hw_ids DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_device()`,
+	} {
+		if err := db.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	device, err := (&ClientHWIDService{}).AddHWIDForClient(c.Id, "test-device", "android", "phone", "15", "127.0.0.1", "test")
+	if device != nil || err == nil || !strings.Contains(err.Error(), "device commit rejected") {
+		t.Fatalf("device=%v commit error=%v", device, err)
+	}
+	var count int64
+	if err := db.Model(&model.ClientHWID{}).Where("client_id = ?", c.Id).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("rollback: rows=%d err=%v", count, err)
 	}
 }

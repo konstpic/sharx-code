@@ -2089,68 +2089,53 @@ func (s *ClientService) resetClientTrafficCore(userID, clientId int, system bool
 // DelDepletedClients deletes clients that have exhausted their traffic limits or expired.
 // Returns the number of deleted clients, whether Xray needs restart, and any error.
 func (s *ClientService) DelDepletedClients(userId int) (int, bool, error) {
-	db := database.GetDB()
-	now := time.Now().Unix() * 1000
-
-	// Get all clients for this user
-	var clients []model.ClientEntity
-	err := db.Where("user_id = ?", userId).Find(&clients).Error
-	if err != nil {
-		return 0, false, err
-	}
-
-	if len(clients) == 0 {
-		return 0, false, nil
-	}
-
-	emails := make([]string, len(clients))
-	for i, client := range clients {
-		emails[i] = strings.ToLower(client.Name)
-	}
-
-	// Find depleted client traffics
-	var depletedTraffics []xray.ClientTraffic
-	err = db.Model(&xray.ClientTraffic{}).
-		Where("email IN (?) AND ((total > 0 AND up + down >= total) OR (expiry_time > 0 AND expiry_time <= ?))", emails, now).
-		Find(&depletedTraffics).Error
-	if err != nil {
-		return 0, false, err
-	}
-
-	if len(depletedTraffics) == 0 {
-		return 0, false, nil
-	}
-
-	// Get emails of depleted clients
-	depletedEmails := make([]string, len(depletedTraffics))
-	for i, traffic := range depletedTraffics {
-		depletedEmails[i] = traffic.Email
-	}
-
-	// Get client IDs to delete
-	var clientIdsToDelete []int
-	err = db.Model(&model.ClientEntity{}).
-		Where("user_id = ? AND LOWER(name) IN (?)", userId, depletedEmails).
-		Pluck("id", &clientIdsToDelete).Error
-	if err != nil {
-		return 0, false, err
-	}
-
-	if len(clientIdsToDelete) == 0 {
-		return 0, false, nil
-	}
-
-	affected, err := deleteClientRows(userId, clientIdsToDelete, depletedEmails)
-	if err != nil {
-		return 0, false, err
-	}
-	for _, traffic := range depletedTraffics {
-		if traffic.InboundId > 0 {
-			affected[traffic.InboundId] = true
+	affected := make(map[int]bool)
+	count := 0
+	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		// At READ COMMITTED PostgreSQL rechecks the predicate after waiting for
+		// a concurrent reset or renewal. Match refreshClientExpiry's whole bytes.
+		var clients []model.ClientEntity
+		if err := tx.Select("id", "name").Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("user_id = ?", userId).
+			Where(`((total_gb > 0 AND up + down >= trunc(total_gb * ?)::bigint)
+                OR (expiry_time > 0 AND expiry_time <= ?))`, 1<<30, time.Now().UnixMilli()).
+			Order("id").Find(&clients).Error; err != nil {
+			return err
 		}
+		// Keep the number of bind parameters below PostgreSQL's limit.
+		for batch := range slices.Chunk(clients, 1000) {
+			ids := make([]int, len(batch))
+			emails := make([]string, len(batch))
+			for i, c := range batch {
+				ids[i] = c.Id
+				emails[i] = strings.ToLower(c.Name)
+			}
+			if err := deleteLockedClients(tx, userId, ids, affected); err != nil {
+				return err
+			}
+			// Legacy traffic may identify another inbound, but never determines
+			// eligibility. Preserve records still referenced by a surviving client.
+			var legacy []xray.ClientTraffic
+			if err := tx.Clauses(clause.Returning{Columns: []clause.Column{{Name: "inbound_id"}}}).
+				Where("email IN ?", emails).
+				Where("NOT EXISTS (SELECT 1 FROM client_entities c WHERE LOWER(c.name) = client_traffics.email)").
+				Delete(&legacy).Error; err != nil {
+				return err
+			}
+			for _, row := range legacy {
+				if row.InboundId > 0 {
+					affected[row.InboundId] = true
+				}
+			}
+		}
+		count = len(clients)
+		return nil
+	})
+	if err != nil {
+		return 0, false, err
 	}
 	restart, err := s.rebuildAfterDeletion(affected)
-	return len(clientIdsToDelete), restart, err
+	return count, restart, err
 }
 
 // BulkResetTraffic resets traffic counters for multiple clients.
@@ -2340,16 +2325,6 @@ func (s *ClientService) BulkDelete(userId int, clientIds []int) (bool, error) {
 		return false, nil
 	}
 
-	affected, err := deleteClientRows(userId, clientIds, nil)
-	if err != nil {
-		return false, err
-	}
-	return s.rebuildAfterDeletion(affected)
-}
-
-// DELETE RETURNING captures the exact assignments removed in the transaction.
-// Legacy traffic records are removed only by the depleted-client operation.
-func deleteClientRows(userId int, clientIds []int, depletedEmails []string) (map[int]bool, error) {
 	affected := make(map[int]bool)
 	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
 		var ids []int
@@ -2360,24 +2335,32 @@ func deleteClientRows(userId int, clientIds []int, depletedEmails []string) (map
 		if len(ids) != len(clientIds) {
 			return common.NewError("Some clients not found or access denied")
 		}
-		var mappings []model.ClientInboundMapping
-		if err := tx.Clauses(clause.Returning{}).Where("client_id IN ?", ids).Delete(&mappings).Error; err != nil {
-			return err
-		}
-		for _, m := range mappings {
-			affected[m.InboundId] = true
-		}
-		if len(depletedEmails) > 0 {
-			if err := tx.Where("email IN ?", depletedEmails).Delete(&xray.ClientTraffic{}).Error; err != nil {
-				return err
-			}
-		}
-		return tx.Where("id IN ? AND user_id = ?", ids, userId).Delete(&model.ClientEntity{}).Error
+		return deleteLockedClients(tx, userId, ids, affected)
 	})
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	return affected, nil
+	return s.rebuildAfterDeletion(affected)
+}
+
+// The caller holds row locks on these clients until commit. DELETE RETURNING
+// captures the exact assignments to rebuild after the transaction succeeds.
+func deleteLockedClients(tx *gorm.DB, userId int, ids []int, affected map[int]bool) error {
+	var mappings []model.ClientInboundMapping
+	if err := tx.Clauses(clause.Returning{Columns: []clause.Column{{Name: "inbound_id"}}}).Where("client_id IN ?", ids).Delete(&mappings).Error; err != nil {
+		return err
+	}
+	for _, m := range mappings {
+		affected[m.InboundId] = true
+	}
+	result := tx.Where("id IN ? AND user_id = ?", ids, userId).Delete(&model.ClientEntity{})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != int64(len(ids)) {
+		return common.NewError("Some clients could not be deleted")
+	}
+	return nil
 }
 
 // Read committed assignments under the per-inbound lock. Try every inbound even if one fails.
@@ -2385,7 +2368,11 @@ func (s *ClientService) rebuildAfterDeletion(affected map[int]bool) (bool, error
 	var restart bool
 	var failures []error
 	for id := range affected {
-		_, needed, err := s.rebuildInboundClients(id)
+		ib, needed, err := s.rebuildInboundClients(id)
+		// Legacy traffic can outlive its inbound. There is nothing left to reload.
+		if ib == nil && errors.Is(err, gorm.ErrRecordNotFound) {
+			continue
+		}
 		if err != nil {
 			failures = append(failures, fmt.Errorf("clients deleted but failed to rebuild inbound %d: %w", id, err))
 			continue
