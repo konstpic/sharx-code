@@ -52,3 +52,16 @@ echo "sha256:$(printf 'b%.0s' {1..64})" > "$tmp/sharxnode.id"
 if publish 2.15.3; then exit 1; fi
 test ! -s "$LOG"
 echo "Release tag tests passed"
+
+# A skipped or failed optional mirror must not advertise nonexistent images.
+for mirror in false true; do
+  RUNNER_TEMP="$tmp" RELEASE_TAG=v2.17.6 VERSION=2.17.6 ON_HUB=true \
+    ON_HARBOR="$mirror" HARBOR_HOST=harbor.example.org HARBOR_PROJECT=sharx \
+    python3 .github/render-release.py
+  test "$(grep -c '^docker pull docker.io/konstpic/' "$tmp/release-notes.md")" -eq 3
+  if [[ "$mirror" == true ]]; then
+    test "$(grep -c '^docker pull harbor.example.org/sharx/' "$tmp/release-notes.md")" -eq 3
+  else
+    ! grep -q '^docker pull harbor.example.org/' "$tmp/release-notes.md" || exit 1
+  fi
+done
