@@ -17,6 +17,14 @@ import (
 func (c *Controller) cycle() {
 	c.cycles++
 	c.lastCycle = time.Now().Unix()
+	// A failed cycle still publishes status. Expire old samples before any
+	// early return so a lost quorum cannot leave a healthy MTU indefinitely.
+	for name, o := range c.observations {
+		if c.lastCycle-o.TS >= 60 {
+			delete(c.observations, name)
+			delete(c.routes, name)
+		}
+	}
 	if e := c.configurePorts(); e != nil {
 		c.event("Порты mesh: " + e.Error())
 		return

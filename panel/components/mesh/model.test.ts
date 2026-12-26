@@ -12,6 +12,7 @@ import {
   scopeLabel,
   nodeMTULabel,
   nodeMTURange,
+  validMeshMTU,
   meshSettingsMTU,
   QUIC_MIN_MESH_MTU,
   toggleScope,
@@ -226,6 +227,22 @@ describe("mesh WireGuard MTU", () => {
     expect(nodeMTULabel({ mtu_min: null, mtu_max: null })).toBeNull();
     expect(nodeMTULabel({ mtu_min: 0, mtu_max: 0 })).toBeNull();
     expect(nodeMTULabel(undefined)).toBeNull();
+  });
+  it("does not display malformed MTU reports as valid ranges", () => {
+    expect(nodeMTULabel({ mtu_min: 1420, mtu_max: 1280 })).toBeNull();
+    expect(nodeMTULabel({ mtu_min: 1200, mtu_max: 1400 })).toBeNull();
+    expect(nodeMTULabel({ mtu_min: 1280, mtu_max: 1500 })).toBeNull();
+  });
+  it("accepts only whole bytes within the WireGuard MTU limits", () => {
+    expect(validMeshMTU(1280)).toBe(true);
+    expect(validMeshMTU(1420)).toBe(true);
+    for (const value of [0, 1279, 1421, 1308.5, NaN, Infinity])
+      expect(validMeshMTU(value)).toBe(false);
+  });
+  it("does not reset MTU when saving unrelated settings from a stale or legacy page", () => {
+    const initial = { interval: 45, mtu: 1280, mtu_auto: false };
+    expect(meshSettingsMTU(initial, false)).toEqual({ interval: 45 });
+    expect(meshSettingsMTU(initial, true)).toEqual(initial);
   });
   it("sends a valid manual MTU, or none once auto mode leaves it out", () => {
     expect(

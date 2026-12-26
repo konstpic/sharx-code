@@ -691,11 +691,11 @@ ${online ? tr("online", "Agent online") : tr("unknown", "No fresh data")}${membe
                           {!relay.mtu_known &&
                             (relay.mtu_stale?.length ? (
                               <>
-                                {` · ${tr("mtuStale", "partly assumed 1280: no fresh data from")} `}
+                                {` · ${tr("mtuStale", "using 1280 due to missing reports from")} `}
                                 {relay.mtu_stale.map(label).join(", ")}
                               </>
                             ) : (
-                              ` · ${tr("mtuAssumed", "partly assumed 1280: an agent image without the MTU settings")}`
+                              ` · ${tr("mtuAssumed", "using 1280 for links without an MTU report")}`
                             ))}
                         </p>
                       )}
@@ -704,12 +704,18 @@ ${online ? tr("online", "Agent online") : tr("unknown", "No fresh data")}${membe
                           role="alert"
                           className="mt-2 max-w-80 text-xs text-amber-700 dark:text-amber-400"
                         >
-                          {t("pages.mesh.mtuWarning", {
-                            mtu: relay.mtu,
-                            min: QUIC_MIN_MESH_MTU,
-                            defaultValue:
-                              "WG path MTU {{mtu}} < {{min}}: the QUIC/UDP relay (Hysteria2) of this exit does not work with Xray ≤ 26.11.9; Xray ≥ 26.12.22 connects, but adds ≈200 ms per connection. Enable auto MTU or set MTU ≥ {{min}}.",
-                          })}
+                          {view.relay_mtu?.[n]?.udp === null
+                            ? t("pages.mesh.mtuUnknownTransport", {
+                                min: QUIC_MIN_MESH_MTU,
+                                defaultValue:
+                                  "Could not check the relayed inbounds. If they use QUIC, verify that the path MTU is at least {{min}}.",
+                              })
+                            : t("pages.mesh.mtuWarning", {
+                                mtu: relay.mtu,
+                                min: QUIC_MIN_MESH_MTU,
+                                defaultValue:
+                                  "The path MTU of {{mtu}} is below {{min}}. QUIC connections may fail or take longer. Enable automatic MTU or check the path before increasing the value.",
+                              })}
                         </p>
                       )}
                     </td>

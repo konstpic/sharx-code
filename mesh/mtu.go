@@ -153,8 +153,7 @@ func (c *Controller) relayPathMTU(exit string) (int, []string) {
 
 // relayInbounds lists the inbounds an active relay serves: its explicit
 // scope, or for a legacy scope-less relay every enabled placement host of
-// the exit that is eligible for the relay. A host already at the relay
-// address is skipped in the legacy scope, matching PlanEnable.
+// the exit that is eligible for the relay or already managed by it.
 func relayInbounds(s *RelayState, node, address string, hosts []Host) []int {
 	ids := map[int]bool{}
 	if len(s.Scope) > 0 {
@@ -162,8 +161,20 @@ func relayInbounds(s *RelayState, node, address string, hosts []Host) []int {
 			ids[id] = true
 		}
 	} else {
+		// After HostPatches the panel sees the relay address and mapped
+		// port. Such hosts no longer pass PlanEnable's direct-host checks.
+		// Match the saved plan so unrelated hosts at that address stay out.
+		managed := make(map[string]string, len(s.Saved))
+		for _, p := range s.Saved {
+			managed[p.UUID] = p.NewAddress
+		}
 		for _, h := range hosts {
-			if h.InboundID > 0 && h.Enabled && h.Eligible && contains(h.Nodes, node) && (address == "" || h.Address != address) {
+			if h.InboundID <= 0 || !h.Enabled || !contains(h.Nodes, node) {
+				continue
+			}
+			target, saved := managed[h.UUID]
+			direct := h.Eligible && (address == "" || h.Address != address)
+			if direct || (saved && h.Address == target) {
 				ids[h.InboundID] = true
 			}
 		}

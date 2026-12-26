@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/konstpic/sharx-code/v2/database/model"
 	"github.com/konstpic/sharx-code/v2/database/testdb"
+	"github.com/konstpic/sharx-code/v2/mesh"
 	"gorm.io/gorm"
 )
 
@@ -142,5 +144,61 @@ func TestMeshHostsLoadsInboundsInBatch(t *testing.T) {
 		if h.Port <= 0 || !h.Eligible || h.UDP != wantUDP[h.InboundID] {
 			t.Fatalf("host %s: port=%d eligible=%v udp=%v, want udp=%v", h.UUID, h.Port, h.Eligible, h.UDP, wantUDP[h.InboundID])
 		}
+	}
+}
+
+func TestMeshMTUExplicitValues(t *testing.T) {
+	for _, body := range []string{
+		`{"interval":30,"mtu":null}`,
+		`{"interval":30,"mtu_auto":null}`,
+		`{"interval":30,"MTU":0}`,
+	} {
+		var cfg MeshSettings
+		if err := json.Unmarshal([]byte(body), &cfg); err == nil && ValidateMeshSettings(cfg) == nil {
+			t.Errorf("accepted invalid MTU setting in %s", body)
+		}
+	}
+	var cfg MeshSettings
+	if err := json.Unmarshal([]byte(`{"interval":30,"MTU_AUTO":false}`), &cfg); err != nil || !cfg.MTUAutoSet {
+		t.Fatalf("explicit false lost during binding: %+v %v", cfg, err)
+	}
+}
+
+func TestMeshStatusKeepsSavedMTUWhileRuntimeReloads(t *testing.T) {
+	testdb.New(t)
+	t.Setenv("XUI_MESH_STATE_DIR", t.TempDir())
+	if err := (&SettingService{}).SetMultiNodeMode(true); err != nil {
+		t.Fatal(err)
+	}
+	settings := MeshSettings{Enabled: true, Interval: 30, MTU: 1280}
+	path := filepath.Join(meshDirectory(), "settings.json")
+	if err := mesh.AtomicJSON(path, settings); err != nil {
+		t.Fatal(err)
+	}
+	StartMesh(t.Context())
+	defer StopMesh()
+	r := getMeshRuntime()
+	until := time.Now().Add(5 * time.Second)
+	for r.State()["running"] != true {
+		if time.Now().After(until) {
+			t.Fatalf("runtime failed to start: %v", r.State())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Reproduce a status read between the atomic settings write and restart.
+	settings.MTU, settings.MTUAuto = 1400, true
+	if err := mesh.AtomicJSON(path, settings); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := MeshAction(t.Context(), "status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := raw.(map[string]any)["settings"]
+	if cfg, ok := stored.(MeshSettings); !ok || cfg.MTU != 1400 || !cfg.MTUAuto {
+		t.Errorf("controller snapshot replaced the saved settings: %T %+v", stored, stored)
+	}
+	if _, err := assistantFleetReport(t.Context(), "en", "nodes/mesh"); err != nil {
+		t.Errorf("running mesh unavailable in status report: %v", err)
 	}
 }

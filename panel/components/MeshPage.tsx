@@ -39,7 +39,10 @@ import { MeshProbes, type MeshProbeTarget } from "@/components/mesh/MeshProbes";
 import { MeshRelayScopeSelect } from "@/components/mesh/MeshRelayScopeSelect";
 import {
   availableRelayInbounds,
+  MESH_MTU_MIN,
+  MESH_MTU_MAX,
   meshSettingsMTU,
+  validMeshMTU,
   nodeMTULabel,
   relayNodeId,
   type MeshView,
@@ -100,7 +103,7 @@ const defaults: Settings = {
   sni: "",
   balancer_uuid: "",
   interval: 30,
-  mtu: 1280,
+  mtu: MESH_MTU_MIN,
   mtu_auto: false,
   probes: [],
 };
@@ -133,6 +136,13 @@ export function MeshPage() {
   const [multi, setMulti] = useState<boolean | null>(null),
     [status, setStatus] = useState<Status | null>(null),
     [settings, setSettings] = useState(defaults);
+  // Follow the live value until the user actually edits MTU. A save of
+  // unrelated settings must leave another operator's MTU changes in place.
+  const [mtuDraft, setMTUDraft] = useState<Pick<Settings, "mtu" | "mtu_auto"> | null>(null);
+  const mtuSupported = typeof status?.settings.mtu === "number" &&
+    typeof status.settings.mtu_auto === "boolean";
+  const { mtu, mtu_auto: mtuAuto } = mtuDraft ?? status?.settings ?? defaults;
+  const mtuInvalid = mtuSupported && !mtuAuto && !validMeshMTU(mtu);
   const [ports, setPorts] = useState(""),
     [nodes, setNodes] = useState<Worker[]>([]),
     [balancers, setBalancers] = useState<Balancer[]>([]),
@@ -170,7 +180,7 @@ export function MeshPage() {
         ...r.obj.settings,
         mtu: r.obj.settings.mtu || defaults.mtu,
       });
-      setPorts(r.obj.settings.probe_ports.join(", "));
+      setPorts((r.obj.settings.probe_ports ?? []).join(", "));
       initialized.current = true;
     }
   }, []);
@@ -477,45 +487,49 @@ export function MeshPage() {
                     onChange={(e) => setPorts(e.target.value)}
                   />
                 </Field>
-                <Field
-                  title={tr("mtuWireGuard", "WireGuard MTU")}
-                  hint={tr(
-                    "mtuHint",
-                    "1280–1420. QUIC relays (Hysteria2) need at least 1308.",
-                  )}
-                >
-                  <Input
-                    type="number"
-                    min={1280}
-                    max={1420}
-                    step={1}
-                    disabled={!operate || settings.mtu_auto}
-                    value={settings.mtu}
-                    onChange={(e) =>
-                      setSettings((s) => ({
-                        ...s,
-                        mtu: Number(e.target.value),
-                      }))
-                    }
-                  />
-                </Field>
-                <div className="flex items-end pb-6">
-                  <CheckboxField
-                    className="min-h-11"
-                    label={tr(
-                      "mtuAuto",
-                      "Auto: derive the MTU of every link from its underlay path",
+                {mtuSupported && (
+                  <>
+                    <Field
+                      title={tr("mtuWireGuard", "WireGuard MTU")}
+                      hint={tr(
+                        "mtuHint",
+                        "1280–1420. QUIC relays (Hysteria2) need at least 1308.",
+                      )}
+                    >
+                      <Input
+                        type="number"
+                        min={MESH_MTU_MIN}
+                        max={MESH_MTU_MAX}
+                        step={1}
+                        disabled={!operate || pending || mtuAuto}
+                        value={mtu || ""}
+                        aria-invalid={mtuInvalid}
+                        onChange={(e) =>
+                          setMTUDraft({ mtu: Number(e.target.value), mtu_auto: mtuAuto })
+                        }
+                      />
+                    </Field>
+                    <div className="flex items-end pb-6">
+                      <CheckboxField
+                        className="min-h-11"
+                        label={tr(
+                          "mtuAuto",
+                          "Automatically calculate MTU for each link",
+                        )}
+                        checked={mtuAuto}
+                        disabled={!operate || pending}
+                        onChange={(e) =>
+                          setMTUDraft({ mtu, mtu_auto: e.target.checked })
+                        }
+                      />
+                    </div>
+                    {mtuInvalid && (
+                      <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+                        {tr("mtuInvalid", "Enter a whole number from 1280 to 1420.")}
+                      </p>
                     )}
-                    checked={settings.mtu_auto}
-                    disabled={!operate}
-                    onChange={(e) =>
-                      setSettings((s) => ({
-                        ...s,
-                        mtu_auto: e.target.checked,
-                      }))
-                    }
-                  />
-                </div>
+                  </>
+                )}
               </div>
               {probes.length === 0 && (
                 <p className="mt-3 text-sm text-[var(--fg-muted)]">
@@ -632,12 +646,15 @@ export function MeshPage() {
                     className="mt-4 min-h-11"
                     variant="primary"
                     loading={pending}
-                    disabled={busy}
+                    disabled={busy || !status || mtuInvalid}
                     onClick={() =>
                       void mutate(
                         "settings",
                         {
-                          ...meshSettingsMTU(settings),
+                          ...meshSettingsMTU(
+                            { ...settings, ...mtuDraft },
+                            mtuSupported && mtuDraft !== null,
+                          ),
                           probe_ports: ports
                             .split(",")
                             .filter((p) => p.trim())
@@ -652,11 +669,11 @@ export function MeshPage() {
                               sni: p.sni,
                             })),
                         },
-                        // The answer carries the stored settings: a manual
-                        // MTU that auto mode left out comes back inherited.
                         (obj) => {
-                          const mtu = (obj as { mtu?: number } | null)?.mtu;
-                          if (mtu) setSettings((s) => ({ ...s, mtu }));
+                          const stored = obj as Settings | null;
+                          if (!stored) return;
+                          setStatus((s) => s && { ...s, settings: stored });
+                          setMTUDraft(null);
                         },
                       )
                     }
@@ -754,6 +771,7 @@ export function MeshPage() {
                           (m) => m.name === name,
                         ),
                         age = top?.agent_age,
+                        mtuLabel = nodeMTULabel(top),
                         scope = status.relays?.[name]?.scope,
                         relayInbounds = availableRelayInbounds(
                           inbounds,
@@ -787,10 +805,15 @@ export function MeshPage() {
                                   : ""}
                                 {top?.mtu_reported === false
                                   ? ` · ${tr("mtuNotReported", "MTU not reported by this agent image (1280 assumed)")}`
-                                  : nodeMTULabel(top)
-                                    ? ` · MTU ${nodeMTULabel(top)}`
+                                  : mtuLabel
+                                    ? ` · MTU ${mtuLabel}`
                                     : ""}
                               </p>
+                              {Object.entries(top?.mtu_error ?? {}).map(([peer, reason]) => (
+                                <p key={peer} className="mt-1 break-words text-xs text-amber-700 dark:text-amber-400">
+                                  {tr("mtuError", "MTU measurement failed")} · {label(peer)} · {reason}
+                                </p>
+                              ))}
                             </div>
                             {operate && (
                               <div className="flex flex-wrap items-center justify-end gap-2">

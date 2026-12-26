@@ -179,6 +179,21 @@ func (a *Agent) refresh(ctx context.Context) {
 		return
 	}
 
+	// The complete registry is a single atomic value. A half-published bootstrap
+	// prefix must never make an agent delete links needed by the forming quorum.
+	next := map[string]protocol.Node{}
+	found, e := a.store.Get(ctx, protocol.Prefix+"registry", &next)
+	if e != nil {
+		// Do not retry every unavailable voter for MTU. Two passes with
+		// three 4s timeouts each would exhaust the 20s routing round.
+		return
+	}
+	if found && protocol.Validate(next) == nil && next[a.cfg.Name].Overlay == a.cfg.Overlay {
+		if Atomic(a.cfg.NodesFile, next) == nil {
+			a.nodes = next
+		}
+	}
+
 	// MTU settings apply live: a value saved in the panel reaches every link on
 	// the next round. The etcd key is the live value, config.json the startup
 	// default: deleting the key restores the seeded config.json value (the
@@ -189,19 +204,6 @@ func (a *Agent) refresh(ctx context.Context) {
 			a.cfg.MTU, a.cfg.MTUAuto = mtu.MTU, mtu.Auto
 		} else if !found {
 			a.cfg.MTU, a.cfg.MTUAuto = protocol.ClampMTU(a.seedMTU), a.seedMTUAuto
-		}
-	}
-
-	// The complete registry is a single atomic value. A half-published bootstrap
-	// prefix must never make an agent delete links needed by the forming quorum.
-	next := map[string]protocol.Node{}
-	found, e := a.store.Get(ctx, protocol.Prefix+"registry", &next)
-	if e != nil {
-		return
-	}
-	if found && protocol.Validate(next) == nil && next[a.cfg.Name].Overlay == a.cfg.Overlay {
-		if Atomic(a.cfg.NodesFile, next) == nil {
-			a.nodes = next
 		}
 	}
 
@@ -229,10 +231,13 @@ func (a *Agent) refresh(ctx context.Context) {
 		endpoints = append(endpoints, m.URL)
 	}
 	if strings.Join(endpoints, ",") != strings.Join(a.store.Endpoints, ",") {
+		// Persist membership without turning the current etcd override
+		// into the next boot's MTU fallback.
 		cfg := a.cfg
 		cfg.Etcd = endpoints
+		cfg.MTU, cfg.MTUAuto = a.seedMTU, a.seedMTUAuto
 		if Atomic(a.path, cfg) == nil {
-			a.cfg = cfg
+			a.cfg.Etcd = endpoints
 			a.store.Endpoints = endpoints
 		}
 	}
@@ -419,14 +424,16 @@ func (a *Agent) measure() map[string]protocol.Link {
 		if a.trackers[p] == nil {
 			a.trackers[p] = &protocol.Tracker{}
 		}
+		// Resolve the tracker before starting the probe. The loop may
+		// still be adding other peers to the map when this probe returns.
 		wg.Add(1)
-		go func(p string, n protocol.Node) {
+		go func(p string, n protocol.Node, tracker *protocol.Tracker) {
 			defer wg.Done()
 			ms, ok := ping(link(a.cfg.Overlay, n.Overlay), link(n.Overlay, a.cfg.Overlay))
 			mu.Lock()
-			out[p] = a.trackers[p].Update(ms, ok)
+			out[p] = tracker.Update(ms, ok)
 			mu.Unlock()
-		}(p, n)
+		}(p, n, a.trackers[p])
 	}
 	wg.Wait()
 	return out

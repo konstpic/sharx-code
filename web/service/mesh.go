@@ -55,12 +55,19 @@ func (c *MeshSettings) UnmarshalJSON(b []byte) error {
 	if e := json.Unmarshal(b, (*plain)(c)); e != nil {
 		return e
 	}
-	var fields map[string]json.RawMessage
+	// Match the decoder's case-insensitive field handling. A JSON null
+	// must not silently turn off auto mode or overwrite a stored MTU.
+	var fields struct {
+		MTU     json.RawMessage `json:"mtu"`
+		MTUAuto json.RawMessage `json:"mtu_auto"`
+	}
 	if e := json.Unmarshal(b, &fields); e != nil {
 		return e
 	}
-	_, c.MTUSet = fields["mtu"]
-	_, c.MTUAutoSet = fields["mtu_auto"]
+	if string(fields.MTU) == "null" || string(fields.MTUAuto) == "null" {
+		return errors.New("параметры MTU не могут быть null")
+	}
+	c.MTUSet, c.MTUAutoSet = fields.MTU != nil, fields.MTUAuto != nil
 	return nil
 }
 
@@ -640,7 +647,7 @@ func ValidateMeshSettings(c MeshSettings) error {
 	if c.RelayAddress != "" && net.ParseIP(c.RelayAddress) == nil && !meshDNS.MatchString(c.RelayAddress) {
 		return errors.New("адрес релея должен быть IP или именем хоста без URL/порта")
 	}
-	if c.MTU != 0 && !protocol.ValidMTU(c.MTU) {
+	if (c.MTUSet || c.MTU != 0) && !protocol.ValidMTU(c.MTU) {
 		return errors.New("MTU WireGuard должен быть от 1280 до 1420")
 	}
 	if len(c.ProbePorts) > 8 {
@@ -778,6 +785,9 @@ func MeshAction(ctx context.Context, action string, body json.RawMessage) (any, 
 		}
 		var status map[string]any
 		if json.Unmarshal(data, &status) == nil {
+			// Keep the typed MeshSettings read from disk. The controller's
+			// previous snapshot can outlive a settings write during restart.
+			delete(status, "settings")
 			for k, v := range status {
 				out[k] = v
 			}

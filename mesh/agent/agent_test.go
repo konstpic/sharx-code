@@ -514,3 +514,76 @@ func TestRefreshRestoresConfigMTUAfterSettingsKeyDeleted(t *testing.T) {
 		})
 	}
 }
+
+// A membership update and a settings change can arrive together. Only the
+// endpoint list should become persistent; MTU still falls back to the original
+// config.json seed if the settings key disappears after a restart.
+func TestEndpointRefreshPreservesMTUSeed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	seed := Config{
+		Name: "n1", Overlay: "10.203.0.1",
+		KeyFile: filepath.Join(dir, "wireguard.key"), NodesFile: filepath.Join(dir, "nodes.json"),
+		MTU: 1320, MTUAuto: true,
+	}
+	if err := Atomic(path, seed); err != nil {
+		t.Fatal(err)
+	}
+	if err := Atomic(seed.NodesFile, meshNodes("n1", "n2")); err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "https://10.203.0.2:2399"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+			t.Error(err)
+			return
+		}
+		switch q["key"] {
+		case protocol.B64(protocol.SettingsKey):
+			fmt.Fprintf(w, `{"kvs":[{"value":%q}]}`, protocol.B64(`{"mtu":1400,"auto":false}`))
+		case protocol.B64(protocol.Prefix + "control/"):
+			fmt.Fprintf(w, `{"kvs":[{"key":%q,"value":%q}]}`, protocol.B64(protocol.Prefix+"control/etcd"), protocol.B64(`{"members":[{"name":"n2","client_url":"`+endpoint+`"}]}`))
+		default:
+			fmt.Fprint(w, `{"kvs":[]}`)
+		}
+	}))
+	defer server.Close()
+	a.store = &protocol.Store{Endpoints: []string{server.URL}, Client: server.Client()}
+	a.refresh(context.Background())
+	if a.cfg.MTU != 1400 || a.cfg.MTUAuto || !reflect.DeepEqual(a.cfg.Etcd, []string{endpoint}) {
+		t.Fatalf("unexpected live MTU or endpoints: %d/%t %v", a.cfg.MTU, a.cfg.MTUAuto, a.cfg.Etcd)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved Config
+	if err := json.Unmarshal(b, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.MTU != seed.MTU || saved.MTUAuto != seed.MTUAuto || !reflect.DeepEqual(saved.Etcd, a.cfg.Etcd) {
+		t.Fatalf("unexpected persisted MTU or endpoints: %d/%t %v", saved.MTU, saved.MTUAuto, saved.Etcd)
+	}
+}
+
+func TestRefreshDoesNotRetryUnavailableClusterForMTU(t *testing.T) {
+	var reads atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	a := &Agent{
+		cfg:   Config{MTU: 1320, MTUAuto: true},
+		store: &protocol.Store{Endpoints: []string{server.URL, server.URL, server.URL}, Client: server.Client()},
+	}
+	a.refresh(context.Background())
+	if reads.Load() != 3 || a.cfg.MTU != 1320 || !a.cfg.MTUAuto {
+		t.Fatalf("unavailable cluster: %d reads, MTU %d/%t", reads.Load(), a.cfg.MTU, a.cfg.MTUAuto)
+	}
+}

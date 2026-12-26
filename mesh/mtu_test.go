@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/konstpic/sharx-code/v2/mesh/embedded"
 	"github.com/konstpic/sharx-code/v2/mesh/protocol"
@@ -509,5 +510,45 @@ func TestControllerViewExposesMTU(t *testing.T) {
 	c.publish()
 	if _, ok := c.status().(map[string]any)["relays"].(map[string]any)["x"].(map[string]any)["mtu"]; ok {
 		t.Fatal("inactive relay exposes mtu")
+	}
+}
+
+// A running relay rewrites the host's address and port. The panel then marks
+// that host as ineligible for a *new* relay, but its traffic still uses WG.
+func TestLegacyRelayMTUAfterHostPatch(t *testing.T) {
+	slot := 2
+	exit := Enrolled{Node: "node-7", Slot: &slot}
+	const address = "relay.example.test"
+	hosts := []Host{{UUID: "host-9", InboundID: 9, Address: "exit.example.test", Port: 443, Enabled: true, Eligible: true, Nodes: []string{exit.Node}, UDP: true}}
+	plans, saved, err := PlanEnable(hosts, exit, address, map[string]int{"443": 1}, nil, nil)
+	if err != nil || len(plans) != 1 {
+		t.Fatalf("plan: %v %v", plans, err)
+	}
+	s := &RelayState{On: true, Saved: saved}
+	hosts[0].Address, hosts[0].Port, hosts[0].Eligible = plans[0].NewAddress, plans[0].NewPort, false
+	if !relayCarriesUDP(s, exit.Node, address, hosts) {
+		t.Fatal("patching a relayed UDP host hid its MTU warning")
+	}
+	hosts[0].UUID = "host-10"
+	if relayCarriesUDP(s, exit.Node, address, hosts) {
+		t.Fatal("an unrelated host at the relay address triggered the warning")
+	}
+}
+
+func TestRelayMTUExpiresOnFailedCycle(t *testing.T) {
+	c := testController(t)
+	c.enrolled = map[string]Enrolled{"n1": {Role: "exit"}, "n2": {Role: "entry"}}
+	c.observations = map[string]protocol.Observation{
+		"n1": {TS: time.Now().Unix() - 61, MTU: map[string]int{"n2": 1420}},
+		"n2": {TS: time.Now().Unix(), MTU: map[string]int{"n1": 1420}},
+	}
+	c.bridge = nil // failed bridge call before reading any new observations
+	c.cycle()
+	mtu, missing := c.relayPathMTU("n1")
+	if mtu != 1280 || len(missing) != 1 || !reflect.DeepEqual(c.staleMTUNodes(missing), []string{"n1"}) {
+		t.Fatalf("stale path still reported as live: %d %v", mtu, missing)
+	}
+	if _, ok := c.observations["n2"]; !ok {
+		t.Fatal("discarded a fresh observation")
 	}
 }

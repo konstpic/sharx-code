@@ -217,18 +217,19 @@ export function validMeshMTU(value: number): boolean {
   );
 }
 
-/**
- * The MTU field of a mesh settings request. In auto mode the manual value
- * never reaches the agents, so one left out of range must not get the save
- * refused behind a disabled input: it is left out, and the stored value is kept.
- */
-export function meshSettingsMTU<T extends { mtu?: number; mtu_auto?: boolean }>(
+type MTUFields = { mtu?: number; mtu_auto?: boolean };
+
+/** Leave untouched values to the server. Another tab may have changed them
+ * since the settings form opened. Auto mode ignores invalid manual drafts. */
+export function meshSettingsMTU<T extends MTUFields>(
   settings: T,
-): Omit<T, "mtu"> & { mtu?: number } {
-  const { mtu, ...rest } = settings;
-  return settings.mtu_auto && !validMeshMTU(mtu ?? 0)
-    ? rest
-    : { ...rest, mtu };
+  edited = true,
+): Omit<T, keyof MTUFields> & MTUFields {
+  const { mtu, mtu_auto, ...rest } = settings;
+  if (!edited) return rest;
+  return mtu_auto && !validMeshMTU(mtu ?? 0)
+    ? { ...rest, mtu_auto }
+    : { ...rest, mtu, mtu_auto };
 }
 
 type NodeMTU = { mtu_min?: number | null; mtu_max?: number | null } | null;
@@ -240,10 +241,9 @@ export function nodeMTURange(node?: NodeMTU): [number, number] | null {
   if (
     typeof lo !== "number" ||
     typeof hi !== "number" ||
-    !Number.isInteger(lo) ||
-    !Number.isInteger(hi) ||
-    lo <= 0 ||
-    hi <= 0
+    !validMeshMTU(lo) ||
+    !validMeshMTU(hi) ||
+    lo > hi
   )
     return null;
   return [lo, hi];
