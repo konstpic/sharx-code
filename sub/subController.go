@@ -23,8 +23,7 @@ type SUBController struct {
 	subJsonPath string
 	jsonEnabled bool
 
-	subService     *SubService
-	subJsonService *SubJsonService
+	defaultRemarkModel string
 }
 
 // NewSUBController creates a new subscription controller with the given configuration.
@@ -38,16 +37,11 @@ func NewSUBController(
 	jsonEnabled bool,
 	rModel string,
 ) *SUBController {
-	sub := NewSubService(false, rModel)
-	sub.nodeService = service.NodeService{}
-	sub.hostService = service.HostService{}
-	sub.clientService = service.ClientService{}
 	a := &SUBController{
-		subPath:        subPath,
-		subJsonPath:    jsonPath,
-		jsonEnabled:    jsonEnabled,
-		subService:     sub,
-		subJsonService: NewSubJsonService("", "", "", "", "", sub),
+		subPath:            subPath,
+		subJsonPath:        jsonPath,
+		jsonEnabled:        jsonEnabled,
+		defaultRemarkModel: rModel,
 	}
 	a.initRouter(g)
 	return a
@@ -63,18 +57,17 @@ func (a *SUBController) activeV2Config() *service.SharxSubpageConfigV2 {
 	return cfg
 }
 
-func (a *SUBController) refreshRemarkModel() {
-	settingService := service.SettingService{}
-	remarkModel, err := settingService.GetRemarkModel()
+// Request-local services keep host, date formatting and JSON templates isolated.
+func (a *SUBController) requestService() *SubService {
+	remark, err := (&service.SettingService{}).GetRemarkModel()
 	if err != nil {
-		a.subService.remarkModel = "-ieo"
-		return
+		remark = a.defaultRemarkModel
 	}
-	remarkModel = strings.TrimSpace(remarkModel)
-	if remarkModel == "" {
-		remarkModel = "-ieo"
+	remark = strings.TrimSpace(remark)
+	if remark == "" {
+		remark = "-ieo"
 	}
-	a.subService.remarkModel = remarkModel
+	return NewSubService(false, remark)
 }
 
 // initRouter registers HTTP routes for subscription links and JSON endpoints
@@ -174,7 +167,7 @@ func (a *SUBController) isAllowedUserAgent(c *gin.Context) bool {
 // redirect to the first-party React page or base64-encoded subscription data.
 func (a *SUBController) subs(c *gin.Context) {
 	subId := c.Param("subid")
-	a.refreshRemarkModel()
+	sub := a.requestService()
 
 	userAgent := c.GetHeader("User-Agent")
 	service.RecordUserAgent(userAgent)
@@ -238,9 +231,9 @@ func (a *SUBController) subs(c *gin.Context) {
 	}
 
 	if !gateBlocked {
-		_, host, _, _ := a.subService.ResolveRequest(c)
+		_, host, _, _ := sub.ResolveRequest(c)
 		var err error
-		subs, _, traffic, err = a.subService.GetSubs(subId, host, c)
+		subs, _, traffic, err = sub.GetSubs(subId, host, c)
 		if err != nil || len(subs) == 0 {
 			a.writeSubscriptionFailure(c, "GetSubs", subId, err, len(subs) == 0)
 			return
@@ -319,7 +312,7 @@ func (a *SUBController) subs(c *gin.Context) {
 // subJsons handles HTTP requests for JSON subscription configurations.
 func (a *SUBController) subJsons(c *gin.Context) {
 	subId := c.Param("subid")
-	a.refreshRemarkModel()
+	sub := a.requestService()
 
 	userAgent := c.GetHeader("User-Agent")
 	service.RecordUserAgent(userAgent)
@@ -329,8 +322,12 @@ func (a *SUBController) subJsons(c *gin.Context) {
 	if cfg != nil && cfg.AppSettings != nil {
 		subEncrypt = cfg.AppSettings.Encrypt
 	}
+	var jsonService *SubJsonService
 	if cfg != nil && cfg.JsonTemplates != nil {
-		a.subJsonService.applyTemplates(cfg.JsonTemplates.Fragment, cfg.JsonTemplates.Noises, cfg.JsonTemplates.Mux, cfg.JsonTemplates.Rules, cfg.JsonTemplates.FinalMask)
+		tpl := cfg.JsonTemplates
+		jsonService = NewSubJsonService(tpl.Fragment, tpl.Noises, tpl.Mux, tpl.Rules, tpl.FinalMask, sub)
+	} else {
+		jsonService = NewSubJsonService("", "", "", "", "", sub)
 	}
 
 	uaClient, _ := DispatchByUA(c)
@@ -357,8 +354,9 @@ func (a *SUBController) subJsons(c *gin.Context) {
 		}
 	}
 
-	_, host, _, _ := a.subService.ResolveRequest(c)
-	jsonSub, header, err := a.subJsonService.GetJson(subId, host, c)
+	_, host, _, _ := sub.ResolveRequest(c)
+	sub.address = host
+	jsonSub, header, err := jsonService.GetJson(subId, host, c)
 	if err != nil || len(jsonSub) == 0 {
 		a.writeSubscriptionFailure(c, "GetJson", subId, err, len(jsonSub) == 0)
 		return

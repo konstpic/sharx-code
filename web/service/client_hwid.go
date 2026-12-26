@@ -76,117 +76,116 @@ func (s *ClientHWIDService) AddHWIDForClient(clientId int, hwid string, deviceOS
 	}
 
 	db := database.GetDB()
-	tx := db.Begin()
-	defer func() {
-		if err != nil {
-			tx.Rollback()
+	var result *model.ClientHWID
+	var created bool
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		// HWID uniqueness is per client only: the same device may use multiple panel clients (e.g. two subscriptions for one person).
+
+		// Check if HWID already exists for this client
+		var existingHWID model.ClientHWID
+		err = tx.Where("client_id = ? AND hwid = ?", clientId, hwid).First(&existingHWID).Error
+		if err == nil {
+			if existingHWID.BlockedAt != nil && *existingHWID.BlockedAt > 0 {
+				return fmt.Errorf("%w", ErrHWIDAdminBlocked)
+			}
+			// HWID exists - update last seen and IP with Moscow time
+			now := s.getMoscowTime().Unix()
+			// Fix timestamps if they're incorrect (less than year 2000, which is 946684800)
+			// This handles cases where old records have wrong timestamps
+			year2000Timestamp := int64(946684800) // January 1, 2000 00:00:00 UTC
+			updates := map[string]interface{}{
+				"last_seen_at": now,
+				"ip_address":   ipAddress,
+			}
+			// Fix first_seen_at if it's incorrect (only fix, don't update if it's correct)
+			if existingHWID.FirstSeenAt < year2000Timestamp {
+				updates["first_seen_at"] = now
+			}
+			// Fix last_seen_at if it's incorrect (shouldn't happen, but just in case)
+			if existingHWID.LastSeenAt < year2000Timestamp {
+				updates["last_seen_at"] = now
+			}
+			if userAgent != "" {
+				updates["user_agent"] = userAgent
+			}
+			// Update device metadata if provided
+			if deviceOS != "" {
+				updates["device_os"] = deviceOS
+			}
+			if deviceModel != "" {
+				updates["device_model"] = deviceModel
+			}
+			if osVersion != "" {
+				updates["os_version"] = osVersion
+			}
+			existingHWID.IsActive = true
+			err = tx.Model(&existingHWID).Updates(updates).Error
+			if err != nil {
+				return err
+			}
+			// Reload to get updated fields
+			result = &existingHWID
+			return tx.First(result, existingHWID.Id).Error
+		} else if err != gorm.ErrRecordNotFound {
+			return fmt.Errorf("failed to check existing HWID: %w", err)
+		}
+
+		// HWID doesn't exist - check if we can add it
+		var activeHWIDCount int64
+		if client.HWIDEnabled {
+			// Count active HWIDs for this client (exclude admin-blocked devices)
+			err = tx.Model(&model.ClientHWID{}).Where("client_id = ? AND is_active = ? AND blocked_at IS NULL", clientId, true).Count(&activeHWIDCount).Error
+			if err != nil {
+				return fmt.Errorf("failed to count active HWIDs: %w", err)
+			}
+
+			// Check limit (0 means unlimited)
+			if client.MaxHWID > 0 && int(activeHWIDCount) >= client.MaxHWID {
+				return fmt.Errorf("HWID limit exceeded: max %d devices allowed, current: %d", client.MaxHWID, activeHWIDCount)
+			}
 		} else {
-			tx.Commit()
+			// Count all HWIDs for device naming even if restriction is disabled
+			err = tx.Model(&model.ClientHWID{}).Where("client_id = ? AND blocked_at IS NULL", clientId).Count(&activeHWIDCount).Error
+			if err != nil {
+				return fmt.Errorf("failed to count HWIDs: %w", err)
+			}
 		}
-	}()
 
-	// HWID uniqueness is per client only: the same device may use multiple panel clients (e.g. two subscriptions for one person).
-
-	// Check if HWID already exists for this client
-	var existingHWID model.ClientHWID
-	err = tx.Where("client_id = ? AND hwid = ?", clientId, hwid).First(&existingHWID).Error
-	if err == nil {
-		if existingHWID.BlockedAt != nil && *existingHWID.BlockedAt > 0 {
-			return nil, fmt.Errorf("%w", ErrHWIDAdminBlocked)
-		}
-		// HWID exists - update last seen and IP with Moscow time
+		// Create new HWID record with Moscow time
 		now := s.getMoscowTime().Unix()
-		// Fix timestamps if they're incorrect (less than year 2000, which is 946684800)
-		// This handles cases where old records have wrong timestamps
-		year2000Timestamp := int64(946684800) // January 1, 2000 00:00:00 UTC
-		updates := map[string]interface{}{
-			"last_seen_at": now,
-			"ip_address":   ipAddress,
+		newHWID := &model.ClientHWID{
+			ClientId:    clientId,
+			HWID:        hwid,
+			DeviceOS:    deviceOS,
+			DeviceModel: deviceModel,
+			OSVersion:   osVersion,
+			IPAddress:   ipAddress,
+			FirstSeenIP: ipAddress,
+			UserAgent:   userAgent,
+			IsActive:    true,
+			FirstSeenAt: now,
+			LastSeenAt:  now,
+			DeviceName:  fmt.Sprintf("Device %d", activeHWIDCount+1), // Legacy field, deprecated
 		}
-		// Fix first_seen_at if it's incorrect (only fix, don't update if it's correct)
-		if existingHWID.FirstSeenAt < year2000Timestamp {
-			updates["first_seen_at"] = now
-		}
-		// Fix last_seen_at if it's incorrect (shouldn't happen, but just in case)
-		if existingHWID.LastSeenAt < year2000Timestamp {
-			updates["last_seen_at"] = now
-		}
-		if userAgent != "" {
-			updates["user_agent"] = userAgent
-		}
-		// Update device metadata if provided
-		if deviceOS != "" {
-			updates["device_os"] = deviceOS
-		}
-		if deviceModel != "" {
-			updates["device_model"] = deviceModel
-		}
-		if osVersion != "" {
-			updates["os_version"] = osVersion
-		}
-		existingHWID.IsActive = true
-		err = tx.Model(&existingHWID).Updates(updates).Error
+
+		err = tx.Create(newHWID).Error
 		if err != nil {
-			return nil, err
-		}
-		// Reload to get updated fields
-		tx.First(&existingHWID, existingHWID.Id)
-		return &existingHWID, nil
-	} else if err != gorm.ErrRecordNotFound {
-		return nil, fmt.Errorf("failed to check existing HWID: %w", err)
-	}
-
-	// HWID doesn't exist - check if we can add it
-	var activeHWIDCount int64
-	if client.HWIDEnabled {
-		// Count active HWIDs for this client (exclude admin-blocked devices)
-		err = tx.Model(&model.ClientHWID{}).Where("client_id = ? AND is_active = ? AND blocked_at IS NULL", clientId, true).Count(&activeHWIDCount).Error
-		if err != nil {
-			return nil, fmt.Errorf("failed to count active HWIDs: %w", err)
+			logger.Errorf("Failed to create HWID record in database: %v", err)
+			return fmt.Errorf("failed to create HWID: %w", err)
 		}
 
-		// Check limit (0 means unlimited)
-		if client.MaxHWID > 0 && int(activeHWIDCount) >= client.MaxHWID {
-			return nil, fmt.Errorf("HWID limit exceeded: max %d devices allowed, current: %d", client.MaxHWID, activeHWIDCount)
-		}
-	} else {
-		// Count all HWIDs for device naming even if restriction is disabled
-		err = tx.Model(&model.ClientHWID{}).Where("client_id = ? AND blocked_at IS NULL", clientId).Count(&activeHWIDCount).Error
-		if err != nil {
-			return nil, fmt.Errorf("failed to count HWIDs: %w", err)
-		}
-	}
-
-	// Create new HWID record with Moscow time
-	now := s.getMoscowTime().Unix()
-	newHWID := &model.ClientHWID{
-		ClientId:    clientId,
-		HWID:        hwid,
-		DeviceOS:    deviceOS,
-		DeviceModel: deviceModel,
-		OSVersion:   osVersion,
-		IPAddress:   ipAddress,
-		FirstSeenIP: ipAddress,
-		UserAgent:   userAgent,
-		IsActive:    true,
-		FirstSeenAt: now,
-		LastSeenAt:  now,
-		DeviceName:  fmt.Sprintf("Device %d", activeHWIDCount+1), // Legacy field, deprecated
-	}
-
-	err = tx.Create(newHWID).Error
+		result = newHWID
+		created = true
+		return nil
+	})
 	if err != nil {
-		logger.Errorf("Failed to create HWID record in database: %v", err)
-		return nil, fmt.Errorf("failed to create HWID: %w", err)
+		return nil, err
 	}
-
-	logger.Debugf("Successfully created HWID record: clientId=%d, hwid=%s, hwidId=%d", clientId, hwid, newHWID.Id)
-
-	// Broadcast clients update via WebSocket for real-time UI refresh
-	// Note: We broadcast nil to signal that clients should be reloaded
-	websocket.BroadcastClients(nil)
-
-	return newHWID, nil
+	if created {
+		websocket.BroadcastClients(nil)
+	}
+	return result, nil
 }
 
 // RemoveHWID removes a HWID from a client.

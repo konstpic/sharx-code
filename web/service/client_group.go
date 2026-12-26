@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/konstpic/sharx-code/v2/database"
 	"github.com/konstpic/sharx-code/v2/database/model"
 	"github.com/konstpic/sharx-code/v2/util/common"
@@ -136,30 +138,23 @@ func (s *ClientGroupService) DeleteGroup(userId int, id int) error {
 	}
 
 	db := database.GetDB()
-	tx := db.Begin()
-	defer func() {
+	return db.Transaction(func(tx *gorm.DB) error {
+		// Remove group_id from all clients in this group
+		err = tx.Model(&model.ClientEntity{}).
+			Where("group_id = ? AND user_id = ?", id, userId).
+			Update("group_id", nil).Error
 		if err != nil {
-			tx.Rollback()
-		} else {
-			tx.Commit()
+			return err
 		}
-	}()
 
-	// Remove group_id from all clients in this group
-	err = tx.Model(&model.ClientEntity{}).
-		Where("group_id = ? AND user_id = ?", id, userId).
-		Update("group_id", nil).Error
-	if err != nil {
-		return err
-	}
+		// Delete group
+		err = tx.Where("id = ? AND user_id = ?", id, userId).Delete(&model.ClientGroup{}).Error
+		if err != nil {
+			return err
+		}
 
-	// Delete group
-	err = tx.Where("id = ? AND user_id = ?", id, userId).Delete(&model.ClientGroup{}).Error
-	if err != nil {
-		return err
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // GetClientsInGroup retrieves all clients in a specific group.

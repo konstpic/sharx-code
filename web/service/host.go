@@ -128,29 +128,22 @@ func (s *HostService) AddHost(userId int, host *model.Host) error {
 	normalizeHostSubscriptionOverrides(host)
 
 	db := database.GetDB()
-	tx := db.Begin()
-	var err error
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		} else {
-			tx.Commit()
-		}
-	}()
-	err = tx.Create(host).Error
-	if err != nil {
-		return err
-	}
-
-	// Assign to inbounds if provided
-	if len(host.InboundIds) > 0 {
-		err = s.AssignHostToInbounds(tx, host.Id, host.InboundIds)
+	return db.Transaction(func(tx *gorm.DB) error {
+		err := tx.Create(host).Error
 		if err != nil {
 			return err
 		}
-	}
 
-	return nil
+		// Assign to inbounds if provided
+		if len(host.InboundIds) > 0 {
+			err = s.AssignHostToInbounds(tx, host.Id, host.InboundIds)
+			if err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
 }
 
 // UpdateHost updates an existing host.
@@ -168,74 +161,67 @@ func (s *HostService) UpdateHost(userId int, host *model.Host) error {
 	host.UpdatedAt = time.Now().Unix()
 
 	db := database.GetDB()
-	tx := db.Begin()
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		} else {
-			tx.Commit()
+	return db.Transaction(func(tx *gorm.DB) error {
+		// Update only provided fields
+		updates := make(map[string]interface{})
+		if host.Name != "" {
+			updates["name"] = host.Name
 		}
-	}()
-
-	// Update only provided fields
-	updates := make(map[string]interface{})
-	if host.Name != "" {
-		updates["name"] = host.Name
-	}
-	if host.Address != "" {
-		updates["address"] = host.Address
-	}
-	// Port 0 is valid (use inbound port). When name+address are set (full form edit), always persist port.
-	if host.Name != "" && host.Address != "" {
-		updates["port"] = host.Port
-		updates["subscription_apply_mode"] = model.NormalizeHostSubscriptionApplyMode(host.SubscriptionApplyMode)
-		normalizeHostSubscriptionOverrides(host)
-		updates["subscription_sni"] = host.SubscriptionSNI
-		updates["subscription_http_host"] = host.SubscriptionHttpHost
-		updates["subscription_path"] = host.SubscriptionPath
-		updates["subscription_alpn"] = host.SubscriptionAlpn
-		updates["subscription_fp"] = host.SubscriptionFingerprint
-		if host.SubscriptionAllowInsecure != nil {
-			updates["subscription_allow_insecure"] = *host.SubscriptionAllowInsecure
-		} else {
-			updates["subscription_allow_insecure"] = gorm.Expr("NULL")
+		if host.Address != "" {
+			updates["address"] = host.Address
 		}
-		updates["subscription_security"] = host.SubscriptionSecurity
-	} else if host.Port > 0 {
-		updates["port"] = host.Port
-	}
-	if host.Protocol != "" {
-		updates["protocol"] = host.Protocol
-	}
-	if host.Remark != "" {
-		updates["remark"] = host.Remark
-	}
-	updates["enable"] = host.Enable
-	updates["updated_at"] = host.UpdatedAt
+		// Port 0 is valid (use inbound port). When name+address are set (full form edit), always persist port.
+		if host.Name != "" && host.Address != "" {
+			updates["port"] = host.Port
+			updates["subscription_apply_mode"] = model.NormalizeHostSubscriptionApplyMode(host.SubscriptionApplyMode)
+			normalizeHostSubscriptionOverrides(host)
+			updates["subscription_sni"] = host.SubscriptionSNI
+			updates["subscription_http_host"] = host.SubscriptionHttpHost
+			updates["subscription_path"] = host.SubscriptionPath
+			updates["subscription_alpn"] = host.SubscriptionAlpn
+			updates["subscription_fp"] = host.SubscriptionFingerprint
+			if host.SubscriptionAllowInsecure != nil {
+				updates["subscription_allow_insecure"] = *host.SubscriptionAllowInsecure
+			} else {
+				updates["subscription_allow_insecure"] = gorm.Expr("NULL")
+			}
+			updates["subscription_security"] = host.SubscriptionSecurity
+		} else if host.Port > 0 {
+			updates["port"] = host.Port
+		}
+		if host.Protocol != "" {
+			updates["protocol"] = host.Protocol
+		}
+		if host.Remark != "" {
+			updates["remark"] = host.Remark
+		}
+		updates["enable"] = host.Enable
+		updates["updated_at"] = host.UpdatedAt
 
-	err = tx.Model(&model.Host{}).Where("id = ? AND user_id = ?", host.Id, userId).Updates(updates).Error
-	if err != nil {
-		return err
-	}
-
-	// Update inbound assignments if provided
-	if host.InboundIds != nil {
-		// Remove existing assignments
-		err = tx.Where("host_id = ?", host.Id).Delete(&model.HostInboundMapping{}).Error
+		err = tx.Model(&model.Host{}).Where("id = ? AND user_id = ?", host.Id, userId).Updates(updates).Error
 		if err != nil {
 			return err
 		}
 
-		// Add new assignments
-		if len(host.InboundIds) > 0 {
-			err = s.AssignHostToInbounds(tx, host.Id, host.InboundIds)
+		// Update inbound assignments if provided
+		if host.InboundIds != nil {
+			// Remove existing assignments
+			err = tx.Where("host_id = ?", host.Id).Delete(&model.HostInboundMapping{}).Error
 			if err != nil {
 				return err
 			}
-		}
-	}
 
-	return nil
+			// Add new assignments
+			if len(host.InboundIds) > 0 {
+				err = s.AssignHostToInbounds(tx, host.Id, host.InboundIds)
+				if err != nil {
+					return err
+				}
+			}
+		}
+
+		return nil
+	})
 }
 
 // DeleteHost deletes a host by ID.
@@ -250,34 +236,27 @@ func (s *HostService) DeleteHost(userId int, id int) error {
 	}
 
 	db := database.GetDB()
-	tx := db.Begin()
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		} else {
-			tx.Commit()
+	return db.Transaction(func(tx *gorm.DB) error {
+		// A placement/pool host mirrors a node/balancer-pool binding that still exists; without a
+		// tombstone, the next host sync (every 30s, or on any mutation) would just recreate it.
+		if err = SuppressHostRecreation(tx, existing); err != nil {
+			return err
 		}
-	}()
 
-	// A placement/pool host mirrors a node/balancer-pool binding that still exists; without a
-	// tombstone, the next host sync (every 30s, or on any mutation) would just recreate it.
-	if err = SuppressHostRecreation(tx, existing); err != nil {
-		return err
-	}
+		// Delete inbound mappings
+		err = tx.Where("host_id = ?", id).Delete(&model.HostInboundMapping{}).Error
+		if err != nil {
+			return err
+		}
 
-	// Delete inbound mappings
-	err = tx.Where("host_id = ?", id).Delete(&model.HostInboundMapping{}).Error
-	if err != nil {
-		return err
-	}
+		// Delete host
+		err = tx.Where("id = ? AND user_id = ?", id, userId).Delete(&model.Host{}).Error
+		if err != nil {
+			return err
+		}
 
-	// Delete host
-	err = tx.Where("id = ? AND user_id = ?", id, userId).Delete(&model.Host{}).Error
-	if err != nil {
-		return err
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // HostInboundSubscriptionSaveItem updates subscription-facing node rows for one inbound from the Hosts UI.

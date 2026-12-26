@@ -531,15 +531,6 @@ func (s *ClientService) AddClient(userId int, client *model.ClientEntity) (bool,
 	client.UpdatedAt = now
 
 	db := database.GetDB()
-	tx := db.Begin()
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		} else {
-			tx.Commit()
-		}
-	}()
-
 	// Initialize traffic fields to 0 (they are stored in ClientEntity now)
 	client.Up = 0
 	client.Down = 0
@@ -575,38 +566,39 @@ func (s *ClientService) AddClient(userId int, client *model.ClientEntity) (bool,
 		fieldsToInsert = append(fieldsToInsert, "group_id")
 	}
 
-	err = tx.Select(fieldsToInsert).Create(client).Error
-	if err != nil {
-		return false, err
-	}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		err := tx.Select(fieldsToInsert).Create(client).Error
+		if err != nil {
+			return err
+		}
 
-	// Traffic statistics are now stored directly in ClientEntity table
-	// No need to create separate client_traffics records
+		// Traffic statistics are now stored directly in ClientEntity table
+		// No need to create separate client_traffics records
 
-	// Assign to inbounds if provided
-	if len(client.InboundIds) > 0 {
-		if (&BundleService{}).BundlesActive() {
-			var diff AccessDiff
-			diff, err = (&BundleService{}).SetClientAutoBundle(tx, client.Id, client.InboundIds)
-			if err != nil {
-				return false, err
-			}
-			client.InboundIds = diff.Order
-		} else {
-			err = s.AssignClientToInbounds(tx, client.Id, client.InboundIds)
-			if err != nil {
-				return false, err
+		// Assign to inbounds if provided
+		if len(client.InboundIds) > 0 {
+			if (&BundleService{}).BundlesActive() {
+				var diff AccessDiff
+				diff, err = (&BundleService{}).SetClientAutoBundle(tx, client.Id, client.InboundIds)
+				if err != nil {
+					return err
+				}
+				client.InboundIds = diff.Order
+			} else {
+				err = s.AssignClientToInbounds(tx, client.Id, client.InboundIds)
+				if err != nil {
+					return err
+				}
 			}
 		}
-	}
-	if client.TelemtAdTags != nil {
-		if err = s.SyncClientTelemtAdTags(tx, client.Id, client.TelemtAdTags); err != nil {
-			return false, err
+		if client.TelemtAdTags != nil {
+			if err = s.SyncClientTelemtAdTags(tx, client.Id, client.TelemtAdTags); err != nil {
+				return err
+			}
 		}
-	}
 
-	// Commit client transaction first to avoid nested transactions
-	err = tx.Commit().Error
+		return nil
+	})
 	if err != nil {
 		return false, err
 	}
@@ -811,8 +803,7 @@ func (s *ClientService) UpdateClient(userId int, client *model.ClientEntity) (bo
 	// Track if transaction was committed to avoid double rollback
 	committed := false
 	defer func() {
-		// Only rollback if there was an error and transaction wasn't committed
-		if err != nil && !committed {
+		if !committed {
 			tx.Rollback()
 		}
 	}()
@@ -1300,8 +1291,7 @@ func (s *ClientService) DeleteClient(userId int, id int) (bool, error) {
 	// Track if transaction was committed to avoid double rollback
 	committed := false
 	defer func() {
-		// Only rollback if there was an error and transaction wasn't committed
-		if err != nil && !committed {
+		if !committed {
 			tx.Rollback()
 		}
 	}()
@@ -2150,117 +2140,17 @@ func (s *ClientService) DelDepletedClients(userId int) (int, bool, error) {
 		return 0, false, nil
 	}
 
-	// Delete clients and their mappings
-	tx := db.Begin()
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		} else {
-			tx.Commit()
-		}
-	}()
-
-	// Delete client-inbound mappings
-	err = tx.Where("client_id IN (?)", clientIdsToDelete).Delete(&model.ClientInboundMapping{}).Error
+	affected, err := deleteClientRows(userId, clientIdsToDelete, depletedEmails)
 	if err != nil {
 		return 0, false, err
 	}
-
-	// Delete client traffic records
-	err = tx.Where("email IN (?)", depletedEmails).Delete(&xray.ClientTraffic{}).Error
-	if err != nil {
-		return 0, false, err
-	}
-
-	// Delete clients
-	err = tx.Where("id IN (?) AND user_id = ?", clientIdsToDelete, userId).Delete(&model.ClientEntity{}).Error
-	if err != nil {
-		return 0, false, err
-	}
-
-	// Commit transaction before rebuilding inbounds (to avoid nested transactions)
-	err = tx.Commit().Error
-	if err != nil {
-		return 0, false, err
-	}
-
-	// Rebuild Settings for all affected inbounds
-	needRestart := false
-	inboundService := InboundService{}
-
-	// Get all unique inbound IDs that had these clients (from committed data)
-	var affectedInboundIds []int
-	err = db.Model(&model.ClientInboundMapping{}).
-		Where("client_id IN (?)", clientIdsToDelete).
-		Distinct("inbound_id").
-		Pluck("inbound_id", &affectedInboundIds).Error
-	if err != nil && err != gorm.ErrRecordNotFound {
-		return 0, false, err
-	}
-
-	// Also check from client_traffics for backward compatibility (before deletion)
-	// Note: This query runs after deletion, so we need to get inbound IDs from depleted traffics before deletion
-	var trafficInboundIds []int
 	for _, traffic := range depletedTraffics {
 		if traffic.InboundId > 0 {
-			// Check if already in list
-			found := false
-			for _, id := range trafficInboundIds {
-				if id == traffic.InboundId {
-					found = true
-					break
-				}
-			}
-			if !found {
-				trafficInboundIds = append(trafficInboundIds, traffic.InboundId)
-			}
+			affected[traffic.InboundId] = true
 		}
 	}
-
-	// Merge inbound IDs
-	inboundIdSet := make(map[int]bool)
-	for _, id := range affectedInboundIds {
-		inboundIdSet[id] = true
-	}
-	for _, id := range trafficInboundIds {
-		if !inboundIdSet[id] {
-			affectedInboundIds = append(affectedInboundIds, id)
-		}
-	}
-
-	// Rebuild Settings for each affected inbound
-	for _, inboundId := range affectedInboundIds {
-		var inbound model.Inbound
-		err = db.First(&inbound, inboundId).Error
-		if err != nil {
-			continue
-		}
-
-		// Get all remaining clients for this inbound (from ClientEntity)
-		clientEntities, err := s.GetClientsForInbound(inboundId)
-		if err != nil {
-			continue
-		}
-
-		// Rebuild Settings from ClientEntity
-		newSettings, err := inboundService.BuildSettingsFromClientEntities(&inbound, clientEntities)
-		if err != nil {
-			logger.Warningf("Failed to build settings for inbound %d: %v", inboundId, err)
-			continue
-		}
-
-		// Update inbound Settings
-		inbound.Settings = newSettings
-		_, inboundNeedRestart, err := inboundService.updateInboundWithRetry(&inbound)
-		if err != nil {
-			logger.Warningf("Failed to update inbound %d settings: %v", inboundId, err)
-			continue
-		} else if inboundNeedRestart {
-			needRestart = true
-		}
-	}
-
-	return len(clientIdsToDelete), needRestart, nil
+	restart, err := s.rebuildAfterDeletion(affected)
+	return len(clientIdsToDelete), restart, err
 }
 
 // BulkResetTraffic resets traffic counters for multiple clients.
@@ -2450,82 +2340,59 @@ func (s *ClientService) BulkDelete(userId int, clientIds []int) (bool, error) {
 		return false, nil
 	}
 
-	// Verify all clients belong to user
-	db := database.GetDB()
-	var count int64
-	err := db.Model(&model.ClientEntity{}).
-		Where("id IN ? AND user_id = ?", clientIds, userId).
-		Count(&count).Error
+	affected, err := deleteClientRows(userId, clientIds, nil)
 	if err != nil {
 		return false, err
 	}
-	if int(count) != len(clientIds) {
-		return false, common.NewError("Some clients not found or access denied")
-	}
+	return s.rebuildAfterDeletion(affected)
+}
 
-	// Get inbound assignments before deleting
-	var mappings []model.ClientInboundMapping
-	err = db.Where("client_id IN ?", clientIds).Find(&mappings).Error
-	if err != nil {
-		return false, err
-	}
-
-	affectedInboundIds := make(map[int]bool)
-	for _, mapping := range mappings {
-		affectedInboundIds[mapping.InboundId] = true
-	}
-
-	needRestart := false
-
-	tx := db.Begin()
-	defer func() {
-		if err != nil {
-			tx.Rollback()
-		} else {
-			tx.Commit()
+// DELETE RETURNING captures the exact assignments removed in the transaction.
+// Legacy traffic records are removed only by the depleted-client operation.
+func deleteClientRows(userId int, clientIds []int, depletedEmails []string) (map[int]bool, error) {
+	affected := make(map[int]bool)
+	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		var ids []int
+		if err := tx.Model(&model.ClientEntity{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id IN ? AND user_id = ?", clientIds, userId).Order("id").Pluck("id", &ids).Error; err != nil {
+			return err
 		}
-	}()
-
-	// Delete inbound mappings
-	err = tx.Where("client_id IN ?", clientIds).Delete(&model.ClientInboundMapping{}).Error
+		if len(ids) != len(clientIds) {
+			return common.NewError("Some clients not found or access denied")
+		}
+		var mappings []model.ClientInboundMapping
+		if err := tx.Clauses(clause.Returning{}).Where("client_id IN ?", ids).Delete(&mappings).Error; err != nil {
+			return err
+		}
+		for _, m := range mappings {
+			affected[m.InboundId] = true
+		}
+		if len(depletedEmails) > 0 {
+			if err := tx.Where("email IN ?", depletedEmails).Delete(&xray.ClientTraffic{}).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Where("id IN ? AND user_id = ?", ids, userId).Delete(&model.ClientEntity{}).Error
+	})
 	if err != nil {
-		return false, err
+		return nil, err
 	}
+	return affected, nil
+}
 
-	// Delete clients
-	err = tx.Where("id IN ? AND user_id = ?", clientIds, userId).Delete(&model.ClientEntity{}).Error
-	if err != nil {
-		return false, err
-	}
-
-	// Update Settings for affected inbounds
-	inboundService := InboundService{}
-	for inboundId := range affectedInboundIds {
-		inbound, err := inboundService.GetInbound(inboundId)
+// Read committed assignments under the per-inbound lock. Try every inbound even if one fails.
+func (s *ClientService) rebuildAfterDeletion(affected map[int]bool) (bool, error) {
+	var restart bool
+	var failures []error
+	for id := range affected {
+		_, needed, err := s.rebuildInboundClients(id)
 		if err != nil {
+			failures = append(failures, fmt.Errorf("clients deleted but failed to rebuild inbound %d: %w", id, err))
 			continue
 		}
-
-		clientEntities, err := s.GetClientsForInbound(inboundId)
-		if err != nil {
-			continue
-		}
-
-		newSettings, err := inboundService.BuildSettingsFromClientEntities(inbound, clientEntities)
-		if err != nil {
-			continue
-		}
-
-		inbound.Settings = newSettings
-		_, inboundNeedRestart, err := inboundService.updateInboundWithRetry(inbound)
-		if err != nil {
-			logger.Warningf("Failed to update inbound %d settings: %v", inboundId, err)
-		} else if inboundNeedRestart {
-			needRestart = true
-		}
+		restart = restart || needed
 	}
-
-	return needRestart, nil
+	return restart, errors.Join(failures...)
 }
 
 // BulkEnable enables or disables multiple clients.
