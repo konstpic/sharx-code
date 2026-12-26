@@ -1,0 +1,63 @@
+name: Republish v2.17.6 contributor credits
+on:
+  push:
+    branches: [main]
+    paths: [release-notes/v2.17.6.md]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  republish:
+    if: github.repository == 'konstpic/sharx-code'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Render and verify both credits
+        env:
+          RELEASE_TAG: v2.17.6
+          VERSION: 2.17.6
+          ON_HUB: 'true'
+          ON_HARBOR: 'false'
+          HARBOR_HOST: ''
+          HARBOR_PROJECT: ''
+        run: |
+          set -eu
+          python3 .github/render-release.py
+          for name in RsNest PhIogiston; do
+            grep -q "@$name" "$RUNNER_TEMP/release-notes.md"
+          done
+      - name: Wait for the original publication workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          while true; do
+            state=$(gh api repos/konstpic/sharx-code/actions/runs/52003978597 --jq '.conclusion // .status')
+            case "$state" in
+              success) break ;;
+              queued|in_progress|waiting|pending) sleep 10 ;;
+              *) exit 1 ;;
+            esac
+          done
+      - name: Publish corrected release notes in both repositories
+        env:
+          CODE_TOKEN: ${{ github.token }}
+          PUBLIC_TOKEN: ${{ secrets.SHARX_REPO_TOKEN }}
+        run: |
+          set -eu
+          for repo in konstpic/SharX konstpic/sharx-code; do
+            if [[ "$repo" == konstpic/SharX ]]; then
+              export GH_TOKEN="$PUBLIC_TOKEN"
+            else
+              export GH_TOKEN="$CODE_TOKEN"
+            fi
+            test -n "$GH_TOKEN"
+            gh release edit v2.17.6 --repo "$repo" --notes-file "$RUNNER_TEMP/release-notes.md"
+            gh release view v2.17.6 --repo "$repo" --json body --jq .body > "$RUNNER_TEMP/published"
+            for name in RsNest PhIogiston; do
+              grep -q "@$name" "$RUNNER_TEMP/published"
+            done
+          done
