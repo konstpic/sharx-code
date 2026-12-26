@@ -21,6 +21,58 @@ import (
 
 const Prefix = "/sharx-mesh/"
 
+// MTU of the mesh WireGuard devices. The default keeps the behaviour of
+// previous versions; a higher value is opt-in per mesh.
+const (
+	MTUMin     = 1280
+	MTUMax     = 1420
+	MTUDefault = MTUMin
+	// MTUOverhead4 and MTUOverhead6 are the bytes WireGuard adds to an inner
+	// packet on the underlay: 32 header + 8 UDP + 20 IPv4, or +40 IPv6.
+	MTUOverhead4 = 60
+	MTUOverhead6 = 80
+	// QUICMinMTU is the smallest WireGuard MTU that carries the first packet a
+	// QUIC server sends. quic-go starts with 1280 bytes of UDP, sent with DF:
+	// 1280 + 8 UDP + 20 IPv4 = 1308. Below it Xray <= 26.11.9 loses the packet
+	// (EMSGSIZE is swallowed) and a Hysteria2 handshake never completes; Xray
+	// >= 26.12.22 recovers, but pays about 200 ms for every new connection.
+	QUICMinMTU = 1308
+)
+
+// MTUSettings is the MTU configuration shared by the panel and every agent.
+type MTUSettings struct {
+	MTU  int  `json:"mtu"`
+	Auto bool `json:"auto"`
+}
+
+// SettingsKey publishes MTUSettings from the controller to the agents. Agents
+// read it at the start of every round, so a saved change applies without a
+// restart; the same values are also seeded into config.json for a cold start.
+const SettingsKey = Prefix + "settings/main"
+
+// ValidMTU reports whether v is an explicitly allowed WireGuard MTU.
+func ValidMTU(v int) bool { return v >= MTUMin && v <= MTUMax }
+
+// ClampMTU maps an unset or out-of-range value to the nearest allowed MTU
+// (unset -> MTUDefault).
+func ClampMTU(v int) int {
+	switch {
+	case v == 0:
+		return MTUDefault
+	case v < MTUMin:
+		return MTUMin
+	case v > MTUMax:
+		return MTUMax
+	}
+	return v
+}
+
+// LinkMTU is the WireGuard MTU of the device towards a peer for an underlay
+// path MTU: path MTU minus the WireGuard overhead, never below MTUMin.
+func LinkMTU(pathMTU int, overhead int) int {
+	return ClampMTU(pathMTU - overhead)
+}
+
 type Node struct {
 	Underlay string `json:"underlay"`
 	Overlay  string `json:"overlay"`
@@ -71,6 +123,14 @@ type Observation struct {
 	Links map[string]Link `json:"links"`
 	IP    string          `json:"ip,omitempty"`
 	Load  float64         `json:"load"`
+	// MTU is the live WireGuard MTU of the device towards each peer, keyed by
+	// peer name. An agent without a single peer reports an empty map; agents
+	// older than the MTU settings report no mtu at all, which tells the two
+	// apart in the status.
+	MTU map[string]int `json:"mtu"`
+	// MTUErrors lists, per peer, why the underlay path MTU could not be
+	// measured (auto mode); such a link stays at the safe default.
+	MTUErrors map[string]string `json:"mtu_error,omitempty"`
 }
 type Graph map[string]map[string]Link
 

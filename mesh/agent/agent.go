@@ -37,6 +37,10 @@ type Config struct {
 	NodesFile string   `json:"nodes_file"`
 	Etcd      []string `json:"etcd"`
 	TLS       TLSFiles `json:"etcd_tls"`
+	// MTU is the WireGuard MTU of every link (1280..1420, unset = 1280). With
+	// MTUAuto each link derives its own value from its underlay path MTU.
+	MTU     int  `json:"mtu,omitempty"`
+	MTUAuto bool `json:"mtu_auto,omitempty"`
 }
 
 func Atomic(path string, value any) error {
@@ -118,6 +122,15 @@ type Agent struct {
 	loads        map[string]float64
 	endpoints    map[string]string
 	sources      map[string]string
+	// linkMTU is the live MTU of each sxm-* device read back after applying it.
+	linkMTU map[string]int
+	// mtuErrors holds, per peer, the last failed underlay measurement.
+	mtuErrors map[string]string
+	// seedMTU and seedMTUAuto are the MTU settings read from config.json at
+	// startup. They are restored when the etcd settings key is deleted, so
+	// deleting the key rolls the agent back to its config.json value.
+	seedMTU     int
+	seedMTUAuto bool
 }
 
 func validPaths(path string, cfg Config) bool {
@@ -136,6 +149,7 @@ func New(path string) (*Agent, error) {
 	if !protocol.Name.MatchString(cfg.Name) || !protocol.Overlay(cfg.Overlay) || !validPaths(path, cfg) {
 		return nil, errors.New("invalid agent configuration")
 	}
+	cfg.MTU = protocol.ClampMTU(cfg.MTU)
 	var nodes map[string]protocol.Node
 	b, e = os.ReadFile(cfg.NodesFile)
 	if e != nil {
@@ -150,7 +164,7 @@ func New(path string) (*Agent, error) {
 	if nodes[cfg.Name].Overlay != cfg.Overlay {
 		return nil, errors.New("agent not present in registry")
 	}
-	a := &Agent{cfg: cfg, path: path, nodes: nodes, trackers: map[string]*protocol.Tracker{}, graph: protocol.Graph{}, hops: map[string]string{}, loads: map[string]float64{}, endpoints: map[string]string{}, sources: map[string]string{}}
+	a := &Agent{cfg: cfg, path: path, nodes: nodes, trackers: map[string]*protocol.Tracker{}, graph: protocol.Graph{}, hops: map[string]string{}, loads: map[string]float64{}, endpoints: map[string]string{}, sources: map[string]string{}, seedMTU: cfg.MTU, seedMTUAuto: cfg.MTUAuto}
 	if len(cfg.Etcd) > 0 {
 		c, e := TLSClient(cfg.TLS)
 		if e != nil {
@@ -163,6 +177,19 @@ func New(path string) (*Agent, error) {
 func (a *Agent) refresh(ctx context.Context) {
 	if a.store == nil {
 		return
+	}
+
+	// MTU settings apply live: a value saved in the panel reaches every link on
+	// the next round. The etcd key is the live value, config.json the startup
+	// default: deleting the key restores the seeded config.json value (the
+	// rollback path), an unreachable etcd keeps the current value.
+	var mtu protocol.MTUSettings
+	if found, e := a.store.Get(ctx, protocol.SettingsKey, &mtu); e == nil {
+		if found && protocol.ValidMTU(mtu.MTU) {
+			a.cfg.MTU, a.cfg.MTUAuto = mtu.MTU, mtu.Auto
+		} else if !found {
+			a.cfg.MTU, a.cfg.MTUAuto = protocol.ClampMTU(a.seedMTU), a.seedMTUAuto
+		}
 	}
 
 	// The complete registry is a single atomic value. A half-published bootstrap
@@ -300,7 +327,7 @@ func (a *Agent) links(ctx context.Context) error {
 		if src != "" {
 			a.sources[p] = src
 		}
-		for _, args := range [][]string{{"link", "set", d, "mtu", "1280", "up"}, {"addr", "replace", link(a.cfg.Overlay, n.Overlay), "peer", link(n.Overlay, a.cfg.Overlay), "dev", d}} {
+		for _, args := range [][]string{{"link", "set", d, "mtu", strconv.Itoa(a.peerMTU(ctx, p, n)), "up"}, {"addr", "replace", link(a.cfg.Overlay, n.Overlay), "peer", link(n.Overlay, a.cfg.Overlay), "dev", d}} {
 			if e := must(ctx, "ip", args...); e != nil {
 				return e
 			}
@@ -315,13 +342,18 @@ func (a *Agent) links(ctx context.Context) error {
 	}
 	var links []struct {
 		Name string `json:"ifname"`
+		MTU  int    `json:"mtu"`
 	}
 	if e = json.Unmarshal([]byte(b), &links); e != nil {
 		return e
 	}
+	live := map[string]int{}
 	for _, l := range links {
 		if strings.HasPrefix(l.Name, "sxm-") {
 			p := strings.TrimPrefix(l.Name, "sxm-")
+			if l.MTU > 0 {
+				live[p] = l.MTU
+			}
 			if _, ok := a.nodes[p]; !ok || p == a.cfg.Name {
 				if e = must(ctx, "ip", "link", "del", l.Name); e != nil {
 					return e
@@ -329,6 +361,7 @@ func (a *Agent) links(ctx context.Context) error {
 			}
 		}
 	}
+	a.linkMTU = live
 	chain := "DOCKER-USER"
 	if _, e := command(ctx, "iptables", "-S", chain); e != nil {
 		chain = "FORWARD"
@@ -457,7 +490,19 @@ func (a *Agent) Round(ctx context.Context) error {
 	}
 	local := a.measure()
 	a.graph[a.cfg.Name] = local
-	obs := protocol.Observation{TS: time.Now().Unix(), Links: local, IP: publicIP(ctx)}
+	obs := protocol.Observation{TS: time.Now().Unix(), Links: local, IP: publicIP(ctx), MTU: map[string]int{}, MTUErrors: map[string]string{}}
+	for p := range a.nodes {
+		if p != a.cfg.Name {
+			if m, ok := a.linkMTU[p]; ok {
+				obs.MTU[p] = m
+			}
+		}
+	}
+	for p, why := range a.mtuErrors {
+		if _, peer := a.nodes[p]; peer && p != a.cfg.Name {
+			obs.MTUErrors[p] = why
+		}
+	}
 	if b, e := os.ReadFile("/proc/loadavg"); e == nil {
 		f := strings.Fields(string(b))
 		if len(f) > 0 {
@@ -500,7 +545,10 @@ func (a *Agent) Round(ctx context.Context) error {
 		}
 	}
 	a.hops = hops
-	status := map[string]any{"node": a.cfg.Name, "ts": obs.TS, "links": local, "via": via}
+	status := map[string]any{"node": a.cfg.Name, "ts": obs.TS, "links": local, "via": via, "mtu": obs.MTU}
+	if len(obs.MTUErrors) > 0 {
+		status["mtu_error"] = obs.MTUErrors
+	}
 	statusFile := filepath.Join(filepath.Dir(a.path), "status.json")
 	if a.cfg.KeyFile == "/etc/wireguard/sharx-mesh.key" {
 		statusFile = "/run/sharx-mesh/status.json"

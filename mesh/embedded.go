@@ -145,7 +145,7 @@ func (c *Controller) configureEmbedded(name string) error {
 	for _, m := range c.members {
 		eps = append(eps, m.ClientURL)
 	}
-	return c.agentCall(name, "configure", embedded.Setup{Name: name, Overlay: d.Overlay, Nodes: c.seed(), Etcd: eps, CA: string(c.caPEM), Cert: string(cert), Key: string(key)}, nil)
+	return c.agentCall(name, "configure", embedded.Setup{Name: name, Overlay: d.Overlay, Nodes: c.seed(), Etcd: eps, MTU: c.settings.MTU, MTUAuto: c.settings.MTUAuto, CA: string(c.caPEM), Cert: string(cert), Key: string(key)}, nil)
 }
 
 type agentTransport struct {

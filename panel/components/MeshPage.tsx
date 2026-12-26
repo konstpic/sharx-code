@@ -39,6 +39,8 @@ import { MeshProbes, type MeshProbeTarget } from "@/components/mesh/MeshProbes";
 import { MeshRelayScopeSelect } from "@/components/mesh/MeshRelayScopeSelect";
 import {
   availableRelayInbounds,
+  meshSettingsMTU,
+  nodeMTULabel,
   relayNodeId,
   type MeshView,
   type RelayInboundOption,
@@ -52,6 +54,9 @@ type Settings = {
   sni: string;
   balancer_uuid: string;
   interval: number;
+  /** WireGuard MTU of the mesh links (1280–1420); auto derives it per link. */
+  mtu: number;
+  mtu_auto: boolean;
   /** Checks per connection: one entry per node (empty node = all exit nodes). */
   probes?: MeshProbeTarget[];
 };
@@ -95,6 +100,8 @@ const defaults: Settings = {
   sni: "",
   balancer_uuid: "",
   interval: 30,
+  mtu: 1280,
+  mtu_auto: false,
   probes: [],
 };
 function Field({
@@ -157,7 +164,12 @@ export function MeshPage() {
     if (!alive.current) return;
     setStatus(r.obj);
     if (!initialized.current) {
-      setSettings(r.obj.settings);
+      // An API without the MTU fields keeps the default of 1280.
+      setSettings({
+        ...defaults,
+        ...r.obj.settings,
+        mtu: r.obj.settings.mtu || defaults.mtu,
+      });
       setPorts(r.obj.settings.probe_ports.join(", "));
       initialized.current = true;
     }
@@ -222,12 +234,17 @@ export function MeshPage() {
       clearTimeout(timer);
     };
   }, [multi, load, tr]);
-  const mutate = async (path: string, body: object) => {
+  const mutate = async (
+    path: string,
+    body: object,
+    saved?: (obj: unknown) => void,
+  ) => {
     setPending(true);
     setError("");
     try {
       const r = await postJson(panel(`mesh/${path}`), body, true);
       if (!r.success) throw new Error(r.msg);
+      if (saved) saved(r.obj);
       await load();
       return true;
     } catch (e) {
@@ -460,6 +477,45 @@ export function MeshPage() {
                     onChange={(e) => setPorts(e.target.value)}
                   />
                 </Field>
+                <Field
+                  title={tr("mtuWireGuard", "WireGuard MTU")}
+                  hint={tr(
+                    "mtuHint",
+                    "1280–1420. QUIC relays (Hysteria2) need at least 1308.",
+                  )}
+                >
+                  <Input
+                    type="number"
+                    min={1280}
+                    max={1420}
+                    step={1}
+                    disabled={!operate || settings.mtu_auto}
+                    value={settings.mtu}
+                    onChange={(e) =>
+                      setSettings((s) => ({
+                        ...s,
+                        mtu: Number(e.target.value),
+                      }))
+                    }
+                  />
+                </Field>
+                <div className="flex items-end pb-6">
+                  <CheckboxField
+                    className="min-h-11"
+                    label={tr(
+                      "mtuAuto",
+                      "Auto: derive the MTU of every link from its underlay path",
+                    )}
+                    checked={settings.mtu_auto}
+                    disabled={!operate}
+                    onChange={(e) =>
+                      setSettings((s) => ({
+                        ...s,
+                        mtu_auto: e.target.checked,
+                      }))
+                    }
+                  />
+                </div>
               </div>
               {probes.length === 0 && (
                 <p className="mt-3 text-sm text-[var(--fg-muted)]">
@@ -578,20 +634,31 @@ export function MeshPage() {
                     loading={pending}
                     disabled={busy}
                     onClick={() =>
-                      void mutate("settings", {
-                        ...settings,
-                        probe_ports: ports
-                          .split(",")
-                          .filter((p) => p.trim())
-                          .map(Number),
-                        probes: probes
-                          .filter((p) => p && p.port && p.sni && p.on !== false)
-                          .map((p) => ({
-                            node: p.node || "",
-                            port: Number(p.port),
-                            sni: p.sni,
-                          })),
-                      })
+                      void mutate(
+                        "settings",
+                        {
+                          ...meshSettingsMTU(settings),
+                          probe_ports: ports
+                            .split(",")
+                            .filter((p) => p.trim())
+                            .map(Number),
+                          probes: probes
+                            .filter(
+                              (p) => p && p.port && p.sni && p.on !== false,
+                            )
+                            .map((p) => ({
+                              node: p.node || "",
+                              port: Number(p.port),
+                              sni: p.sni,
+                            })),
+                        },
+                        // The answer carries the stored settings: a manual
+                        // MTU that auto mode left out comes back inherited.
+                        (obj) => {
+                          const mtu = (obj as { mtu?: number } | null)?.mtu;
+                          if (mtu) setSettings((s) => ({ ...s, mtu }));
+                        },
+                      )
                     }
                   >
                     {tr("save", "Save configuration")}
@@ -718,6 +785,11 @@ export function MeshPage() {
                                 {status.relays?.[name]?.pending
                                   ? ` · ${tr("recovering", "Relay operation pending")}`
                                   : ""}
+                                {top?.mtu_reported === false
+                                  ? ` · ${tr("mtuNotReported", "MTU not reported by this agent image (1280 assumed)")}`
+                                  : nodeMTULabel(top)
+                                    ? ` · MTU ${nodeMTULabel(top)}`
+                                    : ""}
                               </p>
                             </div>
                             {operate && (
