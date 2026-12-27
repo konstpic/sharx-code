@@ -30,7 +30,7 @@ balancers            id, name, address (public host clients see), api_address, e
                      engine (haproxy|nginx), auth/pairing fields (as nodes), status, last_check,
                      agent_version, engine_version, config_hash, applied_hash, last_error, sort_order
 balancer_pools       id, balancer_id, inbound_id, listen_port (0 = inbound port),
-                     algorithm (roundrobin|leastconn|source), sub_enabled, sub_mode (replace|prepend|append),
+                     algorithm (roundrobin|leastconn|source), sub_enabled, sub_mode (replace|prepend|append|failover),
                      auto_members, enable, sort_order
 balancer_pool_members pool_id, node_id, weight, backup, enable, address_override, port_override
 ```
@@ -74,6 +74,7 @@ second balancer. Balancer pools are therefore a native step in the same function
 | `replace` | only the balancer entry (several replace pools: all of them). Node IPs are hidden. |
 | `prepend` (default choice in the UI) | balancer first, then the direct node entries as fallback. |
 | `append` | direct node entries, balancer last. |
+| `failover` | link subscriptions: only the balancer entry (same as `replace`). JSON subscriptions: one Xray config per pool with the balancer as primary and the pool's enabled direct nodes as `reserve-1..N` outbounds, loopback `chain-2..N+1`, `routing.balancers` (`se-auto` -> `chain-2` -> `se-chain-2` -> ...), `burstObservatory` probing `proxy` and every reserve; existing rules that target `outboundTag: proxy` are rewritten to `balancerTag: se-auto`. |
 
 The mode is chosen per pool. Disabling `sub_enabled` gives "direct only" for that inbound (the pool still balances,
 the client just does not see it). Every entry (balancer, each direct node) can be shown or hidden on its own via
@@ -109,7 +110,12 @@ auto-install (host key pinned).
   whose inbound is **balancer-only** (`replace` mode with the node port firewalled). Off by default.
 * **Health checking.** HAProxy checks backends actively; nginx OSS only reacts to failed connects.
 * **Single point of failure.** One balancer is one entry point. Use `prepend`/`append` so clients keep direct nodes
-  as a fallback, or run two balancers with two hosts.
+  as a fallback, or `failover` so JSON-subscription clients (Happ and other Xray-JSON clients) switch from the balancer to
+  direct node outbounds automatically using Xray `routing.balancers` + `burstObservatory` (probe: HEAD
+  `https://www.gstatic.com/generate_204`, interval 60s, timeout 10s, sampling 1). `failover` only protects clients
+  that consume the JSON subscription; link-only clients keep the balancer-only view. Direct reserve addresses come
+  from the inbound node bindings (published address/port or node address + inbound port) and are included for every
+  enabled pool member.
 * **CDN/WS scenarios** that need TLS termination are out of scope for the first version (use Hosts + a CDN).
 
 ## Phases

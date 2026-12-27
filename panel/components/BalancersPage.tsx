@@ -33,7 +33,7 @@ import {
 const BALANCER_DOCKER_IMAGE = "docker.io/konstpic/sharxbalancer:latest";
 
 type Engine = "haproxy" | "nginx";
-type SubMode = "replace" | "prepend" | "append";
+type SubMode = "replace" | "prepend" | "append" | "failover";
 type Algo = "roundrobin" | "leastconn" | "source";
 type WeightMode = "manual" | "load" | "ping";
 
@@ -327,6 +327,7 @@ export function BalancersPage() {
   const modeLabel = (m: SubMode, on: boolean) => {
     if (!on) return t("pages.balancers.subHiddenShort", { defaultValue: "Direct only" });
     if (m === "replace") return t("pages.balancers.subReplaceShort", { defaultValue: "Balancer only" });
+    if (m === "failover") return t("pages.balancers.subFailoverShort", { defaultValue: "Failover (JSON)" });
     if (m === "append") return t("pages.balancers.subAppendShort", { defaultValue: "Direct, then balancer" });
     return t("pages.balancers.subPrependShort", { defaultValue: "Balancer, then direct" });
   };
@@ -914,6 +915,16 @@ function PoolModal({
       on: true,
       head: t("pages.balancers.subReplace", { defaultValue: "Balancer only" }),
       desc: t("pages.balancers.subReplaceDesc", { defaultValue: "Node addresses are hidden. If the balancer is down, the client has no route." }),
+    },
+    {
+      id: "failover",
+      mode: "failover",
+      on: true,
+      head: t("pages.balancers.subFailover", { defaultValue: "Failover JSON (balancer + direct nodes)" }),
+      desc: t("pages.balancers.subFailoverDesc", {
+        defaultValue:
+          "JSON subscription gets one config: the balancer is primary, the pool's direct nodes are reserves; the client switches automatically using routing.balancers and burstObservatory. Link subscriptions still show the balancer only.",
+      }),
     },
     {
       id: "hidden",

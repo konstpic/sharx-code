@@ -206,6 +206,9 @@ func (s *SubJsonService) GetJson(subId string, host string, c *gin.Context) (str
 }
 
 func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, host string, warned map[int]struct{}) []json_util.RawMessage {
+	if failover := s.getFailoverConfigs(inbound, client, host, warned); len(failover) > 0 {
+		return failover
+	}
 	var newJsonArray []json_util.RawMessage
 	stream := s.streamData(inbound.StreamSettings)
 	// Panel-only key: the hysteria2 multi-port range is carried by the share
@@ -300,23 +303,8 @@ func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, 
 
 		var newOutbounds []json_util.RawMessage
 
-		switch string(model.NormalizeProtocol(inbound.Protocol)) {
-		case string(model.VMESS):
-			newOutbounds = append(newOutbounds, s.genVnext(inbound, streamSettings, client))
-		case string(model.VLESS):
-			newOutbounds = append(newOutbounds, s.genVless(inbound, streamSettings, client))
-		case string(model.Trojan), string(model.Shadowsocks):
-			newOutbounds = append(newOutbounds, s.genServer(inbound, streamSettings, client))
-		case string(model.Masque):
-			if mx := s.genMasque(inbound, newStream, client); len(mx) > 0 {
-				newOutbounds = append(newOutbounds, mx)
-			}
-		case string(model.Mixed):
-			if mx := s.genMixed(inbound, streamSettings, client); len(mx) > 0 {
-				newOutbounds = append(newOutbounds, mx)
-			}
-		case string(model.Hysteria), string(model.Hysteria2):
-			newOutbounds = append(newOutbounds, s.genHy(inbound, newStream, client))
+		if ob := s.genProtocolOutbound(inbound, streamSettings, newStream, client); len(ob) > 0 {
+			newOutbounds = append(newOutbounds, ob)
 		}
 
 		if len(newOutbounds) == 0 {
@@ -343,6 +331,276 @@ func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, 
 	}
 
 	return newJsonArray
+}
+
+// genProtocolOutbound builds the protocol-specific Xray outbound for one endpoint.
+// The caller is responsible for setting inbound.Listen/Port to the endpoint address/port;
+// the returned outbound always has tag "proxy" (use retagJSONOutbound for reserve outbounds).
+func (s *SubJsonService) genProtocolOutbound(inbound *model.Inbound, streamSettings json_util.RawMessage, newStream map[string]any, client model.Client) json_util.RawMessage {
+	switch string(model.NormalizeProtocol(inbound.Protocol)) {
+	case string(model.VMESS):
+		return s.genVnext(inbound, streamSettings, client)
+	case string(model.VLESS):
+		return s.genVless(inbound, streamSettings, client)
+	case string(model.Trojan), string(model.Shadowsocks):
+		return s.genServer(inbound, streamSettings, client)
+	case string(model.Masque):
+		return s.genMasque(inbound, newStream, client)
+	case string(model.Mixed):
+		return s.genMixed(inbound, streamSettings, client)
+	case string(model.Hysteria), string(model.Hysteria2):
+		return s.genHy(inbound, newStream, client)
+	}
+	return nil
+}
+
+// retagJSONOutbound rewrites the top-level tag of a generated outbound.
+func retagJSONOutbound(raw json_util.RawMessage, tag string) json_util.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return raw
+	}
+	m["tag"] = tag
+	out, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+// cloneJSONMap makes a deep copy of a decoded JSON object so a per-config change
+// (routing rules/balancers, stream settings) never mutates the shared template.
+func cloneJSONMap(in map[string]any) map[string]any {
+	if in == nil {
+		return map[string]any{}
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		return map[string]any{}
+	}
+	var out map[string]any
+	if err := json.Unmarshal(b, &out); err != nil || out == nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+// failoverReserveRows resolves the direct subscription addresses for the pool's
+// enabled members. Per-node published address/port overrides are honoured; when
+// they are empty the node's public address and the inbound port are used.
+func (s *SubJsonService) failoverReserveRows(inbound *model.Inbound, entry service.BalancerFailoverEntry) []AddressPort {
+	if s.SubService == nil || len(entry.Members) == 0 {
+		return nil
+	}
+	rows, err := s.SubService.nodeService.GetInboundNodeSubscriptionRows(inbound.Id)
+	if err != nil || len(rows) == 0 {
+		return nil
+	}
+	byNode := make(map[int]AddressPort, len(rows))
+	for _, row := range rows {
+		addr := strings.TrimSpace(row.Mapping.PublishedAddress)
+		if addr == "" {
+			addr = s.SubService.extractNodeHost(row.Node.Address)
+		}
+		if addr == "" {
+			continue
+		}
+		port := row.Mapping.PublishedPort
+		if port <= 0 {
+			port = inbound.Port
+		}
+		byNode[row.Node.Id] = AddressPort{
+			Address: addr,
+			Port:    port,
+			Src:     AddrSource{Kind: model.HostKindPlacement, NodeId: row.Node.Id},
+		}
+	}
+	out := make([]AddressPort, 0, len(entry.Members))
+	seen := make(map[int]struct{}, len(entry.Members))
+	for _, m := range entry.Members {
+		if _, dup := seen[m.NodeId]; dup {
+			continue
+		}
+		seen[m.NodeId] = struct{}{}
+		if ap, ok := byNode[m.NodeId]; ok && ap.Address != "" {
+			out = append(out, ap)
+		}
+	}
+	return out
+}
+
+// failoverObservatoryInterval is the probe cadence of the generated burstObservatory.
+// These defaults match the common Xray failover template and can be changed here if needed.
+const (
+	failoverObservatoryInterval = "60s"
+	failoverObservatoryTimeout  = "10s"
+	failoverProbeDestination    = "https://www.gstatic.com/generate_204"
+)
+
+// getFailoverConfigs emits one JSON-subscription config per failover-mode pool on the inbound.
+// The config contains the balancer as outbound "proxy", every enabled pool member as a direct
+// "reserve-N" outbound, loopback outbounds "chain-2".."chain-(N+1)", routing.balancers chaining
+// "proxy -> reserve-1 -> ... -> reserve-N" and a burstObservatory probing all of them.
+// Link subscriptions still contain only the balancer entry (see applyBalancerEntries).
+func (s *SubJsonService) getFailoverConfigs(inbound *model.Inbound, client model.Client, host string, warned map[int]struct{}) []json_util.RawMessage {
+	if s.SubService == nil || inbound == nil {
+		return nil
+	}
+	entries := s.SubService.balancerService.FailoverEntries(inbound.Id, inbound.Port)
+	if len(entries) == 0 {
+		return nil
+	}
+	baseStream := s.streamData(inbound.StreamSettings)
+	delete(baseStream, hysteria.MultiPortKey)
+	delete(baseStream, "externalProxy")
+	ownFM, _ := baseStream["finalmask"].(map[string]any)
+
+	var results []json_util.RawMessage
+	for _, entry := range entries {
+		if strings.TrimSpace(entry.Address) == "" {
+			continue
+		}
+		reserves := s.failoverReserveRows(inbound, entry)
+		remark := s.SubService.genRemark(inbound, client.Email, "", nil)
+		if rawCfg := s.buildFailoverConfig(inbound, client, entry, reserves, baseStream, ownFM, remark, warned); len(rawCfg) > 0 {
+			results = append(results, rawCfg)
+		}
+	}
+	return results
+}
+
+// buildFailoverConfig renders the single Xray JSON config for one failover pool entry.
+func (s *SubJsonService) buildFailoverConfig(inbound *model.Inbound, client model.Client, entry service.BalancerFailoverEntry, reserves []AddressPort, baseStream map[string]any, ownFM map[string]any, remark string, warned map[int]struct{}) json_util.RawMessage {
+	if inbound == nil || strings.TrimSpace(entry.Address) == "" {
+		return nil
+	}
+	streamCopy := cloneJSONMap(baseStream)
+	if notes := s.applyFinalmaskDefaults(streamCopy, inbound, ownFM); len(notes) > 0 && warned != nil {
+		if _, seen := warned[inbound.Id]; !seen {
+			warned[inbound.Id] = struct{}{}
+			logger.Warningf("JSON subscription: inbound %d (%s): %s", inbound.Id, inbound.Tag, strings.Join(notes, "; "))
+		}
+	}
+	streamSettings, _ := json.MarshalIndent(streamCopy, "", "  ")
+
+	primary := *inbound
+	primary.Listen = entry.Address
+	primary.Port = entry.Port
+	proxyRaw := s.genProtocolOutbound(&primary, streamSettings, cloneJSONMap(streamCopy), client)
+	if len(proxyRaw) == 0 {
+		return nil
+	}
+	proxyRaw = retagJSONOutbound(proxyRaw, "proxy")
+	outbounds := []json_util.RawMessage{proxyRaw}
+
+	reserveTags := make([]string, 0, len(reserves))
+	for _, r := range reserves {
+		ib := *inbound
+		ib.Listen = r.Address
+		ib.Port = r.Port
+		raw := s.genProtocolOutbound(&ib, streamSettings, cloneJSONMap(streamCopy), client)
+		if len(raw) == 0 {
+			continue
+		}
+		tag := fmt.Sprintf("reserve-%d", len(reserveTags)+1)
+		outbounds = append(outbounds, retagJSONOutbound(raw, tag))
+		reserveTags = append(reserveTags, tag)
+	}
+
+	var loopbacks []json_util.RawMessage
+	var balancers []any
+	var chainRules []any
+	if len(reserveTags) > 0 {
+		for i, tag := range reserveTags {
+			chainTag := fmt.Sprintf("chain-%d", i+2)
+			inboundTag := chainTag + "-in"
+			lb, _ := json.Marshal(map[string]any{
+				"tag":      chainTag,
+				"protocol": "loopback",
+				"settings": map[string]any{"inboundTag": inboundTag},
+			})
+			loopbacks = append(loopbacks, lb)
+			balTag := fmt.Sprintf("se-chain-%d", i+2)
+			bal := map[string]any{
+				"tag":      balTag,
+				"selector": []string{tag},
+				"strategy": map[string]any{"type": "random"},
+			}
+			if i+1 < len(reserveTags) {
+				bal["fallbackTag"] = fmt.Sprintf("chain-%d", i+3)
+			}
+			balancers = append(balancers, bal)
+			chainRules = append(chainRules, map[string]any{
+				"type":        "field",
+				"inboundTag":  []string{inboundTag},
+				"balancerTag": balTag,
+			})
+		}
+		balancers = append([]any{map[string]any{
+			"tag":         "se-auto",
+			"selector":    []string{"proxy"},
+			"strategy":    map[string]any{"type": "random"},
+			"fallbackTag": "chain-2",
+		}}, balancers...)
+	}
+	outbounds = append(outbounds, loopbacks...)
+	outbounds = append(outbounds, s.defaultOutbounds...)
+
+	newConfigJson := make(map[string]any, len(s.configJson)+3)
+	maps.Copy(newConfigJson, s.configJson)
+	newConfigJson["outbounds"] = outbounds
+	newConfigJson["remarks"] = remark
+
+	if len(reserveTags) > 0 {
+		routing := cloneJSONMap(s.asMap(newConfigJson["routing"]))
+		rules := make([]any, 0, len(chainRules)+4)
+		rules = append(rules, chainRules...)
+		if existing, ok := routing["rules"].([]any); ok {
+			for _, rr := range existing {
+				if rm, ok := rr.(map[string]any); ok {
+					if tag, _ := rm["outboundTag"].(string); tag == "proxy" {
+						delete(rm, "outboundTag")
+						rm["balancerTag"] = "se-auto"
+					}
+				}
+				rules = append(rules, rr)
+			}
+		}
+		routing["rules"] = rules
+		routing["balancers"] = balancers
+		newConfigJson["routing"] = routing
+
+		subjects := make([]string, 0, 1+len(reserveTags))
+		subjects = append(subjects, "proxy")
+		subjects = append(subjects, reserveTags...)
+		newConfigJson["burstObservatory"] = map[string]any{
+			"subjectSelector": subjects,
+			"pingConfig": map[string]any{
+				"destination": failoverProbeDestination,
+				"httpMethod":  "HEAD",
+				"interval":    failoverObservatoryInterval,
+				"sampling":    1,
+				"timeout":     failoverObservatoryTimeout,
+			},
+		}
+	}
+
+	rawCfg, err := json.MarshalIndent(newConfigJson, "", "  ")
+	if err != nil {
+		return nil
+	}
+	return rawCfg
+}
+
+// asMap returns v as a map[string]any, or nil when v is not an object.
+func (s *SubJsonService) asMap(v any) map[string]any {
+	if m, ok := v.(map[string]any); ok {
+		return m
+	}
+	return nil
 }
 
 // finalMaskTemplateProtocols lists inbound protocols whose JSON-subscription

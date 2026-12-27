@@ -38,6 +38,7 @@ func TestApplyBalancerEntries(t *testing.T) {
 		{"prepend", []service.BalancerSubEntry{{Address: "lb", Mode: model.BalancerSubPrepend}}, []string{"lb", "n1", "n2"}},
 		{"append", []service.BalancerSubEntry{{Address: "lb", Mode: model.BalancerSubAppend}}, []string{"n1", "n2", "lb"}},
 		{"replace", []service.BalancerSubEntry{{Address: "lb", Mode: model.BalancerSubReplace}}, []string{"lb"}},
+		{"failover is balancer-only in links", []service.BalancerSubEntry{{Address: "lb", Mode: model.BalancerSubFailover}}, []string{"lb"}},
 		{"two replace", []service.BalancerSubEntry{{Address: "lb1", Mode: model.BalancerSubReplace}, {Address: "lb2", Mode: model.BalancerSubReplace}}, []string{"lb1", "lb2"}},
 		{"replace plus prepend keeps both", []service.BalancerSubEntry{{Address: "lb1", Mode: model.BalancerSubReplace}, {Address: "lb2", Mode: model.BalancerSubPrepend}}, []string{"lb2", "lb1"}},
 		{"prepend and append", []service.BalancerSubEntry{{Address: "a", Mode: model.BalancerSubPrepend}, {Address: "z", Mode: model.BalancerSubAppend}}, []string{"a", "n1", "n2", "z"}},

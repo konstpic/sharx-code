@@ -3708,8 +3708,10 @@ func (s *SubService) registerHWIDFromRequest(c *gin.Context, clientEntity *model
 	return nil
 }
 
-// applyBalancerEntries adds balancer addresses to the subscription entries. All "replace" pools replace the direct
-// entries (and the Host); "prepend" pools go first, "append" pools last. With no balancer entries the input is returned as is.
+// applyBalancerEntries adds balancer addresses to the subscription entries. All "replace" and "failover" pools replace
+// the direct entries (and the Host) in link subscriptions; "prepend" pools go first, "append" pools last. With no balancer
+// entries the input is returned as is. (The JSON subscription builder emits failover pools as one config with reserve
+// outbounds and Xray routing balancers instead of separate link entries.)
 func applyBalancerEntries(direct []AddressPort, entries []service.BalancerSubEntry) []AddressPort {
 	if len(entries) == 0 {
 		return direct
@@ -3720,7 +3722,7 @@ func applyBalancerEntries(direct []AddressPort, entries []service.BalancerSubEnt
 	var replace, prepend, appendix []AddressPort
 	for _, e := range entries {
 		switch e.Mode {
-		case model.BalancerSubReplace:
+		case model.BalancerSubReplace, model.BalancerSubFailover:
 			replace = append(replace, mk(e))
 		case model.BalancerSubAppend:
 			appendix = append(appendix, mk(e))

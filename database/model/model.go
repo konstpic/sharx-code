@@ -864,6 +864,10 @@ const (
 	BalancerSubReplace = "replace"
 	BalancerSubPrepend = "prepend"
 	BalancerSubAppend  = "append"
+	// BalancerSubFailover keeps the balancer as the single entry in link
+	// subscriptions, but emits one JSON-subscription config per pool with the
+	// balancer as primary and the pool's direct nodes as Xray fallback outbounds.
+	BalancerSubFailover = "failover"
 )
 
 // Balancer is a separate server running an L4 proxy (HAProxy or nginx stream) in front of nodes.
@@ -950,13 +954,15 @@ type BalancerPoolMember struct {
 
 func (BalancerPoolMember) TableName() string { return "balancer_pool_members" }
 
-// NormalizeBalancerSubMode returns replace, prepend or append (default prepend).
+// NormalizeBalancerSubMode returns replace, prepend, append or failover (default prepend).
 func NormalizeBalancerSubMode(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case BalancerSubReplace:
 		return BalancerSubReplace
 	case BalancerSubAppend:
 		return BalancerSubAppend
+	case BalancerSubFailover:
+		return BalancerSubFailover
 	default:
 		return BalancerSubPrepend
 	}

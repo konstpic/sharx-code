@@ -842,6 +842,60 @@ func (s *BalancerService) SubscriptionEntries(inboundId int, inboundPort int) []
 	return out
 }
 
+// BalancerFailoverMember is an enabled direct node of a failover-mode pool.
+type BalancerFailoverMember struct {
+	NodeId int
+	Backup bool
+}
+
+// BalancerFailoverEntry describes a failover-mode pool: the balancer entry for the
+// primary outbound and the pool's direct nodes for the reserve outbounds.
+type BalancerFailoverEntry struct {
+	Address string
+	Port    int // resolved listen port (never 0)
+	Name    string
+	PoolId  int
+	Members []BalancerFailoverMember
+}
+
+// FailoverEntries lists the enabled failover-mode pools for an inbound.
+// Link subscriptions treat failover as replace (balancer only); the JSON
+// subscription builder uses these entries to emit a single client config with
+// Xray routing balancers, loopback chains and burstObservatory.
+func (s *BalancerService) FailoverEntries(inboundId int, inboundPort int) []BalancerFailoverEntry {
+	db := database.GetDB()
+	var pools []model.BalancerPool
+	if err := db.Where("inbound_id = ? AND enable = ? AND sub_enabled = ? AND LOWER(sub_mode) = ?", inboundId, true, true, model.BalancerSubFailover).
+		Order("id ASC").Find(&pools).Error; err != nil || len(pools) == 0 {
+		return nil
+	}
+	nodeSvc := &NodeService{}
+	var out []BalancerFailoverEntry
+	for _, p := range pools {
+		var b model.Balancer
+		if err := db.First(&b, p.BalancerId).Error; err != nil || !b.Enable || strings.TrimSpace(b.Address) == "" {
+			continue
+		}
+		port := p.ListenPort
+		if port <= 0 {
+			port = inboundPort
+		}
+		entry := BalancerFailoverEntry{Address: strings.TrimSpace(b.Address), Port: port, Name: b.Name, PoolId: p.Id}
+		members, err := s.effectiveMembers(&p, nodeSvc)
+		if err != nil {
+			continue
+		}
+		for _, m := range members {
+			if !m.Enable || m.NodeStatus == "disabled" {
+				continue
+			}
+			entry.Members = append(entry.Members, BalancerFailoverMember{NodeId: m.NodeId, Backup: m.Backup})
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 func orUnknown(s string) string {
 	if s == "" {
 		return "unknown"
