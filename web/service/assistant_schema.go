@@ -39,7 +39,7 @@ func assistantSchemaFor(only []string, allowPrepared ...bool) map[string]any {
 		"assign_bundle": {"clientId", "bundleId"}, "create_pool": {"balancerId", "inboundId"}, "apply_balancer": {"balancerId"}, "check_node": {"nodeId"}, "check_balancer": {"balancerId"}, "verify_proxy": {"inboundId", "clientId"},
 	}
 	var alternatives []any
-	columns["algorithm"], columns["weightMode"], columns["subMode"] = names("roundrobin", "leastconn", "source"), names("manual", "load", "ping"), names("prepend", "append", "replace")
+	columns["algorithm"], columns["weightMode"], columns["subMode"] = names("roundrobin", "leastconn", "source"), names("manual", "load", "ping"), names("prepend", "append", "replace", "failover")
 	columns["subEnabled"] = map[string]string{"type": "boolean"}
 	columns["proxyProtocol"], columns["healthCheck"] = map[string]string{"type": "boolean"}, map[string]string{"type": "boolean"}
 	columns["security"], columns["serverName"] = names("reality"), str

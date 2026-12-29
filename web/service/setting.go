@@ -1181,6 +1181,23 @@ func (s *SettingService) GetSubJsonFinalMask() (string, error) {
 	return s.getString("subJsonFinalMask")
 }
 
+// GetSubJsonFailoverProbe returns the overrides of the failover-mode JSON
+// subscription burstObservatory probe: destination URL, interval and timeout
+// (Xray duration strings, e.g. "60s"). Empty values mean "use the built-in
+// default" (https://www.gstatic.com/generate_204, 60s, 10s) — the JSON builder
+// fills them in. Deployments where Google's endpoint is unreachable can point
+// the probe at their own 204 endpoint or change the cadence.
+func (s *SettingService) GetSubJsonFailoverProbe() (destination, interval, timeout string) {
+	read := func(key string) string {
+		setting, err := s.getSetting(key)
+		if err != nil || setting == nil {
+			return ""
+		}
+		return strings.TrimSpace(setting.Value)
+	}
+	return read("subJsonFailoverProbeDestination"), read("subJsonFailoverProbeInterval"), read("subJsonFailoverProbeTimeout")
+}
+
 func (s *SettingService) GetSubProviderID() (string, error) {
 	return s.getString("subProviderID")
 }
@@ -1445,8 +1462,31 @@ func (s *SettingService) SetHwidMode(mode string) error {
 	return s.setString("hwidMode", mode)
 }
 
+// validateFailoverProbeSettings rejects failover JSON probe interval/timeout
+// values that Xray cannot parse. Xray reads them with time.ParseDuration, so a
+// bare number like "60" would make every failover JSON subscription fail to load
+// on the client. Empty means "use the built-in default"; otherwise the value must
+// be a Go duration with a unit (e.g. "60s").
+func validateFailoverProbeSettings(allSetting *entity.AllSetting) error {
+	for _, probe := range []struct{ key, value string }{
+		{"subJsonFailoverProbeInterval", allSetting.SubJsonFailoverProbeInterval},
+		{"subJsonFailoverProbeTimeout", allSetting.SubJsonFailoverProbeTimeout},
+	} {
+		if v := strings.TrimSpace(probe.value); v != "" {
+			if _, err := time.ParseDuration(v); err != nil {
+				return common.NewErrorf("%s: %q is not a valid duration (add a unit, e.g. 60s)", probe.key, probe.value)
+			}
+		}
+	}
+	return nil
+}
+
 func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting) error {
 	if err := allSetting.CheckValid(); err != nil {
+		return err
+	}
+
+	if err := validateFailoverProbeSettings(allSetting); err != nil {
 		return err
 	}
 

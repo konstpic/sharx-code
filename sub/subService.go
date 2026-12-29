@@ -999,10 +999,41 @@ func (s *SubService) legacyAddressesForInbound(inbound *model.Inbound) ([]Addres
 	return nodeAddrs, subHost
 }
 
-// getAddressesForInbound returns the address rows for an inbound: from the client's bundle hosts when the bundle scheme is
-// active for this request, otherwise the legacy assembly. When the second value is non-nil it is the host whose TLS/stream
-// overrides apply inbound-wide (the first address host).
+// getAddressesForInbound builds share links. A placement used by a selected
+// failover pool stays in the JSON plan but must not become a separate link.
 func (s *SubService) getAddressesForInbound(inbound *model.Inbound) ([]AddressPort, *model.Host) {
+	rows, first := s.subscriptionAddresses(inbound)
+	if !inbound.SubHostsSet || !slices.ContainsFunc(rows, func(ap AddressPort) bool {
+		return ap.Src.Kind == model.HostKindPlacement
+	}) {
+		return rows, first
+	}
+	reserves := make(map[int]bool)
+	for _, ap := range rows {
+		if ap.Src.Kind != model.HostKindPool || ap.Src.PoolId <= 0 {
+			continue
+		}
+		for _, m := range s.balancerService.FailoverLinkMembers(ap.Src.PoolId, inbound.Id) {
+			reserves[m.NodeId] = true
+		}
+	}
+	if len(reserves) == 0 {
+		return rows, first
+	}
+	rows = slices.DeleteFunc(rows, func(ap AddressPort) bool {
+		return ap.Src.Kind == model.HostKindPlacement && reserves[ap.Src.NodeId]
+	})
+	// A removed placement may have supplied the inbound-wide TLS overrides.
+	for _, ap := range rows {
+		if ap.OverrideHost != nil {
+			return rows, ap.OverrideHost
+		}
+	}
+	return rows, nil
+}
+
+// subscriptionAddresses resolves the full client plan before link-only filtering.
+func (s *SubService) subscriptionAddresses(inbound *model.Inbound) ([]AddressPort, *model.Host) {
 	var nodeAddrs []AddressPort
 	var subHost *model.Host
 	if inbound.SubHostsSet {
@@ -3708,8 +3739,10 @@ func (s *SubService) registerHWIDFromRequest(c *gin.Context, clientEntity *model
 	return nil
 }
 
-// applyBalancerEntries adds balancer addresses to the subscription entries. All "replace" pools replace the direct
-// entries (and the Host); "prepend" pools go first, "append" pools last. With no balancer entries the input is returned as is.
+// applyBalancerEntries adds balancer addresses to the subscription entries. All "replace" and "failover" pools replace
+// the direct entries (and the Host) in link subscriptions; "prepend" pools go first, "append" pools last. With no balancer
+// entries the input is returned as is. (The JSON subscription builder emits failover pools as one config with reserve
+// outbounds and Xray routing balancers instead of separate link entries.)
 func applyBalancerEntries(direct []AddressPort, entries []service.BalancerSubEntry) []AddressPort {
 	if len(entries) == 0 {
 		return direct
@@ -3720,7 +3753,7 @@ func applyBalancerEntries(direct []AddressPort, entries []service.BalancerSubEnt
 	var replace, prepend, appendix []AddressPort
 	for _, e := range entries {
 		switch e.Mode {
-		case model.BalancerSubReplace:
+		case model.BalancerSubReplace, model.BalancerSubFailover:
 			replace = append(replace, mk(e))
 		case model.BalancerSubAppend:
 			appendix = append(appendix, mk(e))

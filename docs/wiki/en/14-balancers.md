@@ -122,6 +122,41 @@ Several balancers per inbound are supported.
 
 > **Before 2.0** the output mode ("balancer, then direct", "direct, then balancer", "balancer only") was chosen on the pool and defined the order by itself. In 2.0 the bundle sets the order; on upgrade the old pool modes are recalculated into the order of hosts in bundles, and the conversion verifies that subscriptions did not change. The pool form still has the mode choice; rely on the bundle for the order in the subscription.
 
+### Failover mode for the JSON subscription (Xray)
+
+The pool mode **Failover JSON (balancer + direct nodes)** gives a client with a JSON subscription (Xray, Happ and other Xray-JSON clients) one profile that switches from the balancer to direct nodes by itself:
+
+- the balancer stays the primary outbound (`proxy`);
+- the pool's visible nodes are added as reserve outbounds `reserve-1-end`, `reserve-2-end`, …;
+- a chain of loopback outbounds `chain-2…` and `routing.balancers` (`se-auto` → `se-chain-2` → …) moves traffic to the next reserve when the previous one is unavailable;
+- `burstObservatory` probes `proxy` and every reserve (default: `HEAD https://www.gstatic.com/generate_204`, interval 60s, timeout 10s).
+
+**Share links.** Each failover pool contributes one balancer link. Bundles omit separate placement links for its reserve nodes and preserve the order of other hosts.
+
+**External proxies.** With `externalProxy` configured, the JSON subscription lists the external proxies in their configured order, followed by separate profiles for the selected failover pools. Each proxy’s TLS settings apply only to its own profile. Regular links continue to use the external proxies.
+
+**What goes into the JSON.** Only pools whose hosts are part of the client's plan: in the bundle scheme the bundle's balancer host (a bundle with only a custom host and no pool host never gets a failover profile — the assigned host is kept); without bundles, the inbound's pools as in the regular subscription assembly. The pool's row in the plan expands **in place**: other plan entries (a custom host, `prepend`/`append`/`replace` pools, node hosts in the bundle) keep their own profiles and order.
+
+**Which nodes become reserves.** Only nodes visible to the client in the active subscription mode:
+
+- bundle scheme — pool members whose node host (`placement`) is part of the client's bundle; the address and port come from that host;
+- legacy assembly — pool members whose node binding has "include in subscription" set (`include_in_subscription = true`); the published address/port from the binding, otherwise the node address and the inbound port.
+
+**Hiding a reserve.** Without bundles, clear `include_in_subscription` on the node binding. With bundles, hide or remove the placement host from every enabled bundle that delivers it to the client. A customized host can stay enabled when you clear the binding flag. Check the client’s effective host list after editing. If no eligible members remain, the JSON profile contains just the balancer, without a reserve chain or observatory.
+
+**Reserve tags.** Reserves are tagged `reserve-N-end`, not `reserve-N`: Xray selects outbounds by tag prefix, so the selector `reserve-1` also matched `reserve-10` (with ten reserves traffic was split between the first and the tenth). The `-end` terminator keeps every selector unambiguous for any member count.
+
+**Protocols.** The mode is available only for protocols the JSON subscription builder can emit an outbound for: VMess, VLESS, Trojan, Shadowsocks, Masque, Mixed, Hysteria, Hysteria2. For WireGuard, AmneziaWG, Telemt, Tun, HTTP and Tunnel the panel does not offer the option and the balancer service rejects saving a pool with this mode.
+
+**PROXY protocol.** A direct client cannot send the header required by an inbound with `acceptProxyProtocol` enabled. Choose balancer-only mode for that listener. If the requirement changes after a failover pool was saved, refreshed subscriptions omit its reserve chain.
+
+**Changing the health check.** These settings apply to all failover profiles. The panel has no dedicated controls for them. Use the settings API with an administrator session and the same base path as the panel.
+
+1. Send `POST panel/setting/all` and check that `success` is true. Keep the entire `obj` locally. It may contain secrets. Stop if the response is incomplete or redacted.
+2. Edit only `subJsonFailoverProbeDestination` (an HTTP or HTTPS URL that returns 204 for HEAD), `subJsonFailoverProbeInterval` (for example `60s`) and `subJsonFailoverProbeTimeout` (for example `10s`). Include time units. An empty string restores the default for that field.
+3. Send the **complete updated object** as the JSON body of `POST panel/setting/update`, without the response wrapper. This operation replaces settings, so a partial object can reset unrelated fields. If someone else has changed settings, fetch a fresh copy first.
+4. Check `success`, read the settings back and refresh a client’s JSON subscription. For a profile with reserves, verify the three values under `burstObservatory.pingConfig`.
+
 ## Limitations
 
 - **Client IP.** Without PROXY protocol the nodes see the balancer's address: IP limits, sessions and geography on the nodes show it. PROXY protocol is enabled on the pool, but the inbound must accept it (`acceptProxyProtocol`); direct connections to that port then stop working. Use it with the "balancer only" setup.

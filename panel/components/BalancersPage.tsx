@@ -33,7 +33,7 @@ import {
 const BALANCER_DOCKER_IMAGE = "docker.io/konstpic/sharxbalancer:latest";
 
 type Engine = "haproxy" | "nginx";
-type SubMode = "replace" | "prepend" | "append";
+type SubMode = "replace" | "prepend" | "append" | "failover";
 type Algo = "roundrobin" | "leastconn" | "source";
 type WeightMode = "manual" | "load" | "ping";
 
@@ -124,8 +124,34 @@ type InboundOption = {
   remark: string;
   protocol: string;
   port: number;
+  streamSettings?: string;
   nodeBindings?: { nodeId: number; nodeName?: string }[];
 };
+
+// Keep the picker aligned with validateFailoverInbound. The pool's own
+// proxyProtocol switch only controls traffic sent by the balancer.
+function requiresProxyHeader(raw?: string): boolean {
+  if (!raw) return false;
+  try {
+    const stream = JSON.parse(raw);
+    if (stream?.acceptProxyProtocol === true || stream?.tcpSettings?.acceptProxyProtocol === true ||
+        stream?.sockopt?.acceptProxyProtocol === true) return true;
+    switch (String(stream?.network ?? "").toLowerCase()) {
+      case "":
+      case "tcp":
+      case "raw":
+        return stream?.rawSettings?.acceptProxyProtocol === true;
+      case "ws":
+      case "websocket":
+        return stream?.wsSettings?.acceptProxyProtocol === true;
+      case "httpupgrade":
+        return stream?.httpupgradeSettings?.acceptProxyProtocol === true;
+    }
+  } catch {
+    // The API validates the stored listener even when the client cannot read it.
+  }
+  return false;
+}
 
 const BALANCER_WATCHTOWER_PORT = 8082;
 
@@ -178,6 +204,15 @@ volumes:
 }
 
 const isUdpProtocol = (p?: string) => p === "masque" || p === "hysteria" || p === "hysteria2" || p === "wireguard" || p === "amneziawg";
+
+/**
+ * Protocols the JSON subscription builder can emit a client outbound for
+ * (mirrors sub.SubJsonService.genProtocolOutbound). The failover mode builds both
+ * the balancer primary and the direct reserves with it, so it is offered only for
+ * these protocols: WireGuard, AmneziaWG, Telemt, Tun, HTTP and Tunnel inbounds
+ * cannot use it.
+ */
+const FAILOVER_JSON_PROTOCOLS = new Set(["vmess", "vless", "trojan", "shadowsocks", "masque", "mixed", "hysteria", "hysteria2"]);
 
 function statusTone(s: string): "green" | "rose" | "amber" | "neutral" {
   if (s === "online") return "green";
@@ -327,6 +362,7 @@ export function BalancersPage() {
   const modeLabel = (m: SubMode, on: boolean) => {
     if (!on) return t("pages.balancers.subHiddenShort", { defaultValue: "Direct only" });
     if (m === "replace") return t("pages.balancers.subReplaceShort", { defaultValue: "Balancer only" });
+    if (m === "failover") return t("pages.balancers.subFailoverShort", { defaultValue: "Failover (JSON)" });
     if (m === "append") return t("pages.balancers.subAppendShort", { defaultValue: "Direct, then balancer" });
     return t("pages.balancers.subPrependShort", { defaultValue: "Balancer, then direct" });
   };
@@ -830,6 +866,14 @@ function PoolModal({
   const chosen = inbounds.find((i) => i.id === inboundId);
   const udp = isUdpProtocol(chosen?.protocol);
   const engineBlocksUdp = udp && balancer.engine !== "nginx";
+  const needsProxyHeader = requiresProxyHeader(chosen?.streamSettings);
+  // undefined = inbound metadata is not loaded yet (support unknown); true/false = confirmed.
+  // Only a confirmed unsupported protocol may coerce the stored mode on save.
+  const failoverSupported: boolean | undefined = chosen
+    ? !needsProxyHeader && FAILOVER_JSON_PROTOCOLS.has(String(chosen.protocol).toLowerCase())
+    : undefined;
+
+  const effectiveSubMode: SubMode = subMode === "failover" && failoverSupported === false ? "replace" : subMode;
 
   // New pool: members default to the inbound's nodes.
   useEffect(() => {
@@ -872,7 +916,7 @@ function PoolModal({
         proxyProtocol: udp ? false : proxyProtocol,
         enable,
         subEnabled,
-        subMode,
+        subMode: effectiveSubMode,
         autoMembers,
         members: members.map((m) => ({
           nodeId: m.nodeId,
@@ -914,6 +958,16 @@ function PoolModal({
       on: true,
       head: t("pages.balancers.subReplace", { defaultValue: "Balancer only" }),
       desc: t("pages.balancers.subReplaceDesc", { defaultValue: "Node addresses are hidden. If the balancer is down, the client has no route." }),
+    },
+    {
+      id: "failover",
+      mode: "failover",
+      on: true,
+      head: t("pages.balancers.subFailover", { defaultValue: "Failover JSON (balancer + direct nodes)" }),
+      desc: t("pages.balancers.subFailoverDesc", {
+        defaultValue:
+          "The JSON profile switches from the balancer to visible pool nodes if needed. External proxies keep their own profiles. Share links omit separate links to reserve nodes.",
+      }),
     },
     {
       id: "hidden",
@@ -995,20 +1049,36 @@ function PoolModal({
         <div>
           <span className="mb-1.5 block text-xs font-medium text-[var(--fg-muted)]">{t("pages.balancers.subscription", { defaultValue: "What the client gets in the subscription" })}</span>
           <div className="grid gap-2 sm:grid-cols-2">
-            {modes.map((m) => (
-              <RadioOptionCard
-                key={m.id}
-                name="submode"
-                heading={m.head}
-                description={m.desc}
-                checked={m.on ? subEnabled && subMode === m.mode : !subEnabled}
-                onChange={() => {
-                  setSubEnabled(m.on);
-                  if (m.on) setSubMode(m.mode);
-                }}
-              />
-            ))}
+            {modes
+              .filter((m) => m.id !== "failover" || failoverSupported !== false)
+              .map((m) => (
+                <RadioOptionCard
+                  key={m.id}
+                  name="submode"
+                  heading={m.head}
+                  description={m.desc}
+                  checked={m.on ? subEnabled && effectiveSubMode === m.mode : !subEnabled}
+                  onChange={() => {
+                    setSubEnabled(m.on);
+                    if (m.on) setSubMode(m.mode);
+                  }}
+                />
+              ))}
           </div>
+          {needsProxyHeader ? (
+            <p className="mt-2 text-xs text-[var(--fg-subtle)]">
+              {t("pages.balancers.subFailoverProxyHeader", {
+                defaultValue: "This inbound requires a PROXY protocol header. Direct clients cannot provide it, so JSON failover is unavailable.",
+              })}
+            </p>
+          ) : failoverSupported === false ? (
+            <p className="mt-2 text-xs text-[var(--fg-subtle)]">
+              {t("pages.balancers.subFailoverUnsupported", {
+                defaultValue: "Failover JSON is not available for {{protocol}} inbounds: the JSON subscription cannot build an outbound for this protocol.",
+                protocol: chosen?.protocol ?? "",
+              })}
+            </p>
+          ) : null}
           <p className="mt-2 text-xs text-[var(--fg-subtle)]">
             {t("pages.balancers.subNote", {
               defaultValue: "Each direct node can also be hidden from the subscription in the inbound's node settings.",

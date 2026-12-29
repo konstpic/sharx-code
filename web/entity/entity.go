@@ -92,6 +92,13 @@ type AllSetting struct {
 	SubPageBrandText            string `json:"subPageBrandText" form:"subPageBrandText"`                       // Brand text for subscription page
 	SubPageBackgroundUrl        string `json:"subPageBackgroundUrl" form:"subPageBackgroundUrl"`               // Background image URL for subscription card (overrides theme gradient)
 
+	// Failover JSON subscription burstObservatory overrides (empty = built-in defaults:
+	// https://www.gstatic.com/generate_204, 60s, 10s). Useful where Google's generate_204
+	// endpoint is unreachable from the client's network.
+	SubJsonFailoverProbeDestination string `json:"subJsonFailoverProbeDestination" form:"subJsonFailoverProbeDestination"`
+	SubJsonFailoverProbeInterval    string `json:"subJsonFailoverProbeInterval" form:"subJsonFailoverProbeInterval"`
+	SubJsonFailoverProbeTimeout     string `json:"subJsonFailoverProbeTimeout" form:"subJsonFailoverProbeTimeout"`
+
 	// Multi-node mode setting
 	MultiNodeMode bool `json:"multiNodeMode" form:"multiNodeMode"` // Enable multi-node architecture mode
 	// Dashboard public IPv6 detection
