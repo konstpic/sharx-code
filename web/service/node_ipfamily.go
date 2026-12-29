@@ -134,21 +134,61 @@ func probeHostFamily(ctx context.Context, host string, port int, family string) 
 	return res
 }
 
-// probeFamilyHosts tries the hosts in order and returns the first successful
-// result; otherwise the last meaningful failure.
-func probeFamilyHosts(ctx context.Context, hosts []string, port int, family string) *NodeIPFamilyResult {
+// probeTarget is one API endpoint candidate: a host and its own port.
+type probeTarget struct {
+	host string
+	port int
+}
+
+// nodeAPIURL applies the node's own URL rules (UseTLS, pairing mode) to raw, so a
+// legacy node with Address="http://node.example" and use_tls=true is probed as
+// https://node.example:443, exactly like real panel requests (nodeRequestBaseURL).
+func nodeAPIURL(n *model.Node, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	c := *n
+	c.Address = raw
+	c.AddressIPv6 = ""
+	c.IPVersion = model.IPVersionAuto
+	return nodeRequestBaseURL(&c)
+}
+
+// probeTargets converts configured URLs into host:port pairs, each URL keeping
+// its own port, and drops empty/invalid ones.
+func probeTargets(urls ...string) []probeTarget {
+	out := make([]probeTarget, 0, len(urls))
 	seen := map[string]struct{}{}
+	for _, raw := range urls {
+		host, port := addressHostPort(raw)
+		if host == "" || port <= 0 || port > 65535 {
+			continue
+		}
+		key := net.JoinHostPort(host, strconv.Itoa(port))
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, probeTarget{host: host, port: port})
+	}
+	return out
+}
+
+func reversedProbeTargets(in []probeTarget) []probeTarget {
+	out := make([]probeTarget, len(in))
+	for i := range in {
+		out[len(in)-1-i] = in[i]
+	}
+	return out
+}
+
+// probeFamilyTargets tries every candidate (each on its own host and port) and
+// returns the first success, otherwise the last meaningful failure.
+func probeFamilyTargets(ctx context.Context, targets []probeTarget, family string) *NodeIPFamilyResult {
 	var last *NodeIPFamilyResult
-	for _, h := range hosts {
-		h = strings.Trim(strings.TrimSpace(h), "[]")
-		if h == "" {
-			continue
-		}
-		if _, dup := seen[h]; dup {
-			continue
-		}
-		seen[h] = struct{}{}
-		res := probeHostFamily(ctx, h, port, family)
+	for _, t := range targets {
+		res := probeHostFamily(ctx, t.host, t.port, family)
 		if res.OK {
 			return res
 		}
@@ -163,30 +203,30 @@ func probeFamilyHosts(ctx context.Context, hosts []string, port int, family stri
 }
 
 // CheckNodeIP probes the node API address over IPv4 and IPv6 (A/AAAA of the host
-// or the stored literals), TCP-connecting to the API port, and stores the result
-// in nodes.ip_check. The IPv4 probe tries the primary Address first and then the
-// AddressIPv6 host (it may still carry an A record); IPv6 tries AddressIPv6 first.
+// or the stored literals), TCP-connecting to each configured URL's API port, and
+// stores the result in nodes.ip_check. The IPv4 probe tries the primary Address
+// first and then the AddressIPv6 URL (it may still carry an A record); IPv6 tries
+// AddressIPv6 first. Each URL is probed on its own port.
 func (s *NodeService) CheckNodeIP(node *model.Node) (*NodeIPCheck, error) {
 	if node == nil {
 		return nil, &NodeIPCheckError{"node is nil"}
 	}
-	primaryHost, port := addressHostPort(node.Address)
-	v6Host, v6Port := addressHostPort(node.AddressIPv6)
-	if port == 0 {
-		port = v6Port
-	}
-	if port == 0 {
-		port = 8080
+	targets := probeTargets(nodeAPIURL(node, node.Address), nodeAPIURL(node, node.AddressIPv6))
+	port := 8080
+	if len(targets) > 0 {
+		port = targets[0].port
 	}
 	ctx := context.Background()
 	check := &NodeIPCheck{At: time.Now().Unix(), Port: port}
-	check.IPv4 = probeFamilyHosts(ctx, []string{primaryHost, v6Host}, port, model.IPVersionIPv4)
-	check.IPv6 = probeFamilyHosts(ctx, []string{v6Host, primaryHost}, port, model.IPVersionIPv6)
+	check.IPv4 = probeFamilyTargets(ctx, targets, model.IPVersionIPv4)
+	check.IPv6 = probeFamilyTargets(ctx, reversedProbeTargets(targets), model.IPVersionIPv6)
 
 	raw, _ := json.Marshal(check)
 	node.IPCheck = string(raw)
-	if node.Id > 0 && database.GetDB() != nil {
-		_ = database.GetDB().Model(&model.Node{}).Where("id = ?", node.Id).Update("ip_check", string(raw)).Error
+	if db := database.GetDB(); db != nil && node.Id > 0 {
+		if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Update("ip_check", string(raw)).Error; err != nil {
+			return nil, err
+		}
 	}
 	return check, nil
 }
@@ -244,23 +284,26 @@ func (s *BalancerService) CheckBalancerIP(b *model.Balancer) (*NodeIPCheck, erro
 	if api == "" {
 		api = "http://" + strings.TrimSpace(b.Address) + ":8080"
 	}
-	primaryHost, port := addressHostPort(api)
-	v6Host, v6Port := addressHostPort(b.ApiAddressIPv6)
-	if port == 0 {
-		port = v6Port
+	v6 := strings.TrimSpace(b.ApiAddressIPv6)
+	if v6 != "" && !strings.Contains(v6, "://") {
+		v6 = "http://" + v6
 	}
-	if port == 0 {
-		port = 8080
+	targets := probeTargets(api, v6)
+	port := 8080
+	if len(targets) > 0 {
+		port = targets[0].port
 	}
 	ctx := context.Background()
 	check := &NodeIPCheck{At: time.Now().Unix(), Port: port}
-	check.IPv4 = probeFamilyHosts(ctx, []string{primaryHost, v6Host}, port, model.IPVersionIPv4)
-	check.IPv6 = probeFamilyHosts(ctx, []string{v6Host, primaryHost}, port, model.IPVersionIPv6)
+	check.IPv4 = probeFamilyTargets(ctx, targets, model.IPVersionIPv4)
+	check.IPv6 = probeFamilyTargets(ctx, reversedProbeTargets(targets), model.IPVersionIPv6)
 
 	raw, _ := json.Marshal(check)
 	b.IPCheck = string(raw)
-	if b.Id > 0 && database.GetDB() != nil {
-		_ = database.GetDB().Model(&model.Balancer{}).Where("id = ?", b.Id).Update("ip_check", string(raw)).Error
+	if db := database.GetDB(); db != nil && b.Id > 0 {
+		if err := db.Model(&model.Balancer{}).Where("id = ?", b.Id).Update("ip_check", string(raw)).Error; err != nil {
+			return nil, err
+		}
 	}
 	return check, nil
 }

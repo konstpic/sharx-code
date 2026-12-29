@@ -136,7 +136,7 @@ func (e *realDockerUpdateEnv) TriggerBalancer(ctx context.Context, b *model.Bala
 func (e *realDockerUpdateEnv) ProbeBalancer(ctx context.Context, b *model.Balancer) (dockerBalancerProbe, error) {
 	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, strings.TrimRight(b.ApiAddress, "/")+"/health", nil)
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, balancerAgentBaseURL(b)+"/health", nil)
 	if err != nil {
 		return dockerBalancerProbe{}, err
 	}

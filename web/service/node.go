@@ -937,6 +937,19 @@ func (s *NodeService) TriggerDockerUpdaterOnAllNodes(ctx context.Context) []stri
 	return out
 }
 
+// updateNodeHealth persists only the fields a health check owns (status,
+// response_time, last_check). The snapshot a health check holds was loaded before
+// dialing the node and may be stale, so writing it through UpdateNode could revert
+// a concurrent edit of the node configuration (address, ip_version, address_ipv6,
+// limits). Health checks must never write configuration columns.
+func (s *NodeService) updateNodeHealth(id int, status string, responseTime, lastCheck int64) error {
+	return database.GetDB().Model(&model.Node{}).Where("id = ?", id).Updates(map[string]any{
+		"status":        status,
+		"response_time": responseTime,
+		"last_check":    lastCheck,
+	}).Error
+}
+
 // CheckNodeHealth checks if a node is online and updates its status and response time.
 func (s *NodeService) CheckNodeHealth(node *model.Node) error {
 	if node != nil && !node.Enable {
@@ -958,7 +971,7 @@ func (s *NodeService) CheckNodeHealth(node *model.Node) error {
 		nodeCoreAlerts.suspendNode(node.Id)
 		node.ResponseTime = 0 // Set to 0 on error
 		node.LastCheck = time.Now().Unix()
-		if updateErr := s.UpdateNode(node); updateErr != nil {
+		if updateErr := s.updateNodeHealth(node.Id, node.Status, node.ResponseTime, node.LastCheck); updateErr != nil {
 			logger.Errorf("[Node: %s] Failed to update node status: %v", node.Name, updateErr)
 		}
 		_ = s.SetNodeXrayState(node.Id, model.NodeXrayError)
@@ -980,7 +993,7 @@ func (s *NodeService) CheckNodeHealth(node *model.Node) error {
 	node.ResponseTime = responseTime
 	node.LastCheck = time.Now().Unix()
 	logger.Debugf("[Node: %s] Health check: status=%s, responseTime=%d ms", node.Name, status, responseTime)
-	if updateErr := s.UpdateNode(node); updateErr != nil {
+	if updateErr := s.updateNodeHealth(node.Id, node.Status, node.ResponseTime, node.LastCheck); updateErr != nil {
 		logger.Errorf("[Node: %s] Failed to update node with response time: %v", node.Name, updateErr)
 		return updateErr
 	}

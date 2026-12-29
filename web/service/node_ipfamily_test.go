@@ -252,3 +252,142 @@ func TestBalancerPoolBackendFamilySpecIntegration(t *testing.T) {
 		t.Fatalf("auto backend host = %q, want 192.0.2.10", got)
 	}
 }
+
+// TestNodeAPIURLAppliesSchemeRules covers the effective-scheme rule: a legacy node
+// with Address="http://node.example" and UseTLS=true is really reached over https
+// on port 443 (nodeRequestBaseURL), so the probe must use the same scheme/port.
+func TestNodeAPIURLAppliesSchemeRules(t *testing.T) {
+	n := &model.Node{Address: "http://node.example", UseTLS: true}
+	if got := nodeAPIURL(n, n.Address); got != "https://node.example" {
+		t.Fatalf("nodeAPIURL(http + UseTLS) = %q, want https://node.example", got)
+	}
+	if host, port := addressHostPort(nodeAPIURL(n, n.Address)); host != "node.example" || port != 443 {
+		t.Fatalf("effective host:port = %s:%d, want node.example:443", host, port)
+	}
+	if got := nodeAPIURL(n, "http://[2001:db8::1]:8080"); got != "https://[2001:db8::1]:8080" {
+		t.Fatalf("nodeAPIURL(ipv6 + UseTLS) = %q", got)
+	}
+	plain := &model.Node{Address: "http://192.0.2.10:8080"}
+	if got := nodeAPIURL(plain, plain.Address); got != "http://192.0.2.10:8080" {
+		t.Fatalf("nodeAPIURL(plain) = %q", got)
+	}
+}
+
+// TestProbeTargetsKeepPerURLPorts guards the per-URL port rule: the IPv6 check must
+// connect to the IPv6 URL's own port, not the primary URL's port.
+func TestProbeTargetsKeepPerURLPorts(t *testing.T) {
+	targets := probeTargets("http://192.0.2.10:8080", "http://[2001:db8::10]:9090")
+	if len(targets) != 2 {
+		t.Fatalf("targets = %+v, want 2", targets)
+	}
+	if targets[0].host != "192.0.2.10" || targets[0].port != 8080 || targets[1].host != "2001:db8::10" || targets[1].port != 9090 {
+		t.Fatalf("targets = %+v", targets)
+	}
+	rev := reversedProbeTargets(targets)
+	if rev[0].host != "2001:db8::10" || rev[0].port != 9090 {
+		t.Fatalf("reversed targets = %+v", rev)
+	}
+}
+
+// TestCheckNodeIPUsesIPv6URLPort checks the real dial: the IPv6 URL listens on its
+// own port (different from the primary URL's port), and the IPv6 probe succeeds.
+func TestCheckNodeIPUsesIPv6URLPort(t *testing.T) {
+	ln4, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln4.Close()
+	go func() {
+		for {
+			c, err := ln4.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	ln6, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	defer ln6.Close()
+	go func() {
+		for {
+			c, err := ln6.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	p4 := ln4.Addr().(*net.TCPAddr).Port
+	p6 := ln6.Addr().(*net.TCPAddr).Port
+	if p4 == p6 {
+		t.Skip("ports coincide")
+	}
+	n := &model.Node{
+		Address:     "http://127.0.0.1:" + strconv.Itoa(p4),
+		AddressIPv6: "http://[::1]:" + strconv.Itoa(p6),
+	}
+	check, err := (&NodeService{}).CheckNodeIP(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if check.IPv4 == nil || !check.IPv4.OK || check.IPv4.Address != "127.0.0.1" {
+		t.Fatalf("ipv4 = %+v", check.IPv4)
+	}
+	if check.IPv6 == nil || !check.IPv6.OK || check.IPv6.Address != "::1" {
+		t.Fatalf("ipv6 = %+v, want a successful dial to the IPv6 URL's own port %d", check.IPv6, p6)
+	}
+}
+
+// TestPingWeightMatchesResolvedEndpoint covers the ping auto-weight lookup after
+// backend_ip_version switched the member to its IPv6 literal: the agent reports
+// that resolved host, so pingWeight must match it instead of the primary address.
+func TestPingWeightMatchesResolvedEndpoint(t *testing.T) {
+	var live AgentStatus
+	raw := `{"pools":[{"id":7,"port":443,"proto":"tcp","members":[{"host":"2a12:bec4::1","port":443,"up":true,"sessions":0,"total":0,"rttMs":5}]}]}`
+	if err := json.Unmarshal([]byte(raw), &live); err != nil {
+		t.Fatal(err)
+	}
+	if got := pingWeight(&live, 7, "2a12:bec4::1", 443); got != 100 {
+		t.Fatalf("pingWeight(resolved ipv6 host) = %d, want 100", got)
+	}
+	if got := pingWeight(&live, 7, "192.0.2.10", 443); got != weightFallback {
+		t.Fatalf("pingWeight(unrelated host) = %d, want fallback %d", got, weightFallback)
+	}
+	if got := pingWeight(&live, 7, "2a12:bec4::1", 8443); got != weightFallback {
+		t.Fatalf("pingWeight(wrong port) = %d, want fallback %d", got, weightFallback)
+	}
+}
+
+// TestUpdateNodeHealthKeepsIPConfig guards the health-check writer: writing the
+// health columns from a stale node snapshot must not revert a saved IPv6 config.
+func TestUpdateNodeHealthKeepsIPConfig(t *testing.T) {
+	db := testdb.New(t)
+	n := &model.Node{Name: "N1", Address: "http://192.0.2.10:8080", AddressIPv6: "http://[2a12:bec4::9]:8080", IPVersion: model.IPVersionIPv6, Enable: true, Status: "unknown"}
+	if err := db.Create(n).Error; err != nil {
+		t.Fatal(err)
+	}
+	// The health check holds a stale snapshot: primary-only address and auto preference.
+	stale := *n
+	stale.AddressIPv6 = ""
+	stale.IPVersion = model.IPVersionAuto
+	stale.Status = "online"
+	stale.ResponseTime = 42
+	stale.LastCheck = 1234567890
+	svc := &NodeService{}
+	if err := svc.updateNodeHealth(stale.Id, stale.Status, stale.ResponseTime, stale.LastCheck); err != nil {
+		t.Fatal(err)
+	}
+	var got model.Node
+	if err := db.First(&got, n.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "online" || got.ResponseTime != 42 || got.LastCheck != 1234567890 {
+		t.Fatalf("health columns = status %q rt %d lc %d", got.Status, got.ResponseTime, got.LastCheck)
+	}
+	if got.IPVersion != model.IPVersionIPv6 || got.AddressIPv6 != "http://[2a12:bec4::9]:8080" {
+		t.Fatalf("health write reverted the IP config: ip_version=%q address_ipv6=%q", got.IPVersion, got.AddressIPv6)
+	}
+}

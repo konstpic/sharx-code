@@ -958,7 +958,7 @@ func meshBridge(ctx context.Context, action string, body json.RawMessage) (any, 
 			return nil, e
 		}
 		for _, b := range balancers {
-			out = append(out, map[string]any{"uuid": fmt.Sprint("balancer-", b.Id), "name": fmt.Sprint("balancer-", b.Id), "displayName": b.Name, "address": hostNodeAddress(b.ApiAddress), "enabled": b.Enable})
+			out = append(out, map[string]any{"uuid": fmt.Sprint("balancer-", b.Id), "name": fmt.Sprint("balancer-", b.Id), "displayName": b.Name, "address": hostNodeAddress(balancerAgentBaseURL(&b)), "enabled": b.Enable})
 		}
 		return out, nil
 	case "mesh-agent":
@@ -981,7 +981,7 @@ func meshBridge(ctx context.Context, action string, body json.RawMessage) (any, 
 			if e = db.First(&b, id).Error; e != nil {
 				return nil, e
 			}
-			address = strings.TrimRight(b.ApiAddress, "/")
+			address = balancerAgentBaseURL(&b)
 		} else {
 			id, e := meshID(q.UUID, "node-")
 			if e != nil {
