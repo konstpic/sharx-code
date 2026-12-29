@@ -74,7 +74,7 @@ second balancer. Balancer pools are therefore a native step in the same function
 | `replace` | only the balancer entry (several replace pools: all of them). Node IPs are hidden. |
 | `prepend` (default choice in the UI) | balancer first, then the direct node entries as fallback. |
 | `append` | direct node entries, balancer last. |
-| `failover` | link subscriptions: only the balancer entry (same as `replace`). JSON subscriptions: one Xray config per pool with the balancer as primary and the pool's enabled direct nodes as `reserve-1..N` outbounds, loopback `chain-2..N+1`, `routing.balancers` (`se-auto` -> `chain-2` -> `se-chain-2` -> ...), `burstObservatory` probing `proxy` and every reserve; existing rules that target `outboundTag: proxy` are rewritten to `balancerTag: se-auto`. |
+| `failover` | link subscriptions: only the balancer entry (same as `replace`). JSON subscriptions: the pool's row in the client's plan expands **in place** into one Xray config: the balancer as primary `proxy`, the pool's eligible direct nodes as `reserve-1-end..N-end` outbounds, loopback `chain-2..N+1`, `routing.balancers` (`se-auto` -> `chain-2` -> `se-chain-2` -> ...), `burstObservatory` probing `proxy` and every reserve; existing rules that target `outboundTag: proxy` are rewritten to `balancerTag: se-auto`. Other rows of the plan (custom hosts, `append`/`prepend` pools, bundle hosts) keep their own configs and order. |
 
 The mode is chosen per pool. Disabling `sub_enabled` gives "direct only" for that inbound (the pool still balances,
 the client just does not see it). Every entry (balancer, each direct node) can be shown or hidden on its own via
@@ -112,10 +112,26 @@ auto-install (host key pinned).
 * **Single point of failure.** One balancer is one entry point. Use `prepend`/`append` so clients keep direct nodes
   as a fallback, or `failover` so JSON-subscription clients (Happ and other Xray-JSON clients) switch from the balancer to
   direct node outbounds automatically using Xray `routing.balancers` + `burstObservatory` (probe: HEAD
-  `https://www.gstatic.com/generate_204`, interval 60s, timeout 10s, sampling 1). `failover` only protects clients
-  that consume the JSON subscription; link-only clients keep the balancer-only view. Direct reserve addresses come
-  from the inbound node bindings (published address/port or node address + inbound port) and are included for every
-  enabled pool member.
+  `https://www.gstatic.com/generate_204`, interval 60s, timeout 10s, sampling 1 — override with the
+  `subJsonFailoverProbeDestination` / `subJsonFailoverProbeInterval` / `subJsonFailoverProbeTimeout` settings when
+  Google's endpoint is unreachable). `failover` only protects clients that consume the JSON subscription; link-only
+  clients keep the balancer-only view.
+  **Which pools and reserves are published.** The failover profile is driven by the client's subscription plan, not
+  by the inbound's pools as a whole: in the bundle scheme only a pool host assigned to the client's bundle expands
+  (a bundle with just a custom host never gets a pool from outside it), and without bundles the pool rows come from
+  the same assembly the link subscription uses. Reserves follow visibility in the active subscription mode: in the
+  bundle scheme only pool members whose placement host is in the client's plan (that host's address/port is used),
+  otherwise only members whose node binding has `include_in_subscription = true`. Hidden nodes are never published as
+  reserves — making the node visible again is the explicit opt-in. Pool members without a node binding for the
+  inbound cannot be resolved to a published address and are skipped with a warning. A pool with no eligible reserves
+  yields the balancer alone (no reserve chain, no observatory).
+  **Tag terminator.** Reserve outbounds are tagged `reserve-N-end`: Xray's `outbound.Manager.Select` matches
+  selectors by prefix (`strings.HasPrefix(tag, selector)`), so a selector `reserve-1` would also pick `reserve-10`
+  (with ten healthy reserves traffic was split between the first and the tenth). The `-end` terminator keeps every
+  selector unambiguous for any member count.
+  **Protocols.** The JSON builder (`genProtocolOutbound`) supports VMess, VLESS, Trojan, Shadowsocks, Masque, Mixed,
+  Hysteria and Hysteria2; the panel does not offer `failover` for other protocols (WireGuard, AmneziaWG, Telemt, Tun,
+  HTTP, Tunnel) and the balancer service rejects saving it.
 * **CDN/WS scenarios** that need TLS termination are out of scope for the first version (use Hosts + a CDN).
 
 ## Phases
