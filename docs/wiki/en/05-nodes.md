@@ -179,7 +179,7 @@ A node can have two API addresses: the primary **Node address** (e.g. `http://1.
 
 - **Auto (main address)** — the primary address is used (default behaviour);
 - **IPv4** — the primary address;
-- **IPv6** — the IPv6 API address (the IPv6 field must be filled in).
+- **IPv6** — the IPv6 API address; when the IPv6 field is empty, the panel falls back to the primary address (the selection does not guarantee IPv6 is used).
 
 The address clients see in subscriptions does not change — it is still the primary node address (or the host from the binding).
 
