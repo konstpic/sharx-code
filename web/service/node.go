@@ -205,11 +205,18 @@ func (s *NodeService) UpdateNodeGeography(id int, lat, lng float64, source strin
 }
 
 // nodeRequestBaseURL is the base URL the panel uses for requests to a node.
+// With ip_version=ipv6 and a configured AddressIPv6 the IPv6 URL is used; every
+// other preference keeps the primary Address (the subscription-facing address).
 func nodeRequestBaseURL(n *model.Node) string {
 	if n == nil {
 		return ""
 	}
 	raw := strings.TrimSpace(n.Address)
+	if model.NormalizeIPVersion(n.IPVersion) == model.IPVersionIPv6 {
+		if v6 := strings.TrimSpace(n.AddressIPv6); v6 != "" {
+			raw = v6
+		}
+	}
 	if raw == "" {
 		return ""
 	}
@@ -253,6 +260,8 @@ func (s *NodeService) AddNode(node *model.Node) error {
 
 	// Trim whitespace from name
 	node.Name = strings.TrimSpace(node.Name)
+	node.AddressIPv6 = strings.TrimSpace(node.AddressIPv6)
+	node.IPVersion = model.NormalizeIPVersion(node.IPVersion)
 
 	db := database.GetDB()
 	return db.Create(node).Error
@@ -297,6 +306,17 @@ func (s *NodeService) UpdateNode(node *model.Node) error {
 
 	if node.Address != "" {
 		updates["address"] = node.Address
+	}
+	// Dual-stack API addressing: an empty IPVersion means "not provided" (partial
+	// updates from health checks keep the stored value); AddressIPv6 is compared
+	// against the stored value so the operator can clear it from the form.
+	if v := strings.TrimSpace(node.IPVersion); v != "" {
+		if nv := model.NormalizeIPVersion(v); nv != model.NormalizeIPVersion(existingNode.IPVersion) {
+			updates["ip_version"] = nv
+		}
+	}
+	if v6 := strings.TrimSpace(node.AddressIPv6); v6 != strings.TrimSpace(existingNode.AddressIPv6) {
+		updates["address_ipv6"] = v6
 	}
 
 	// Update TLS settings if provided
@@ -673,6 +693,8 @@ func (s *NodeService) RefreshNodeXrayStateFromWorker(node *model.Node) error {
 		_ = s.SetNodeXrayBuild(node.Id, strings.TrimSpace(health.XrayBuild))
 	}
 	_ = s.SetNodeWorkerVersion(node.Id, extractNodeWorkerVersion(st))
+	// Interface addresses reported by the worker (IPv4/IPv6), shown next to the node's IP check.
+	s.SetNodeInterfacesFromStatus(node.Id, st)
 
 	if statusMapRunning(st["running"]) {
 		return s.SetNodeXrayState(node.Id, model.NodeXrayRunning)
