@@ -3,11 +3,13 @@ package sub
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/konstpic/sharx-code/v2/database/model"
 	"github.com/konstpic/sharx-code/v2/database/testdb"
 	"github.com/konstpic/sharx-code/v2/web/service"
+	"gorm.io/gorm"
 )
 
 func failoverTestInbound() *model.Inbound {
@@ -27,10 +29,68 @@ func failoverTestInbound() *model.Inbound {
 	}
 }
 
+func failoverTestClient() model.Client {
+	return model.Client{ID: "11111111-2222-3333-4444-555555555555", Email: "u1"}
+}
+
+type failoverDecodedConfig struct {
+	Remarks          string           `json:"remarks"`
+	Outbounds        []map[string]any `json:"outbounds"`
+	Routing          map[string]any   `json:"routing"`
+	BurstObservatory map[string]any   `json:"burstObservatory"`
+}
+
+func decodeFailoverConfig(t *testing.T, raw []byte) failoverDecodedConfig {
+	t.Helper()
+	var cfg failoverDecodedConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	return cfg
+}
+
+func outboundTags(cfg failoverDecodedConfig) []string {
+	tags := make([]string, 0, len(cfg.Outbounds))
+	for _, ob := range cfg.Outbounds {
+		tag, _ := ob["tag"].(string)
+		tags = append(tags, tag)
+	}
+	return tags
+}
+
+func outboundByTag(cfg failoverDecodedConfig, tag string) map[string]any {
+	for _, ob := range cfg.Outbounds {
+		if ob["tag"] == tag {
+			return ob
+		}
+	}
+	return nil
+}
+
+func outboundAddressPort(ob map[string]any) (string, float64) {
+	settings, _ := ob["settings"].(map[string]any)
+	addr, _ := settings["address"].(string)
+	port, _ := settings["port"].(float64)
+	return addr, port
+}
+
+func balancersByTag(cfg failoverDecodedConfig) map[string]map[string]any {
+	out := map[string]map[string]any{}
+	raw, _ := cfg.Routing["balancers"].([]any)
+	for _, b := range raw {
+		if m, ok := b.(map[string]any); ok {
+			if tag, _ := m["tag"].(string); tag != "" {
+				out[tag] = m
+			}
+		}
+	}
+	return out
+}
+
 func TestBuildFailoverConfig(t *testing.T) {
 	inbound := failoverTestInbound()
 	svc := NewSubJsonService("", "", "", "", "", &SubService{showInfo: false, remarkModel: "-ieo", address: "example.org"})
-	client := model.Client{ID: "11111111-2222-3333-4444-555555555555", Email: "u1"}
+	client := failoverTestClient()
 	baseStream := svc.streamData(inbound.StreamSettings)
 	delete(baseStream, "externalProxy")
 	entry := service.BalancerFailoverEntry{Address: "lb.example.com", Port: 443, Name: "LB", PoolId: 7}
@@ -43,37 +103,20 @@ func TestBuildFailoverConfig(t *testing.T) {
 		t.Fatal("empty failover config")
 	}
 
-	var cfg struct {
-		Remarks   string           `json:"remarks"`
-		Outbounds []map[string]any `json:"outbounds"`
-		Routing   struct {
-			Rules     []map[string]any `json:"rules"`
-			Balancers []map[string]any `json:"balancers"`
-		} `json:"routing"`
-		BurstObservatory map[string]any `json:"burstObservatory"`
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		t.Fatalf("invalid json: %v", err)
-	}
+	cfg := decodeFailoverConfig(t, raw)
 	if cfg.Remarks != "DE" {
 		t.Fatalf("remarks = %q", cfg.Remarks)
 	}
 
-	outbounds := map[string]map[string]any{}
-	var tags []string
-	for _, ob := range cfg.Outbounds {
-		tag, _ := ob["tag"].(string)
-		tags = append(tags, tag)
-		outbounds[tag] = ob
-	}
-	wantTags := []string{"proxy", "reserve-1", "reserve-2", "chain-2", "chain-3", "direct", "block"}
+	tags := outboundTags(cfg)
+	wantTags := []string{"proxy", "reserve-1-end", "reserve-2-end", "chain-2", "chain-3", "direct", "block"}
 	if !reflect.DeepEqual(tags, wantTags) {
 		t.Fatalf("outbound tags = %v, want %v", tags, wantTags)
 	}
 
 	checkVLESS := func(tag, address string, port float64) {
 		t.Helper()
-		ob := outbounds[tag]
+		ob := outboundByTag(cfg, tag)
 		if ob == nil || ob["protocol"] != "vless" {
 			t.Fatalf("%s: not a vless outbound: %v", tag, ob)
 		}
@@ -87,11 +130,11 @@ func TestBuildFailoverConfig(t *testing.T) {
 		}
 	}
 	checkVLESS("proxy", "lb.example.com", 443)
-	checkVLESS("reserve-1", "10.0.0.1", 8443)
-	checkVLESS("reserve-2", "edge.example.com", 9443)
+	checkVLESS("reserve-1-end", "10.0.0.1", 8443)
+	checkVLESS("reserve-2-end", "edge.example.com", 9443)
 
 	for tag, inboundTag := range map[string]string{"chain-2": "chain-2-in", "chain-3": "chain-3-in"} {
-		ob := outbounds[tag]
+		ob := outboundByTag(cfg, tag)
 		if ob["protocol"] != "loopback" {
 			t.Fatalf("%s protocol = %v", tag, ob["protocol"])
 		}
@@ -100,13 +143,10 @@ func TestBuildFailoverConfig(t *testing.T) {
 		}
 	}
 
-	if len(cfg.Routing.Balancers) != 3 {
-		t.Fatalf("balancers = %v", cfg.Routing.Balancers)
+	if len(cfg.Routing["balancers"].([]any)) != 3 {
+		t.Fatalf("balancers = %v", cfg.Routing["balancers"])
 	}
-	bals := map[string]map[string]any{}
-	for _, b := range cfg.Routing.Balancers {
-		bals[b["tag"].(string)] = b
-	}
+	bals := balancersByTag(cfg)
 	checkBalancer := func(tag, selector, fallback string) {
 		t.Helper()
 		b := bals[tag]
@@ -125,25 +165,28 @@ func TestBuildFailoverConfig(t *testing.T) {
 		}
 	}
 	checkBalancer("se-auto", "proxy", "chain-2")
-	checkBalancer("se-chain-2", "reserve-1", "chain-3")
-	checkBalancer("se-chain-3", "reserve-2", "")
+	checkBalancer("se-chain-2", "reserve-1-end", "chain-3")
+	checkBalancer("se-chain-3", "reserve-2-end", "")
 
-	if len(cfg.Routing.Rules) != 3 {
-		t.Fatalf("routing rules = %v", cfg.Routing.Rules)
+	rules := cfg.Routing["rules"].([]any)
+	if len(rules) != 3 {
+		t.Fatalf("routing rules = %v", rules)
 	}
-	if cfg.Routing.Rules[0]["inboundTag"].([]any)[0] != "chain-2-in" || cfg.Routing.Rules[0]["balancerTag"] != "se-chain-2" {
-		t.Fatalf("rule[0] = %v", cfg.Routing.Rules[0])
+	rule0 := rules[0].(map[string]any)
+	if rule0["inboundTag"].([]any)[0] != "chain-2-in" || rule0["balancerTag"] != "se-chain-2" {
+		t.Fatalf("rule[0] = %v", rule0)
 	}
-	if cfg.Routing.Rules[1]["inboundTag"].([]any)[0] != "chain-3-in" || cfg.Routing.Rules[1]["balancerTag"] != "se-chain-3" {
-		t.Fatalf("rule[1] = %v", cfg.Routing.Rules[1])
+	rule1 := rules[1].(map[string]any)
+	if rule1["inboundTag"].([]any)[0] != "chain-3-in" || rule1["balancerTag"] != "se-chain-3" {
+		t.Fatalf("rule[1] = %v", rule1)
 	}
-	last := cfg.Routing.Rules[2]
+	last := rules[2].(map[string]any)
 	if last["balancerTag"] != "se-auto" || last["outboundTag"] != nil || last["network"] != "tcp,udp" {
 		t.Fatalf("final rule = %v", last)
 	}
 
 	subjects := cfg.BurstObservatory["subjectSelector"].([]any)
-	if !reflect.DeepEqual(subjects, []any{"proxy", "reserve-1", "reserve-2"}) {
+	if !reflect.DeepEqual(subjects, []any{"proxy", "reserve-1-end", "reserve-2-end"}) {
 		t.Fatalf("subjectSelector = %v", subjects)
 	}
 	ping := cfg.BurstObservatory["pingConfig"].(map[string]any)
@@ -171,14 +214,7 @@ func TestBuildFailoverConfigWithoutReserves(t *testing.T) {
 	if len(raw) == 0 {
 		t.Fatal("empty config")
 	}
-	var cfg struct {
-		Outbounds        []map[string]any `json:"outbounds"`
-		Routing          map[string]any   `json:"routing"`
-		BurstObservatory map[string]any   `json:"burstObservatory"`
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		t.Fatal(err)
-	}
+	cfg := decodeFailoverConfig(t, raw)
 	if len(cfg.Outbounds) != 3 || cfg.Outbounds[0]["tag"] != "proxy" || cfg.Outbounds[1]["tag"] != "direct" || cfg.Outbounds[2]["tag"] != "block" {
 		t.Fatalf("outbounds = %v", cfg.Outbounds)
 	}
@@ -190,40 +226,160 @@ func TestBuildFailoverConfigWithoutReserves(t *testing.T) {
 	}
 }
 
-// TestFailoverEntriesIntegration exercises the DB-backed pool lookup and direct-reserve address
-// resolution. It is skipped unless SHARX_TEST_DB points at a PostgreSQL admin DSN.
-func TestFailoverEntriesIntegration(t *testing.T) {
+// TestFailoverReserveTagsAreUnambiguous guards the 10+ member regression: Xray's
+// outbound Manager.Select matches tags by prefix (strings.HasPrefix(tag, selector)),
+// so a selector "reserve-1" also matched the outbound tagged "reserve-10". Every
+// reserve selector must match exactly one outbound tag.
+//
+// This is the exact match rule of app/proxyman/outbound.Manager.Select.
+func selectByPrefix(selectors []string, tags []string) []string {
+	var out []string
+	for _, tag := range tags {
+		for _, selector := range selectors {
+			if strings.HasPrefix(tag, selector) {
+				out = append(out, tag)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func TestFailoverReserveTagsAreUnambiguous(t *testing.T) {
+	inbound := failoverTestInbound()
+	svc := NewSubJsonService("", "", "", "", "", &SubService{showInfo: false, remarkModel: "-ieo", address: "example.org"})
+	baseStream := svc.streamData(inbound.StreamSettings)
+	delete(baseStream, "externalProxy")
+	entry := service.BalancerFailoverEntry{Address: "lb.example.com", Port: 443, Name: "LB", PoolId: 7}
+	const n = 12
+	reserves := make([]AddressPort, 0, n)
+	for i := 1; i <= n; i++ {
+		reserves = append(reserves, AddressPort{Address: "10.0.0." + string(rune('0'+i/10)) + string(rune('0'+i%10)), Port: 8443})
+	}
+	raw := svc.buildFailoverConfig(inbound, failoverTestClient(), entry, reserves, baseStream, nil, "DE", nil)
+	if len(raw) == 0 {
+		t.Fatal("empty failover config")
+	}
+	cfg := decodeFailoverConfig(t, raw)
+	tags := outboundTags(cfg)
+
+	// Tags are reserve-1-end .. reserve-12-end: no tag is a prefix of another.
+	for i := 1; i <= n; i++ {
+		want := "reserve-" + itoa(i) + "-end"
+		if !contains(tags, want) {
+			t.Fatalf("missing outbound tag %q in %v", want, tags)
+		}
+	}
+	if strings.HasPrefix("reserve-10-end", "reserve-1-end") {
+		t.Fatal(`"reserve-1-end" must not be a prefix of "reserve-10-end"`)
+	}
+	if !strings.HasPrefix("reserve-1-end", "reserve-1-end") {
+		t.Fatal("selector must match its own tag")
+	}
+
+	bals := balancersByTag(cfg)
+	if len(bals) != n+1 {
+		t.Fatalf("balancers = %d, want %d", len(bals), n+1)
+	}
+	if got := selectByPrefix([]string{"proxy"}, tags); !reflect.DeepEqual(got, []string{"proxy"}) {
+		t.Fatalf("selector proxy matched %v", got)
+	}
+	for i := 1; i <= n; i++ {
+		sel := "reserve-" + itoa(i) + "-end"
+		got := selectByPrefix([]string{sel}, tags)
+		if !reflect.DeepEqual(got, []string{sel}) {
+			t.Fatalf("selector %q matched %v, want exactly [%s]", sel, got, sel)
+		}
+	}
+	// Every reserve has its own balancer with the matching selector.
+	for i := 1; i <= n; i++ {
+		bal := bals["se-chain-"+itoa(i+1)]
+		if bal == nil {
+			t.Fatalf("missing balancer se-chain-%d", i+1)
+		}
+		sel := bal["selector"].([]any)
+		if len(sel) != 1 || sel[0] != "reserve-"+itoa(i)+"-end" {
+			t.Fatalf("se-chain-%d selector = %v", i+1, sel)
+		}
+	}
+	// The observatory selects the same unambiguous tags.
+	subjects := cfg.BurstObservatory["subjectSelector"].([]any)
+	if len(subjects) != n+1 || subjects[0] != "proxy" || subjects[n] != "reserve-"+itoa(n)+"-end" {
+		t.Fatalf("subjectSelector = %v", subjects)
+	}
+	// First reserve must be selected first: chain-2 is the fallback of se-auto and
+	// its balancer selects reserve-1-end only (the regression: 21/40 went to reserve-10).
+	if bals["se-auto"]["fallbackTag"] != "chain-2" {
+		t.Fatalf("se-auto = %v", bals["se-auto"])
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b []byte
+	for n > 0 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+		n /= 10
+	}
+	return string(b)
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+// failoverFixture creates the DB objects shared by the integration tests: three
+// nodes, an inbound with node bindings (n1 and n2 visible, n3 hidden) and a
+// failover pool on a balancer.
+type failoverFixture struct {
+	db      *gorm.DB
+	inbound *model.Inbound
+	n1      *model.Node
+	n2      *model.Node
+	n3      *model.Node
+	bal     *model.Balancer
+	pool    *model.BalancerPool
+}
+
+func newFailoverFixture(t *testing.T) *failoverFixture {
+	t.Helper()
 	db := testdb.New(t)
 	if err := (&service.SettingService{}).SetMultiNodeMode(true); err != nil {
 		t.Fatal(err)
 	}
-	n1 := &model.Node{Name: "DE-1", Address: "http://10.0.0.1:8080", Enable: true, Status: "online"}
-	n2 := &model.Node{Name: "DE-2", Address: "http://10.0.0.2:8080", Enable: true, Status: "online"}
-	n3 := &model.Node{Name: "DE-3", Address: "http://10.0.0.3:8080", Enable: true, Status: "online"}
-	for _, n := range []*model.Node{n1, n2, n3} {
+	f := &failoverFixture{db: db}
+	f.n1 = &model.Node{Name: "DE-1", Address: "http://10.0.0.1:8080", Enable: true, Status: "online"}
+	f.n2 = &model.Node{Name: "DE-2", Address: "http://10.0.0.2:8080", Enable: true, Status: "online"}
+	f.n3 = &model.Node{Name: "DE-3", Address: "http://10.0.0.3:8080", Enable: true, Status: "online"}
+	for _, n := range []*model.Node{f.n1, f.n2, f.n3} {
 		if err := db.Create(n).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
+	// Id must be left to the sequence: a fixed Id (the helper has Id: 1) collides
+	// with the next value of inbounds_id_seq on the second insert (SQLSTATE 23505).
 	inbound := failoverTestInbound()
+	inbound.Id = 0
 	if err := db.Create(inbound).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&model.InboundNodeMapping{InboundId: inbound.Id, NodeId: n1.Id, IncludeInSubscription: true, SortOrder: 0}).Error; err != nil {
+	f.inbound = inbound
+	f.addMapping(t, f.n1.Id, true, "", 0, 0)
+	f.addMapping(t, f.n2.Id, true, "edge.example.com", 9443, 10)
+	f.addMapping(t, f.n3.Id, false, "", 0, 20)
+	f.bal = &model.Balancer{Name: "IHOR", Address: "157.228.187.86", Engine: model.BalancerEngineHAProxy, Enable: true}
+	if err := db.Create(f.bal).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&model.InboundNodeMapping{InboundId: inbound.Id, NodeId: n2.Id, IncludeInSubscription: true, PublishedAddress: "edge.example.com", PublishedPort: 9443, SortOrder: 10}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Create(&model.InboundNodeMapping{InboundId: inbound.Id, NodeId: n3.Id, IncludeInSubscription: false, SortOrder: 20}).Error; err != nil {
-		t.Fatal(err)
-	}
-	bal := &model.Balancer{Name: "IHOR", Address: "157.228.187.86", Engine: model.BalancerEngineHAProxy, Enable: true}
-	if err := db.Create(bal).Error; err != nil {
-		t.Fatal(err)
-	}
-	pool := &model.BalancerPool{BalancerId: bal.Id, InboundId: inbound.Id, ListenPort: 443, Algorithm: model.BalancerAlgoLeastConn, SubEnabled: true, SubMode: model.BalancerSubFailover, AutoMembers: true, Enable: true}
-	if err := db.Save(pool).Error; err != nil {
+	f.pool = &model.BalancerPool{BalancerId: f.bal.Id, InboundId: inbound.Id, ListenPort: 443, Algorithm: model.BalancerAlgoLeastConn, SubEnabled: true, SubMode: model.BalancerSubFailover, AutoMembers: true, Enable: true}
+	if err := db.Create(f.pool).Error; err != nil {
 		t.Fatal(err)
 	}
 	// A second failover pool on another inbound must not leak into this inbound.
@@ -234,17 +390,60 @@ func TestFailoverEntriesIntegration(t *testing.T) {
 	if err := db.Create(other).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&model.BalancerPool{BalancerId: bal.Id, InboundId: other.Id, ListenPort: 444, SubEnabled: true, SubMode: model.BalancerSubFailover, AutoMembers: true, Enable: true}).Error; err != nil {
+	if err := db.Create(&model.BalancerPool{BalancerId: f.bal.Id, InboundId: other.Id, ListenPort: 444, SubEnabled: true, SubMode: model.BalancerSubFailover, AutoMembers: true, Enable: true}).Error; err != nil {
 		t.Fatal(err)
+	}
+	return f
+}
+
+// addMapping creates a node binding. IncludeInSubscription=false is persisted with
+// an explicit UPDATE: the column has a database DEFAULT true, so GORM omits the
+// zero value on Create and the default would win.
+func (f *failoverFixture) addMapping(t *testing.T, nodeId int, include bool, publishedAddress string, publishedPort int, sortOrder int) {
+	t.Helper()
+	m := &model.InboundNodeMapping{
+		InboundId: f.inbound.Id, NodeId: nodeId, IncludeInSubscription: true,
+		PublishedAddress: publishedAddress, PublishedPort: publishedPort, SortOrder: sortOrder,
+	}
+	if err := f.db.Create(m).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !include {
+		if err := f.db.Model(&model.InboundNodeMapping{}).Where("id = ?", m.Id).Update("include_in_subscription", false).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (f *failoverFixture) reloadMapping(t *testing.T, nodeId int) model.InboundNodeMapping {
+	t.Helper()
+	var m model.InboundNodeMapping
+	if err := f.db.Where("inbound_id = ? AND node_id = ?", f.inbound.Id, nodeId).First(&m).Error; err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestFailoverEntriesIntegration(t *testing.T) {
+	f := newFailoverFixture(t)
+
+	// The hidden binding is explicitly persisted as false.
+	if m := f.reloadMapping(t, f.n3.Id); m.IncludeInSubscription {
+		t.Fatalf("fixture: n3 include_in_subscription must be false, got %+v", m)
 	}
 
 	svc := service.BalancerService{}
-	entries := svc.FailoverEntries(inbound.Id, inbound.Port)
-	if len(entries) != 1 {
-		t.Fatalf("failover entries = %v", entries)
+	// The inbound-wide lookup still lists both pools (backward compatible API) ...
+	entries := svc.FailoverEntries(f.inbound.Id, f.inbound.Port)
+	if len(entries) != 1 || entries[0].PoolId != f.pool.Id {
+		t.Fatalf("failover entries = %+v", entries)
 	}
-	e := entries[0]
-	if e.Address != "157.228.187.86" || e.Port != 443 || e.PoolId != pool.Id {
+	// ... while the subscription builder resolves pools one by one from the client's plan.
+	e, ok := svc.FailoverEntryForPool(f.pool.Id, f.inbound.Port)
+	if !ok {
+		t.Fatal("FailoverEntryForPool: not found")
+	}
+	if e.Address != "157.228.187.86" || e.Port != 443 || e.PoolId != f.pool.Id {
 		t.Fatalf("entry = %+v", e)
 	}
 	if len(e.Members) != 3 {
@@ -253,17 +452,252 @@ func TestFailoverEntriesIntegration(t *testing.T) {
 
 	subSvc := NewPanelSubService("example.org")
 	jsonSvc := NewSubJsonService("", "", "", "", "", subSvc)
-	reserves := jsonSvc.failoverReserveRows(inbound, e)
-	if len(reserves) != 3 {
-		t.Fatalf("reserves = %+v", reserves)
+	reserves := jsonSvc.failoverReserveRows(f.inbound, f.inbound.Port, e)
+	// n3 is hidden (include_in_subscription = false): it must not be published as a reserve.
+	if len(reserves) != 2 {
+		t.Fatalf("reserves = %+v, want only the two visible nodes", reserves)
 	}
-	if reserves[0].Address != "10.0.0.1" || reserves[0].Port != inbound.Port {
+	if reserves[0].Address != "10.0.0.1" || reserves[0].Port != f.inbound.Port {
 		t.Fatalf("reserve[0] = %+v", reserves[0])
 	}
 	if reserves[1].Address != "edge.example.com" || reserves[1].Port != 9443 {
 		t.Fatalf("reserve[1] = %+v", reserves[1])
 	}
-	if reserves[2].Address != "10.0.0.3" || reserves[2].Port != inbound.Port {
-		t.Fatalf("reserve[2] = %+v", reserves[2])
+
+	// Legacy mode (bundles off): the subscription plan is the failover pool row;
+	// its JSON profile carries the balancer plus the visible reserves only.
+	configs := jsonSvc.getConfig(f.inbound, failoverTestClient(), "example.org", map[int]struct{}{})
+	if len(configs) != 1 {
+		t.Fatalf("configs = %d, want 1", len(configs))
+	}
+	if strings.Contains(string(configs[0]), "10.0.0.3") {
+		t.Fatal("hidden node address leaked into the failover JSON")
+	}
+	cfg := decodeFailoverConfig(t, configs[0])
+	if addr, port := outboundAddressPort(outboundByTag(cfg, "proxy")); addr != "157.228.187.86" || port != 443 {
+		t.Fatalf("proxy = %s:%v", addr, port)
+	}
+	if addr, port := outboundAddressPort(outboundByTag(cfg, "reserve-1-end")); addr != "10.0.0.1" || port != float64(f.inbound.Port) {
+		t.Fatalf("reserve-1-end = %s:%v", addr, port)
+	}
+	if addr, port := outboundAddressPort(outboundByTag(cfg, "reserve-2-end")); addr != "edge.example.com" || port != 9443 {
+		t.Fatalf("reserve-2-end = %s:%v", addr, port)
+	}
+	if outboundByTag(cfg, "reserve-3-end") != nil {
+		t.Fatal("unexpected third reserve for the hidden node")
+	}
+
+	// Making the node visible again (the explicit opt-in) publishes it as a reserve.
+	if err := f.db.Model(&model.InboundNodeMapping{}).Where("inbound_id = ? AND node_id = ?", f.inbound.Id, f.n3.Id).Update("include_in_subscription", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	e, _ = svc.FailoverEntryForPool(f.pool.Id, f.inbound.Port)
+	if got := jsonSvc.failoverReserveRows(f.inbound, f.inbound.Port, e); len(got) != 3 {
+		t.Fatalf("reserves after opt-in = %+v, want 3", got)
+	}
+}
+
+// TestFailoverBundleUsesClientPlan covers the bundle-scheme scenarios from the
+// review: the failover profile must be driven by the client's subscription plan
+// (inbound.SubHosts), never by the inbound's pools as a whole.
+func TestFailoverBundleUsesClientPlan(t *testing.T) {
+	f := newFailoverFixture(t)
+	subSvc := NewPanelSubService("example.org")
+	jsonSvc := NewSubJsonService("", "", "", "", "", subSvc)
+
+	poolHost := func(addr string, port int) model.Host {
+		poolId := f.pool.Id
+		return model.Host{
+			Id: 900, Name: "IHOR", Address: addr, Port: port, Enable: true,
+			Kind: model.HostKindPool, InboundId: &f.inbound.Id, PoolId: &poolId,
+		}
+	}
+	placementHost := func(id, nodeId int, addr string, port int) model.Host {
+		n := nodeId
+		return model.Host{
+			Id: id, Name: "node", Address: addr, Port: port, Enable: true,
+			Kind: model.HostKindPlacement, InboundId: &f.inbound.Id, NodeId: &n,
+		}
+	}
+	customHost := model.Host{
+		Id: 950, Name: "custom", Address: "custom.example.org", Enable: true,
+		Kind: model.HostKindAddress, InboundId: &f.inbound.Id,
+	}
+
+	// Scenario 1: a single custom host in the bundle, no pool host -> the JSON
+	// keeps the custom host and does not expose a failover pool outside the plan.
+	t.Run("custom host only", func(t *testing.T) {
+		in := *f.inbound
+		in.SubHostsSet = true
+		in.SubHosts = []model.Host{customHost}
+		configs := jsonSvc.getConfig(&in, failoverTestClient(), "example.org", map[int]struct{}{})
+		if len(configs) != 1 {
+			t.Fatalf("configs = %d, want 1 (the custom host)", len(configs))
+		}
+		body := string(configs[0])
+		if strings.Contains(body, "157.228.187.86") {
+			t.Fatal("failover pool outside the client's bundle leaked into the JSON")
+		}
+		if strings.Contains(body, "burstObservatory") || strings.Contains(body, "reserve-1-end") {
+			t.Fatal("unexpected failover profile for a custom host")
+		}
+		cfg := decodeFailoverConfig(t, configs[0])
+		if addr, _ := outboundAddressPort(outboundByTag(cfg, "proxy")); addr != "custom.example.org" {
+			t.Fatalf("proxy address = %q, want the assigned custom host", addr)
+		}
+	})
+
+	// Scenario 2: the pool host is in the bundle but none of the pool's nodes are
+	// (no placement hosts in the plan) -> a pool with no eligible reserves: the
+	// failover profile degrades to the balancer alone.
+	t.Run("pool with no eligible reserves", func(t *testing.T) {
+		in := *f.inbound
+		in.SubHostsSet = true
+		in.SubHosts = []model.Host{poolHost("157.228.187.86", 443)}
+		configs := jsonSvc.getConfig(&in, failoverTestClient(), "example.org", map[int]struct{}{})
+		if len(configs) != 1 {
+			t.Fatalf("configs = %d, want 1", len(configs))
+		}
+		cfg := decodeFailoverConfig(t, configs[0])
+		tags := outboundTags(cfg)
+		if !reflect.DeepEqual(tags, []string{"proxy", "direct", "block"}) {
+			t.Fatalf("outbound tags = %v, want the balancer only", tags)
+		}
+		if addr, port := outboundAddressPort(outboundByTag(cfg, "proxy")); addr != "157.228.187.86" || port != 443 {
+			t.Fatalf("proxy = %s:%v", addr, port)
+		}
+		if _, ok := cfg.Routing["balancers"]; ok {
+			t.Fatal("unexpected balancers without eligible reserves")
+		}
+		if cfg.BurstObservatory != nil {
+			t.Fatal("unexpected burstObservatory without eligible reserves")
+		}
+		for _, tag := range tags {
+			if strings.HasPrefix(tag, "reserve-") {
+				t.Fatalf("unexpected reserve outbound %q", tag)
+			}
+		}
+	})
+
+	// Scenario 3: pool host + node placement hosts + custom host in one bundle.
+	// The pool expands in place into the failover profile, reserves come from the
+	// plan's placement hosts, and the custom host keeps its own config and order.
+	t.Run("pool host with plan nodes keeps order", func(t *testing.T) {
+		in := *f.inbound
+		in.SubHostsSet = true
+		in.SubHosts = []model.Host{
+			poolHost("157.228.187.86", 443),
+			placementHost(901, f.n1.Id, "198.51.100.11", 8443),
+			placementHost(902, f.n2.Id, "edge.example.org", 9443),
+			customHost,
+		}
+		// Bundle mode is explicit: the pool host expands to the failover profile in
+		// place, the plan's other hosts (the two node placement hosts and the
+		// custom host) keep their own configs and their relative order.
+		configs := jsonSvc.getConfig(&in, failoverTestClient(), "example.org", map[int]struct{}{})
+		if len(configs) != 4 {
+			t.Fatalf("configs = %d, want 4 (failover pool + 2 planned nodes + custom host)", len(configs))
+		}
+		cfg := decodeFailoverConfig(t, configs[0])
+		if addr, port := outboundAddressPort(outboundByTag(cfg, "proxy")); addr != "157.228.187.86" || port != 443 {
+			t.Fatalf("proxy = %s:%v", addr, port)
+		}
+		if addr, port := outboundAddressPort(outboundByTag(cfg, "reserve-1-end")); addr != "198.51.100.11" || port != 8443 {
+			t.Fatalf("reserve-1-end = %s:%v", addr, port)
+		}
+		if addr, port := outboundAddressPort(outboundByTag(cfg, "reserve-2-end")); addr != "edge.example.org" || port != 9443 {
+			t.Fatalf("reserve-2-end = %s:%v", addr, port)
+		}
+		if outboundByTag(cfg, "reserve-3-end") != nil {
+			t.Fatal("unexpected third reserve")
+		}
+		if _, ok := cfg.Routing["balancers"]; !ok {
+			t.Fatal("missing routing balancers")
+		}
+		// The remaining hosts keep their own configs, in plan order.
+		for i, wantAddr := range []string{"198.51.100.11", "edge.example.org", "custom.example.org"} {
+			other := decodeFailoverConfig(t, configs[i+1])
+			if addr, _ := outboundAddressPort(outboundByTag(other, "proxy")); addr != wantAddr {
+				t.Fatalf("config[%d] proxy = %q, want %s", i+1, addr, wantAddr)
+			}
+			if _, ok := other.Routing["balancers"]; ok {
+				t.Fatalf("config[%d] must stay a plain single-outbound profile", i+1)
+			}
+		}
+	})
+
+	// A visible node binding alone is not enough in bundle mode: only nodes the
+	// client's plan delivers (placement hosts above) qualify as reserves.
+	t.Run("binding visibility does not override the bundle", func(t *testing.T) {
+		in := *f.inbound
+		in.SubHostsSet = true
+		in.SubHosts = []model.Host{
+			poolHost("157.228.187.86", 443),
+			placementHost(901, f.n2.Id, "edge.example.org", 9443),
+		}
+		configs := jsonSvc.getConfig(&in, failoverTestClient(), "example.org", map[int]struct{}{})
+		if len(configs) != 2 {
+			t.Fatalf("configs = %d, want 2 (failover pool + the planned node)", len(configs))
+		}
+		cfg := decodeFailoverConfig(t, configs[0])
+		if outboundByTag(cfg, "reserve-1-end") == nil || outboundByTag(cfg, "reserve-2-end") != nil {
+			t.Fatalf("reserve outbounds = %v, want only the planned node", outboundTags(cfg))
+		}
+		if stringContainsAddress(cfg, "10.0.0.1") || stringContainsAddress(cfg, "10.0.0.3") {
+			t.Fatal("node address outside the bundle leaked as a reserve")
+		}
+	})
+}
+
+func stringContainsAddress(cfg failoverDecodedConfig, addr string) bool {
+	for _, ob := range cfg.Outbounds {
+		if strings.HasPrefix(ob["tag"].(string), "reserve-") {
+			if a, _ := outboundAddressPort(ob); a == addr {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// TestFailoverMixedModeKeepsOtherPools covers the review scenario "bundles off,
+// one failover pool plus one append pool": the failover entry expands in place
+// and the appended endpoint keeps its own config and its position.
+func TestFailoverMixedModeKeepsOtherPools(t *testing.T) {
+	f := newFailoverFixture(t)
+	bal2 := &model.Balancer{Name: "APPEND", Address: "203.0.113.7", Engine: model.BalancerEngineHAProxy, Enable: true}
+	if err := f.db.Create(bal2).Error; err != nil {
+		t.Fatal(err)
+	}
+	appendPool := &model.BalancerPool{BalancerId: bal2.Id, InboundId: f.inbound.Id, ListenPort: 0, Algorithm: model.BalancerAlgoRoundRobin, SubEnabled: true, SubMode: model.BalancerSubAppend, AutoMembers: true, Enable: true}
+	if err := f.db.Create(appendPool).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	subSvc := NewPanelSubService("example.org")
+	jsonSvc := NewSubJsonService("", "", "", "", "", subSvc)
+	configs := jsonSvc.getConfig(f.inbound, failoverTestClient(), "example.org", map[int]struct{}{})
+	if len(configs) != 2 {
+		t.Fatalf("configs = %d, want 2 (failover pool + append pool)", len(configs))
+	}
+	first := decodeFailoverConfig(t, configs[0])
+	if _, ok := first.Routing["balancers"]; !ok {
+		t.Fatal("first config is not the failover profile")
+	}
+	if addr, port := outboundAddressPort(outboundByTag(first, "proxy")); addr != "157.228.187.86" || port != 443 {
+		t.Fatalf("first proxy = %s:%v", addr, port)
+	}
+	if outboundByTag(first, "reserve-1-end") == nil {
+		t.Fatal("first config has no reserves")
+	}
+	second := decodeFailoverConfig(t, configs[1])
+	if addr, port := outboundAddressPort(outboundByTag(second, "proxy")); addr != "203.0.113.7" || port != float64(f.inbound.Port) {
+		t.Fatalf("second proxy = %s:%v", addr, port)
+	}
+	if _, ok := second.Routing["balancers"]; ok {
+		t.Fatal("append pool must keep a plain single-outbound config")
+	}
+	if len(second.Outbounds) != 3 {
+		t.Fatalf("append pool outbounds = %v", outboundTags(second))
 	}
 }

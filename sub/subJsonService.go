@@ -206,10 +206,10 @@ func (s *SubJsonService) GetJson(subId string, host string, c *gin.Context) (str
 }
 
 func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, host string, warned map[int]struct{}) []json_util.RawMessage {
-	if failover := s.getFailoverConfigs(inbound, client, host, warned); len(failover) > 0 {
-		return failover
-	}
 	var newJsonArray []json_util.RawMessage
+	// origPort is the inbound's own port; the endpoint loop below reuses
+	// inbound.Listen/Port, so failover lookups must not depend on the mutated values.
+	origPort := inbound.Port
 	stream := s.streamData(inbound.StreamSettings)
 	// Panel-only key: the hysteria2 multi-port range is carried by the share
 	// link (authority "host:min-max"). Xray's outbound has a single integer
@@ -258,12 +258,18 @@ func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, 
 			if port <= 0 {
 				port = inbound.Port
 			}
-			seeds = append(seeds, map[string]any{
+			seed := map[string]any{
 				"forceTls": "same",
 				"dest":     addr,
 				"port":     float64(port),
 				"remark":   strings.TrimSpace(ap.RemarkSuffix),
-			})
+			}
+			// A balancer pool row of the client's plan expands into a failover
+			// profile in place (see the loop below).
+			if ap.Src.Kind == model.HostKindPool && ap.Src.PoolId > 0 {
+				seed["poolId"] = ap.Src.PoolId
+			}
+			seeds = append(seeds, seed)
 		}
 		if len(seeds) == 0 {
 			// Last-resort: keep prior behaviour rather than emitting nothing.
@@ -281,8 +287,44 @@ func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, 
 
 	delete(stream, "externalProxy")
 
+	// The failover builder needs a pristine stream map: the endpoint loop below
+	// mutates stream (forceTls, default masks). Built on first use only.
+	var failoverBase map[string]any
+	var failoverOwnFM map[string]any
+	failoverStream := func() (map[string]any, map[string]any) {
+		if failoverBase == nil {
+			failoverBase = s.streamData(inbound.StreamSettings)
+			delete(failoverBase, hysteria.MultiPortKey)
+			delete(failoverBase, "externalProxy")
+			failoverOwnFM, _ = failoverBase["finalmask"].(map[string]any)
+		}
+		return failoverBase, failoverOwnFM
+	}
+
 	for _, ep := range externalProxies {
 		extPrxy := ep.(map[string]any)
+		// A failover pool row of the client's subscription plan expands in place:
+		// the balancer stays the primary outbound and the pool's visible direct
+		// nodes become reserve outbounds. Every other row (custom host, other
+		// pools, direct nodes) keeps its own config and relative order.
+		if poolId, _ := extPrxy["poolId"].(int); poolId > 0 && s.SubService != nil {
+			entry, ok := s.SubService.balancerService.FailoverEntryForPool(poolId, origPort)
+			if ok {
+				if dest, ok := extPrxy["dest"].(string); ok && strings.TrimSpace(dest) != "" {
+					entry.Address = strings.TrimSpace(dest)
+				}
+				if port := intFromAny(extPrxy["port"]); port > 0 {
+					entry.Port = port
+				}
+				base, fm := failoverStream()
+				remark := s.SubService.genRemark(inbound, client.Email, extPrxy["remark"].(string), nil)
+				reserves := s.failoverReserveRows(inbound, origPort, entry)
+				if rawCfg := s.buildFailoverConfig(inbound, client, entry, reserves, base, fm, remark, warned); len(rawCfg) > 0 {
+					newJsonArray = append(newJsonArray, rawCfg)
+					continue
+				}
+			}
+		}
 		inbound.Listen = extPrxy["dest"].(string)
 		inbound.Port = int(extPrxy["port"].(float64))
 		newStream := stream
@@ -389,33 +431,83 @@ func cloneJSONMap(in map[string]any) map[string]any {
 }
 
 // failoverReserveRows resolves the direct subscription addresses for the pool's
-// enabled members. Per-node published address/port overrides are honoured; when
-// they are empty the node's public address and the inbound port are used.
-func (s *SubJsonService) failoverReserveRows(inbound *model.Inbound, entry service.BalancerFailoverEntry) []AddressPort {
-	if s.SubService == nil || len(entry.Members) == 0 {
+// enabled members, restricted to nodes the client can already see in the active
+// subscription mode (so a reserve never exposes an address that is hidden from
+// the same client's subscription):
+//
+//   - bundle scheme (inbound.SubHostsSet): only members whose placement host is
+//     part of the client's plan (inbound.SubHosts) qualify, using that host's
+//     address and port (it may be a published address or a custom one);
+//   - legacy assembly: only members whose InboundNodeMapping for this inbound has
+//     IncludeInSubscription set. Hidden nodes (include_in_subscription = false)
+//     are never published as reserves.
+//
+// Members without a node binding for the inbound cannot be resolved to a
+// published address and are skipped with a warning. A pool with no eligible
+// reserves yields an empty list: the failover config then carries only the
+// balancer as the primary outbound (no reserve chain, no observatory).
+func (s *SubJsonService) failoverReserveRows(inbound *model.Inbound, inboundPort int, entry service.BalancerFailoverEntry) []AddressPort {
+	if s.SubService == nil || inbound == nil || len(entry.Members) == 0 {
 		return nil
 	}
-	rows, err := s.SubService.nodeService.GetInboundNodeSubscriptionRows(inbound.Id)
-	if err != nil || len(rows) == 0 {
-		return nil
+	if inboundPort <= 0 {
+		inboundPort = inbound.Port
 	}
-	byNode := make(map[int]AddressPort, len(rows))
-	for _, row := range rows {
-		addr := strings.TrimSpace(row.Mapping.PublishedAddress)
-		if addr == "" {
-			addr = s.SubService.extractNodeHost(row.Node.Address)
+	byNode := make(map[int]AddressPort, len(entry.Members))
+	if inbound.SubHostsSet {
+		for i := range inbound.SubHosts {
+			h := &inbound.SubHosts[i]
+			if h.Kind != model.HostKindPlacement || h.NodeId == nil || !h.Enable {
+				continue
+			}
+			addr := strings.TrimSpace(h.Address)
+			if addr == "" {
+				continue
+			}
+			port := h.Port
+			if port <= 0 {
+				port = inboundPort
+			}
+			byNode[*h.NodeId] = AddressPort{
+				Address: addr,
+				Port:    port,
+				Src:     AddrSource{Kind: model.HostKindPlacement, NodeId: *h.NodeId},
+			}
 		}
-		if addr == "" {
-			continue
+	} else {
+		rows, err := s.SubService.nodeService.GetInboundNodeSubscriptionRows(inbound.Id)
+		if err != nil || len(rows) == 0 {
+			return nil
 		}
-		port := row.Mapping.PublishedPort
-		if port <= 0 {
-			port = inbound.Port
+		bound := make(map[int]struct{}, len(rows))
+		for _, row := range rows {
+			bound[row.Node.Id] = struct{}{}
+			if !row.Mapping.IncludeInSubscription {
+				// A hidden node is never a reserve: publishing it here would leak
+				// the address the operator explicitly removed from the subscription.
+				continue
+			}
+			addr := strings.TrimSpace(row.Mapping.PublishedAddress)
+			if addr == "" {
+				addr = s.SubService.extractNodeHost(row.Node.Address)
+			}
+			if addr == "" {
+				continue
+			}
+			port := row.Mapping.PublishedPort
+			if port <= 0 {
+				port = inboundPort
+			}
+			byNode[row.Node.Id] = AddressPort{
+				Address: addr,
+				Port:    port,
+				Src:     AddrSource{Kind: model.HostKindPlacement, NodeId: row.Node.Id},
+			}
 		}
-		byNode[row.Node.Id] = AddressPort{
-			Address: addr,
-			Port:    port,
-			Src:     AddrSource{Kind: model.HostKindPlacement, NodeId: row.Node.Id},
+		for _, m := range entry.Members {
+			if _, ok := bound[m.NodeId]; !ok {
+				logger.Warningf("JSON subscription: failover pool %d: node %d has no node binding for inbound %d, reserve address skipped", entry.PoolId, m.NodeId, inbound.Id)
+			}
 		}
 	}
 	out := make([]AddressPort, 0, len(entry.Members))
@@ -433,46 +525,22 @@ func (s *SubJsonService) failoverReserveRows(inbound *model.Inbound, entry servi
 }
 
 // failoverObservatoryInterval is the probe cadence of the generated burstObservatory.
-// These defaults match the common Xray failover template and can be changed here if needed.
+// These defaults match the common Xray failover template. Operators can override
+// the destination and interval through the subJsonFailover* settings
+// (GetSubJsonFailoverProbe).
 const (
 	failoverObservatoryInterval = "60s"
 	failoverObservatoryTimeout  = "10s"
 	failoverProbeDestination    = "https://www.gstatic.com/generate_204"
 )
 
-// getFailoverConfigs emits one JSON-subscription config per failover-mode pool on the inbound.
-// The config contains the balancer as outbound "proxy", every enabled pool member as a direct
-// "reserve-N" outbound, loopback outbounds "chain-2".."chain-(N+1)", routing.balancers chaining
-// "proxy -> reserve-1 -> ... -> reserve-N" and a burstObservatory probing all of them.
-// Link subscriptions still contain only the balancer entry (see applyBalancerEntries).
-func (s *SubJsonService) getFailoverConfigs(inbound *model.Inbound, client model.Client, host string, warned map[int]struct{}) []json_util.RawMessage {
-	if s.SubService == nil || inbound == nil {
-		return nil
-	}
-	entries := s.SubService.balancerService.FailoverEntries(inbound.Id, inbound.Port)
-	if len(entries) == 0 {
-		return nil
-	}
-	baseStream := s.streamData(inbound.StreamSettings)
-	delete(baseStream, hysteria.MultiPortKey)
-	delete(baseStream, "externalProxy")
-	ownFM, _ := baseStream["finalmask"].(map[string]any)
-
-	var results []json_util.RawMessage
-	for _, entry := range entries {
-		if strings.TrimSpace(entry.Address) == "" {
-			continue
-		}
-		reserves := s.failoverReserveRows(inbound, entry)
-		remark := s.SubService.genRemark(inbound, client.Email, "", nil)
-		if rawCfg := s.buildFailoverConfig(inbound, client, entry, reserves, baseStream, ownFM, remark, warned); len(rawCfg) > 0 {
-			results = append(results, rawCfg)
-		}
-	}
-	return results
-}
-
 // buildFailoverConfig renders the single Xray JSON config for one failover pool entry.
+// The config contains the balancer as outbound "proxy", the pool's eligible direct
+// nodes as "reserve-N-end" outbounds (the "-end" terminator keeps Xray's prefix
+// selector matching unambiguous: "reserve-1-end" must not match "reserve-10-end"),
+// loopback outbounds "chain-2".."chain-(N+1)", routing.balancers chaining
+// "proxy -> reserve-1-end -> ..." and a burstObservatory probing all of them.
+// Link subscriptions still contain only the balancer entry (see applyBalancerEntries).
 func (s *SubJsonService) buildFailoverConfig(inbound *model.Inbound, client model.Client, entry service.BalancerFailoverEntry, reserves []AddressPort, baseStream map[string]any, ownFM map[string]any, remark string, warned map[int]struct{}) json_util.RawMessage {
 	if inbound == nil || strings.TrimSpace(entry.Address) == "" {
 		return nil
@@ -505,7 +573,7 @@ func (s *SubJsonService) buildFailoverConfig(inbound *model.Inbound, client mode
 		if len(raw) == 0 {
 			continue
 		}
-		tag := fmt.Sprintf("reserve-%d", len(reserveTags)+1)
+		tag := fmt.Sprintf("reserve-%d-end", len(reserveTags)+1)
 		outbounds = append(outbounds, retagJSONOutbound(raw, tag))
 		reserveTags = append(reserveTags, tag)
 	}
@@ -576,14 +644,28 @@ func (s *SubJsonService) buildFailoverConfig(inbound *model.Inbound, client mode
 		subjects := make([]string, 0, 1+len(reserveTags))
 		subjects = append(subjects, "proxy")
 		subjects = append(subjects, reserveTags...)
+		probeDest, probeInterval, probeTimeout := failoverProbeDestination, failoverObservatoryInterval, failoverObservatoryTimeout
+		if s.SubService != nil && database.GetDB() != nil {
+			if d, i, t := s.SubService.settingService.GetSubJsonFailoverProbe(); d != "" || i != "" || t != "" {
+				if d != "" {
+					probeDest = d
+				}
+				if i != "" {
+					probeInterval = i
+				}
+				if t != "" {
+					probeTimeout = t
+				}
+			}
+		}
 		newConfigJson["burstObservatory"] = map[string]any{
 			"subjectSelector": subjects,
 			"pingConfig": map[string]any{
-				"destination": failoverProbeDestination,
+				"destination": probeDest,
 				"httpMethod":  "HEAD",
-				"interval":    failoverObservatoryInterval,
+				"interval":    probeInterval,
 				"sampling":    1,
-				"timeout":     failoverObservatoryTimeout,
+				"timeout":     probeTimeout,
 			},
 		}
 	}
