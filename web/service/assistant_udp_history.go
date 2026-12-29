@@ -53,7 +53,7 @@ func udpObservedFingerprint(local netip.Addr, peer netip.AddrPort) string {
 
 func incidentUDPEndpointKey(ctx context.Context, nodeID int) (string, error) {
 	var n model.Node
-	q := database.GetDB().WithContext(ctx).Select("id,address,use_tls,auth_mode").Where("id=?", nodeID).Take(&n)
+	q := database.GetDB().WithContext(ctx).Select("id,address,address_ipv6,ip_version,use_tls,auth_mode").Where("id=?", nodeID).Take(&n)
 	if q.Error != nil {
 		return "", q.Error
 	}

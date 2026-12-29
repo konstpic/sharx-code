@@ -1,11 +1,12 @@
 "use client";
 
-import { Activity, Copy, FileText, Pencil, Plus, RefreshCw, Scale, Send, Terminal, Trash2 } from "lucide-react";
+import { Activity, Copy, FileText, Pencil, Plus, Radar, RefreshCw, Scale, Send, Terminal, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getJson, postJson } from "@/lib/api";
 import { memberHealth, type LiveMember } from "@/lib/balancerHealth";
 import { copyTextToClipboard } from "@/lib/copyToClipboard";
+import { balancerInstallPort, formatIPTarget, parseIPCheck, type IPCheck } from "@/lib/ipCheck";
 import { panel } from "@/lib/paths";
 import { useCan } from "@/lib/rbac";
 import { applyOrder, useReorderDnd } from "@/lib/useReorderDnd";
@@ -63,6 +64,7 @@ type Pool = {
   healthCheck: boolean;
   subEnabled: boolean;
   subMode: SubMode;
+  backendIpVersion?: string;
   autoMembers: boolean;
   enable: boolean;
   inboundRemark?: string;
@@ -104,6 +106,10 @@ type Balancer = {
   name: string;
   address: string;
   apiAddress: string;
+  agentPort?: number;
+  apiAddressIpv6?: string;
+  ipVersion?: string;
+  ipCheck?: string;
   remark: string;
   engine: Engine;
   enable: boolean;
@@ -116,7 +122,14 @@ type Balancer = {
   appliedHash: string;
   lastError: string;
   pools?: Pool[];
-  live?: { running: boolean; hash: string; lastError: string; pools?: LivePool[]; diag?: LiveDiag };
+  live?: {
+    running: boolean;
+    hash: string;
+    lastError: string;
+    pools?: LivePool[];
+    diag?: LiveDiag;
+    interfaces?: { ipv4?: string[]; ipv6?: string[] };
+  };
 };
 
 type InboundOption = {
@@ -225,8 +238,24 @@ function Dot({ up }: { up: boolean | null | undefined }) {
   return <span className={`inline-block size-2 shrink-0 rounded-full ${c}`} aria-hidden />;
 }
 
+function FamilyBadge({ label, ok }: { label: string; ok?: boolean }) {
+  const tone =
+    ok === true
+      ? "text-emerald-500 border-emerald-500/40"
+      : ok === false
+        ? "text-rose-500 border-rose-500/40"
+        : "text-[var(--fg-subtle)] border-[var(--border)]";
+  return (
+    <span className={`rounded border px-1 font-mono text-[10px] leading-4 ${tone}`}>
+      {label}
+      {ok === true ? " ✓" : ok === false ? " ✗" : ""}
+    </span>
+  );
+}
+
 export function BalancersPage() {
   const { t } = useTranslation();
+  const canRead = useCan("balancers:read");
   const canCreate = useCan("balancers:create");
   const canUpdate = useCan("balancers:update");
   const canDelete = useCan("balancers:delete");
@@ -240,6 +269,12 @@ export function BalancersPage() {
 
   const [editing, setEditing] = useState<Partial<Balancer> | null>(null);
   const [saving, setSaving] = useState(false);
+  const [balIPCheck, setBalIPCheck] = useState<IPCheck | null>(null);
+  const [balIPChecking, setBalIPChecking] = useState(false);
+  // Saved addresses of the balancer being edited (address|apiAddress|apiAddressIpv6):
+  // the probe runs against the saved record, so unsaved edits must be saved first.
+  const [balSavedKey, setBalSavedKey] = useState("");
+  const balCheckSeq = useRef(0);
   const [deleteTarget, setDeleteTarget] = useState<Balancer | null>(null);
   const [poolEdit, setPoolEdit] = useState<{ balancer: Balancer; pool: Partial<Pool> } | null>(null);
   const [poolDelete, setPoolDelete] = useState<Pool | null>(null);
@@ -299,6 +334,34 @@ export function BalancersPage() {
     [secret],
   );
 
+  // The probe runs against the saved balancer record; unsaved address edits would make
+  // the result describe the previous address, so the check stays disabled until saved.
+  const balAddressDirty =
+    editing != null &&
+    `${editing.address ?? ""}|${editing.apiAddress ?? ""}|${editing.apiAddressIpv6 ?? ""}` !== balSavedKey;
+
+  const runBalancerIPCheck = async () => {
+    if (!editing?.id) return;
+    const id = editing.id;
+    const seq = ++balCheckSeq.current;
+    setBalIPChecking(true);
+    try {
+      const r = await postJson(panel(`balancer/check-ip/${id}`), {}, true);
+      if (seq !== balCheckSeq.current) return; // the editor closed or switched while probing
+      if (r.success && r.obj && typeof r.obj === "object") {
+        setBalIPCheck(r.obj as IPCheck);
+        setEditing((e) => (e && e.id === id ? { ...e, ipCheck: JSON.stringify(r.obj) } : e));
+        void load(true);
+      } else {
+        toast.error(r.msg || t("fail"));
+      }
+    } catch {
+      if (seq === balCheckSeq.current) toast.error(t("fail"));
+    } finally {
+      if (seq === balCheckSeq.current) setBalIPChecking(false);
+    }
+  };
+
   const saveBalancer = async () => {
     if (!editing) return;
     setSaving(true);
@@ -309,6 +372,8 @@ export function BalancersPage() {
         name: editing.name ?? "",
         address: editing.address ?? "",
         apiAddress: editing.apiAddress ?? "",
+        apiAddressIpv6: editing.apiAddressIpv6 ?? "",
+        ipVersion: editing.ipVersion ?? "auto",
         remark: editing.remark ?? "",
         engine: editing.engine ?? "haproxy",
       },
@@ -332,6 +397,32 @@ export function BalancersPage() {
     else if (okMsg) toast.success(okMsg);
     else if (r.msg) toast.info(r.msg);
     await load(true);
+  };
+
+  // Diagnostic check from the card (operate permission, same as refresh/apply): probes
+  // the saved agent API address over IPv4/IPv6; the result is stored on the balancer
+  // (ip_check) and shown as badges next to the address.
+  const runCardIPCheck = async (b: Balancer) => {
+    setBusyId(b.id);
+    try {
+      const r = await postJson(panel(`balancer/check-ip/${b.id}`), {}, true);
+      if (r.success && r.obj && typeof r.obj === "object") {
+        const chk = r.obj as IPCheck;
+        const part = (fam: "ipv4" | "ipv6") => {
+          const res = chk[fam];
+          if (!res?.ok) return `${fam.toUpperCase()} ✗`;
+          return `${fam.toUpperCase()} ✓${res.ms != null ? ` ${res.ms} ms` : ""}`;
+        };
+        toast.success(`${part("ipv4")} · ${part("ipv6")}`);
+        await load(true);
+      } else {
+        toast.error(r.msg || t("fail"));
+      }
+    } catch {
+      toast.error(t("fail"));
+    } finally {
+      setBusyId((cur) => (cur === b.id ? null : cur));
+    }
   };
 
   const toggleEnable = async (b: Balancer, next: boolean) => {
@@ -453,6 +544,12 @@ export function BalancersPage() {
                           {b.address}
                           {b.agentVersion ? ` · agent ${b.agentVersion}` : ""}
                         </p>
+                        {parseIPCheck(b.ipCheck) ? (
+                          <span className="mt-1 flex flex-wrap gap-1">
+                            <FamilyBadge label="IPv4" ok={parseIPCheck(b.ipCheck)?.ipv4?.ok} />
+                            <FamilyBadge label="IPv6" ok={parseIPCheck(b.ipCheck)?.ipv6?.ok} />
+                          </span>
+                        ) : null}
                         {b.remark ? <p className="mt-0.5 text-xs text-[var(--fg-subtle)]">{b.remark}</p> : null}
                       </div>
                     </div>
@@ -490,8 +587,22 @@ export function BalancersPage() {
                           <Send size={16} />
                         </IconButton>
                       ) : null}
+                      {canRead ? (
+                        <IconButton label={t("pages.balancers.checkIp", { defaultValue: "Check IPv4/IPv6" })} disabled={busy} onClick={() => void runCardIPCheck(b)}>
+                          <Radar size={16} />
+                        </IconButton>
+                      ) : null}
                       {canUpdate ? (
-                        <IconButton label={t("edit")} onClick={() => setEditing(b)}>
+                        <IconButton
+                          label={t("edit")}
+                          onClick={() => {
+                            balCheckSeq.current++;
+                            setBalIPChecking(false);
+                            setBalIPCheck(parseIPCheck(b.ipCheck));
+                            setBalSavedKey(`${b.address ?? ""}|${b.apiAddress ?? ""}|${b.apiAddressIpv6 ?? ""}`);
+                            setEditing(b);
+                          }}
+                        >
                           <Pencil size={16} />
                         </IconButton>
                       ) : null}
@@ -589,7 +700,7 @@ export function BalancersPage() {
                           onClick={() =>
                             setPoolEdit({
                               balancer: b,
-                              pool: { balancerId: b.id, listenPort: 0, algorithm: "roundrobin", weightMode: "manual", healthCheck: true, subEnabled: true, subMode: "prepend", autoMembers: true, enable: true, proxyProtocol: false },
+                              pool: { balancerId: b.id, listenPort: 0, algorithm: "roundrobin", weightMode: "manual", healthCheck: true, subEnabled: true, subMode: "prepend", backendIpVersion: "auto", autoMembers: true, enable: true, proxyProtocol: false },
                             })
                           }
                         >
@@ -609,12 +720,25 @@ export function BalancersPage() {
       {/* Add / edit balancer */}
       <Modal
         open={editing != null}
-        onClose={() => !saving && setEditing(null)}
+        onClose={() => {
+          if (saving) return;
+          balCheckSeq.current++;
+          setBalIPChecking(false);
+          setEditing(null);
+        }}
         title={editing?.id ? t("pages.balancers.editTitle", { defaultValue: "Edit balancer" }) : t("pages.balancers.add", { defaultValue: "Add balancer" })}
         width={560}
         footer={
           <div className="flex justify-end gap-2">
-            <Button variant="secondary" disabled={saving} onClick={() => setEditing(null)}>
+            <Button
+              variant="secondary"
+              disabled={saving}
+              onClick={() => {
+                balCheckSeq.current++;
+                setBalIPChecking(false);
+                setEditing(null);
+              }}
+            >
               {t("cancel")}
             </Button>
             <Button variant="primary" loading={saving} onClick={() => void saveBalancer()}>
@@ -664,6 +788,98 @@ export function BalancersPage() {
                 placeholder={`http://${editing.address || "lb.example.com"}:8080`}
               />
             </label>
+            <div className="grid gap-3 sm:grid-cols-[1fr,11rem]">
+              <label className="block text-sm">
+                <span className="mb-1.5 block text-xs font-medium text-[var(--fg-muted)]">
+                  {t("pages.balancers.apiAddressIpv6", { defaultValue: "Agent API IPv6 address (optional)" })}
+                </span>
+                <Input
+                  value={editing.apiAddressIpv6 ?? ""}
+                  onChange={(e) => setEditing({ ...editing, apiAddressIpv6: e.target.value })}
+                  placeholder="http://[2a12:...]:8080"
+                />
+              </label>
+              <label className="block text-sm">
+                <span className="mb-1.5 block text-xs font-medium text-[var(--fg-muted)]">
+                  {t("pages.balancers.apiAddressFamily", { defaultValue: "Panel → agent address" })}
+                </span>
+                <SelectNative
+                  value={editing.ipVersion ?? "auto"}
+                  onChange={(e) => setEditing({ ...editing, ipVersion: e.target.value })}
+                >
+                  <option value="auto">{t("pages.balancers.ipVersionAuto", { defaultValue: "Auto (main address)" })}</option>
+                  <option value="ipv4">{t("pages.balancers.ipVersionIpv4", { defaultValue: "IPv4" })}</option>
+                  <option value="ipv6">{t("pages.balancers.ipVersionIpv6", { defaultValue: "IPv6" })}</option>
+                </SelectNative>
+              </label>
+            </div>
+            {editing.id ? (
+              <div className="rounded-lg border border-[var(--border)] px-3 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--fg)]">
+                    {t("pages.balancers.ipReachability", { defaultValue: "IPv4 / IPv6 reachability" })}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    type="button"
+                    disabled={balAddressDirty}
+                    loading={balIPChecking}
+                    onClick={() => void runBalancerIPCheck()}
+                  >
+                    {t("pages.balancers.checkIp", { defaultValue: "Check IPv4/IPv6" })}
+                  </Button>
+                </div>
+                {balAddressDirty ? (
+                  <p className="mt-1 text-[var(--fg-subtle)]">
+                    {t("pages.balancers.ipCheckSaveFirst", {
+                      defaultValue: "Save the address changes first — the check probes the saved agent address.",
+                    })}
+                  </p>
+                ) : null}
+                {balIPCheck ? (
+                  <div className="mt-2 grid gap-1 font-mono">
+                    {(["ipv4", "ipv6"] as const).map((fam) => {
+                      const res = balIPCheck[fam];
+                      return (
+                        <div key={fam} className="flex flex-wrap items-center gap-2">
+                          <span className="uppercase text-[var(--fg-muted)]">{fam}</span>
+                          {res?.ok ? (
+                            <span className="text-emerald-500">
+                              ✓ {formatIPTarget(res)}
+                              {res.ms != null ? ` · ${res.ms} ms` : ""}
+                            </span>
+                          ) : (
+                            <span className="text-rose-500">✗ {res?.error || "—"}</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="mt-1 text-[var(--fg-subtle)]">
+                    {t("pages.balancers.ipCheckHint", {
+                      defaultValue: "Probes the A/AAAA records of the agent address (or the IPv6 address above) on the API port.",
+                    })}
+                  </p>
+                )}
+                {(editing.live?.interfaces?.ipv4?.length ?? 0) > 0 || (editing.live?.interfaces?.ipv6?.length ?? 0) > 0 ? (
+                  <div className="mt-2 grid gap-1 font-mono text-[11px] text-[var(--fg-subtle)]">
+                    {(editing.live?.interfaces?.ipv4?.length ?? 0) > 0 ? (
+                      <div>
+                        {t("pages.balancers.serverInterfacesV4", { defaultValue: "Server IPv4" })}:{" "}
+                        {(editing.live?.interfaces?.ipv4 ?? []).join(", ")}
+                      </div>
+                    ) : null}
+                    {(editing.live?.interfaces?.ipv6?.length ?? 0) > 0 ? (
+                      <div>
+                        {t("pages.balancers.serverInterfacesV6", { defaultValue: "Server IPv6" })}:{" "}
+                        {(editing.live?.interfaces?.ipv6 ?? []).join(", ")}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             <label className="block text-sm">
               <span className="mb-1.5 block text-xs font-medium text-[var(--fg-muted)]">{t("pages.balancers.remark", { defaultValue: "Note" })}</span>
               <Input value={editing.remark ?? ""} onChange={(e) => setEditing({ ...editing, remark: e.target.value })} />
@@ -722,14 +938,14 @@ export function BalancersPage() {
             {secret ? (
               <>
                 <pre className="max-h-72 overflow-auto rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3 font-mono text-xs text-[var(--fg)]">
-                  {buildBalancerComposeYaml(secret, agentPort(install.apiAddress))}
+                  {buildBalancerComposeYaml(secret, balancerInstallPort(install))}
                 </pre>
                 <div>
                   <Button
                     variant="secondary"
                     className="!gap-2"
                     onClick={async () => {
-                      await copyTextToClipboard(buildBalancerComposeYaml(secret, agentPort(install.apiAddress)));
+                      await copyTextToClipboard(buildBalancerComposeYaml(secret, balancerInstallPort(install)));
                       toast.success(t("copied"));
                     }}
                   >
@@ -818,15 +1034,6 @@ export function BalancersPage() {
   );
 }
 
-function agentPort(api: string): number {
-  try {
-    const u = new URL(api);
-    return Number(u.port) || 8080;
-  } catch {
-    return 8080;
-  }
-}
-
 function PoolModal({
   balancer,
   pool,
@@ -854,6 +1061,7 @@ function PoolModal({
   const [enable, setEnable] = useState(pool.enable ?? true);
   const [subEnabled, setSubEnabled] = useState(pool.subEnabled ?? true);
   const [subMode, setSubMode] = useState<SubMode>((pool.subMode as SubMode) ?? "prepend");
+  const [backendIpVersion, setBackendIpVersion] = useState<string>(pool.backendIpVersion ?? "auto");
   const [autoMembers, setAutoMembers] = useState(pool.autoMembers ?? true);
   const [members, setMembers] = useState<Member[]>(pool.members ?? []);
   const [saving, setSaving] = useState(false);
@@ -917,6 +1125,7 @@ function PoolModal({
         enable,
         subEnabled,
         subMode: effectiveSubMode,
+        backendIpVersion,
         autoMembers,
         members: members.map((m) => ({
           nodeId: m.nodeId,
@@ -1043,6 +1252,17 @@ function PoolModal({
                 })}
               </span>
             ) : null}
+          </label>
+
+          <label className="block text-sm">
+            <span className="mb-1.5 block text-xs font-medium text-[var(--fg-muted)]">
+              {t("pages.balancers.backendIp", { defaultValue: "Balancer → node address" })}
+            </span>
+            <SelectNative value={backendIpVersion} onChange={(e) => setBackendIpVersion(e.target.value)}>
+              <option value="auto">{t("pages.balancers.backendIpAuto", { defaultValue: "Auto (node address)" })}</option>
+              <option value="ipv4">{t("pages.balancers.backendIpIpv4", { defaultValue: "IPv4" })}</option>
+              <option value="ipv6">{t("pages.balancers.backendIpIpv6", { defaultValue: "IPv6" })}</option>
+            </SelectNative>
           </label>
         </div>
 

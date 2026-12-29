@@ -173,6 +173,20 @@ Table / tiles with information:
 | **Disable** | Temporarily stop sync (without deletion) |
 | **Delete** | Remove node from panel |
 
+## IPv4 / IPv6: checks and switching
+
+A node can have two API addresses: the primary **Node address** (e.g. `http://1.2.3.4:8080`) and an optional **IPv6 API address** (`http://[2a12:...]:8080`) in the edit form. The **Panel → node address** switch selects which one the panel uses to call the node API (health check, config push, stats):
+
+- **Auto (main address)** — the primary address is used (default behaviour);
+- **IPv4** — the primary address;
+- **IPv6** — the IPv6 API address; when the IPv6 field is empty, the panel falls back to the primary address (the selection does not guarantee IPv6 is used).
+
+The address clients see in subscriptions does not change — it is still the primary node address (or the host from the binding).
+
+**IPv4/IPv6 check.** The **Check IPv4/IPv6** button in the node form probes the node API over both families: it resolves the A/AAAA records of the host (or uses the IP literals given), TCP-connects to the API port and measures the latency. The result is stored on the node and shown next to the address in the node list as **IPv4 ✓/✗** and **IPv6 ✓/✗** badges; the form shows the dialed address and latency or the error text.
+
+**Server interface addresses.** The node worker reports its interface addresses (IPv4 and IPv6, excluding loopback and link-local) in `GET /api/v1/status` (key `interfaces`); the panel shows them in the node form as **Server IPv4** / **Server IPv6**. The values are bare IP literals, while the IPv6 API address field expects a URL: when copying one, add the scheme, square brackets and the API port — e.g. `http://[2001:db8::1]:8080`.
+
 ## Assigning Inbounds to Nodes
 
 When creating or editing an **inbound**, on the **Nodes** step:

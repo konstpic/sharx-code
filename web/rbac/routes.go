@@ -195,6 +195,7 @@ var routes = map[string][]string{
 	"POST /panel/node/reorder":                     {NodesUpdate},
 	"POST /panel/node/del/:id":                     {NodesDelete},
 	"POST /panel/node/check/:id":                   {NodesRead},
+	"POST /panel/node/check-ip/:id":                {NodesRead},
 	"POST /panel/node/checkAll":                    {NodesRead},
 	"POST /panel/node/logs/:id":                    {NodesRead, LogsRead},
 	"POST /panel/node/reload/:id":                  {NodesOperate},
@@ -218,6 +219,7 @@ var routes = map[string][]string{
 	"POST /panel/balancer/del/:id":                 {BalancersDelete},
 	"POST /panel/balancer/apply/:id":               {BalancersOperate},
 	"POST /panel/balancer/refresh/:id":             {BalancersOperate},
+	"POST /panel/balancer/check-ip/:id":            {BalancersRead},
 	"POST /panel/balancer/log-level/:id":           {BalancersOperate},
 
 	// ----- xray: core settings, profiles, outbounds, services, geo files -----

@@ -205,13 +205,29 @@ func (s *NodeService) UpdateNodeGeography(id int, lat, lng float64, source strin
 }
 
 // nodeRequestBaseURL is the base URL the panel uses for requests to a node.
+// With ip_version=ipv6 and a configured AddressIPv6 the IPv6 URL is used; every
+// other preference keeps the primary Address (the subscription-facing address).
 func nodeRequestBaseURL(n *model.Node) string {
 	if n == nil {
 		return ""
 	}
 	raw := strings.TrimSpace(n.Address)
+	if model.NormalizeIPVersion(n.IPVersion) == model.IPVersionIPv6 {
+		if v6 := strings.TrimSpace(n.AddressIPv6); v6 != "" {
+			raw = v6
+		}
+	}
 	if raw == "" {
 		return ""
+	}
+	// Parse host:port as an authority. Without a scheme url.Parse rejects
+	// bracketed IPv6 and mistakes a DNS hostname followed by ':' for a scheme.
+	if !strings.Contains(raw, "://") {
+		scheme := "http://"
+		if n.UseTLS {
+			scheme = "https://"
+		}
+		raw = scheme + raw
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -220,26 +236,12 @@ func nodeRequestBaseURL(n *model.Node) string {
 	trim := func(s string) string { return strings.TrimRight(s, "/") }
 
 	if n.IsPairingMode() {
-		if u.Scheme == "" {
-			u, _ = url.Parse("http://" + raw)
-		}
 		return trim(u.String())
 	}
-	if n.UseTLS {
-		if u.Scheme == "" || u.Scheme == "http" {
-			if u.Scheme == "" {
-				u, _ = url.Parse("https://" + raw)
-			} else {
-				u.Scheme = "https"
-			}
-		}
-		return trim(u.String())
-	}
-	if u.Scheme == "https" {
+	if n.UseTLS && u.Scheme == "http" {
+		u.Scheme = "https"
+	} else if !n.UseTLS && u.Scheme == "https" {
 		u.Scheme = "http"
-	}
-	if u.Scheme == "" {
-		u, _ = url.Parse("http://" + raw)
 	}
 	return trim(u.String())
 }
@@ -253,6 +255,8 @@ func (s *NodeService) AddNode(node *model.Node) error {
 
 	// Trim whitespace from name
 	node.Name = strings.TrimSpace(node.Name)
+	node.AddressIPv6 = strings.TrimSpace(node.AddressIPv6)
+	node.IPVersion = model.NormalizeIPVersion(node.IPVersion)
 
 	db := database.GetDB()
 	return db.Create(node).Error
@@ -298,9 +302,26 @@ func (s *NodeService) UpdateNode(node *model.Node) error {
 	if node.Address != "" {
 		updates["address"] = node.Address
 	}
+	// Dual-stack API addressing: an empty IPVersion means "not provided" (partial
+	// updates keep the stored value). address_ipv6 is written only when the caller
+	// provided the field (AddressIPv6Set): an omitted field keeps the stored value, an
+	// empty provided value clears it. Requested values are written as is, never compared
+	// against the earlier read (existingNode): a value that matches the stale snapshot
+	// must still be written, otherwise a concurrent save would silently win.
+	if v := strings.TrimSpace(node.IPVersion); v != "" {
+		updates["ip_version"] = model.NormalizeIPVersion(v)
+	}
+	if node.AddressIPv6Set {
+		updates["address_ipv6"] = strings.TrimSpace(node.AddressIPv6)
+	}
 
 	// Update TLS settings if provided
 	updates["use_tls"] = node.UseTLS
+	// Compare against the row being updated, not an earlier read. Omitted
+	// addresses are unchanged, and an unrelated edit keeps the last check.
+	updates["ip_check"] = gorm.Expr(
+		"CASE WHEN (? OR address = ?) AND (? OR address_ipv6 = ?) AND use_tls = ? THEN ip_check ELSE '' END",
+		node.Address == "", node.Address, !node.AddressIPv6Set, strings.TrimSpace(node.AddressIPv6), node.UseTLS)
 	if node.CertPath != "" {
 		updates["cert_path"] = node.CertPath
 	}
@@ -673,6 +694,8 @@ func (s *NodeService) RefreshNodeXrayStateFromWorker(node *model.Node) error {
 		_ = s.SetNodeXrayBuild(node.Id, strings.TrimSpace(health.XrayBuild))
 	}
 	_ = s.SetNodeWorkerVersion(node.Id, extractNodeWorkerVersion(st))
+	// Interface addresses reported by the worker (IPv4/IPv6), shown next to the node's IP check.
+	s.SetNodeInterfacesFromStatus(node.Id, st)
 
 	if statusMapRunning(st["running"]) {
 		return s.SetNodeXrayState(node.Id, model.NodeXrayRunning)
@@ -915,6 +938,19 @@ func (s *NodeService) TriggerDockerUpdaterOnAllNodes(ctx context.Context) []stri
 	return out
 }
 
+// updateNodeHealth persists only the fields a health check owns (status,
+// response_time, last_check). The snapshot a health check holds was loaded before
+// dialing the node and may be stale, so writing it through UpdateNode could revert
+// a concurrent edit of the node configuration (address, ip_version, address_ipv6,
+// limits). Health checks must never write configuration columns.
+func (s *NodeService) updateNodeHealth(id int, status string, responseTime, lastCheck int64) error {
+	return database.GetDB().Model(&model.Node{}).Where("id = ?", id).Updates(map[string]any{
+		"status":        status,
+		"response_time": responseTime,
+		"last_check":    lastCheck,
+	}).Error
+}
+
 // CheckNodeHealth checks if a node is online and updates its status and response time.
 func (s *NodeService) CheckNodeHealth(node *model.Node) error {
 	if node != nil && !node.Enable {
@@ -936,7 +972,7 @@ func (s *NodeService) CheckNodeHealth(node *model.Node) error {
 		nodeCoreAlerts.suspendNode(node.Id)
 		node.ResponseTime = 0 // Set to 0 on error
 		node.LastCheck = time.Now().Unix()
-		if updateErr := s.UpdateNode(node); updateErr != nil {
+		if updateErr := s.updateNodeHealth(node.Id, node.Status, node.ResponseTime, node.LastCheck); updateErr != nil {
 			logger.Errorf("[Node: %s] Failed to update node status: %v", node.Name, updateErr)
 		}
 		_ = s.SetNodeXrayState(node.Id, model.NodeXrayError)
@@ -958,7 +994,7 @@ func (s *NodeService) CheckNodeHealth(node *model.Node) error {
 	node.ResponseTime = responseTime
 	node.LastCheck = time.Now().Unix()
 	logger.Debugf("[Node: %s] Health check: status=%s, responseTime=%d ms", node.Name, status, responseTime)
-	if updateErr := s.UpdateNode(node); updateErr != nil {
+	if updateErr := s.updateNodeHealth(node.Id, node.Status, node.ResponseTime, node.LastCheck); updateErr != nil {
 		logger.Errorf("[Node: %s] Failed to update node with response time: %v", node.Name, updateErr)
 		return updateErr
 	}

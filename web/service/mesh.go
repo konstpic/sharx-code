@@ -958,6 +958,9 @@ func meshBridge(ctx context.Context, action string, body json.RawMessage) (any, 
 			return nil, e
 		}
 		for _, b := range balancers {
+			// Mesh inventory keeps the primary (IPv4) API address: embedded enrollment
+			// rejects IPv6 (mesh/embedded.go); the ip_version preference only affects
+			// panel-to-agent requests (balancerAgentBaseURL).
 			out = append(out, map[string]any{"uuid": fmt.Sprint("balancer-", b.Id), "name": fmt.Sprint("balancer-", b.Id), "displayName": b.Name, "address": hostNodeAddress(b.ApiAddress), "enabled": b.Enable})
 		}
 		return out, nil
@@ -981,7 +984,7 @@ func meshBridge(ctx context.Context, action string, body json.RawMessage) (any, 
 			if e = db.First(&b, id).Error; e != nil {
 				return nil, e
 			}
-			address = strings.TrimRight(b.ApiAddress, "/")
+			address = balancerAgentBaseURL(&b)
 		} else {
 			id, e := meshID(q.UUID, "node-")
 			if e != nil {
@@ -1098,7 +1101,9 @@ func meshBridge(ctx context.Context, action string, body json.RawMessage) (any, 
 				if e != nil {
 					return e
 				}
-				updates := map[string]any{"api_address": address}
+				// The address changed outside Update(): invalidate the saved IP probe in
+				// the same write so the panel never shows a check of the previous target.
+				updates := map[string]any{"api_address": address, "ip_check": ""}
 				if b.Address == q.Old {
 					updates["address"] = q.Address
 				}
@@ -1138,7 +1143,10 @@ func meshBridge(ctx context.Context, action string, body json.RawMessage) (any, 
 				if e != nil {
 					return e
 				}
-				result := tx.Model(&model.Node{}).Where("id = ? AND address = ?", id, n.Address).Update("address", address)
+				// The address changed outside UpdateNode(): clear the saved IP probe in the
+				// same write so a check of the previous target cannot be shown for the new one.
+				result := tx.Model(&model.Node{}).Where("id = ? AND address = ?", id, n.Address).
+					Updates(map[string]any{"address": address, "ip_check": ""})
 				if result.Error != nil {
 					return result.Error
 				}

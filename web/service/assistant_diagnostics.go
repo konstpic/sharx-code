@@ -271,7 +271,7 @@ func diagnosticWorkerTail(ctx context.Context, node *model.Node) ([]string, erro
 
 func diagnosticSelection(ctx context.Context, goal, answer string) ([]model.Node, error) {
 	db := database.GetDB().WithContext(ctx)
-	const required = "id,address,auth_mode,use_tls,enable"
+	const required = "id,address,address_ipv6,ip_version,auth_mode,use_tls,enable"
 	var selected []model.Node
 	id := 0
 	if answer != "" {

@@ -82,8 +82,13 @@ func (s *BalancerService) RecomputeAutoWeights() {
 			continue
 		}
 		var liveStatus *AgentStatus
+		var endpoints map[int]balancerEndpoint
 		if p.WeightMode == "ping" {
 			liveStatus = s.LiveStatus(p.BalancerId)
+			endpoints = pingEndpoints(liveStatus, appliedSpecFor(p.BalancerId), p.Id)
+			if endpoints == nil {
+				continue // wait for a matching agent status instead of resetting weights
+			}
 		}
 		active := 0
 		for _, m := range members {
@@ -103,7 +108,11 @@ func (s *BalancerService) RecomputeAutoWeights() {
 			case "load":
 				weight = loadWeight(serverSvc, nodeSvc, m.NodeId)
 			case "ping":
-				weight = pingWeight(liveStatus, p.Id, m)
+				ep, ok := endpoints[m.NodeId]
+				if !ok {
+					continue // not in the confirmed spec yet
+				}
+				weight = pingWeight(liveStatus, p.Id, ep.host, ep.port)
 			default:
 				continue
 			}
@@ -117,6 +126,15 @@ func (s *BalancerService) RecomputeAutoWeights() {
 			logger.Warningf("balancer auto-weight: apply balancer %d: %v", balancerId, err)
 		}
 	}
+}
+
+// A concurrent Apply can publish its endpoints before the next status arrives.
+// Pin the same snapshot for every member, and never mix different specs.
+func pingEndpoints(live *AgentStatus, applied appliedBalancerSpec, poolID int) map[int]balancerEndpoint {
+	if live == nil || live.Hash == "" || live.Hash != applied.hash {
+		return nil
+	}
+	return applied.endpoints[poolID]
 }
 
 // loadWeight turns a node's current throughput vs its admin-set bandwidth into a weight: less
@@ -143,15 +161,12 @@ func loadWeight(serverSvc *ServerService, nodeSvc *NodeService, nodeId int) int 
 // pingWeight turns the balancer-to-node TCP connect latency the agent last reported into a
 // weight: lower latency means a higher weight. Falls back to weightFallback when the agent hasn't
 // reported this member yet, reports it down, or never measured a latency for it.
-func pingWeight(live *AgentStatus, poolId int, m model.BalancerPoolMember) int {
-	if live == nil {
+// host and port must be the endpoint the agent was given in the spec (the resolved
+// backend_ip_version endpoint, see balancerBackendFamily), exactly as reported in live status.
+func pingWeight(live *AgentStatus, poolId int, host string, port int) int {
+	if live == nil || host == "" {
 		return weightFallback
 	}
-	host := balancerHostOnly(m.AddressOverride)
-	if host == "" {
-		host = balancerHostOnly(m.NodeAddr)
-	}
-	port := m.PortOverride
 	for _, ps := range live.Pools {
 		if ps.ID != poolId {
 			continue

@@ -228,7 +228,7 @@ func tunnelWorkerStates(ctx context.Context, ib model.Inbound, owner int, core, 
 		return lines, probeNode, nil
 	}
 	var workers []model.Node
-	if err := q.Select("m.node_id AS id,n.address,n.auth_mode,n.use_tls,n.enable").Order("n.enable DESC NULLS LAST,m.node_id").Limit(maxDiagnosticPlacements).Scan(&workers).Error; err != nil {
+	if err := q.Select("m.node_id AS id,n.address,n.address_ipv6,n.ip_version,n.auth_mode,n.use_tls,n.enable").Order("n.enable DESC NULLS LAST,m.node_id").Limit(maxDiagnosticPlacements).Scan(&workers).Error; err != nil {
 		return nil, -1, err
 	}
 	// Bounded aggregate window and at most eight placements, exclusively via the

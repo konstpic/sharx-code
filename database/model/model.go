@@ -71,6 +71,25 @@ func NormalizeProtocol(p Protocol) Protocol {
 	return Protocol(strings.ToLower(strings.TrimSpace(string(p))))
 }
 
+// IP address family preferences for node/balancer API calls and balancer pool backends.
+const (
+	IPVersionAuto = "auto" // keep the existing behaviour (the primary address / OS DNS resolution)
+	IPVersionIPv4 = "ipv4"
+	IPVersionIPv6 = "ipv6"
+)
+
+// NormalizeIPVersion returns auto, ipv4 or ipv6 (default auto).
+func NormalizeIPVersion(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case IPVersionIPv4:
+		return IPVersionIPv4
+	case IPVersionIPv6:
+		return IPVersionIPv6
+	default:
+		return IPVersionAuto
+	}
+}
+
 // User represents a user account in the SharX panel.
 type User struct {
 	Id       int    `json:"id" gorm:"primaryKey;autoIncrement"`
@@ -433,10 +452,24 @@ const (
 // Node represents a worker node in multi-node architecture.
 type Node struct {
 	// SortOrder is the manual position in the panel lists (read-only for GORM, see Inbound.SortOrder).
-	SortOrder      int    `json:"sortOrder" gorm:"column:sort_order;->"`
-	Id             int    `json:"id" gorm:"primaryKey;autoIncrement"`                                      // Unique identifier
-	Name           string `json:"name" form:"name"`                                                        // Node name/identifier
-	Address        string `json:"address" form:"address"`                                                  // Node API address (e.g., "http://192.168.1.100:8080" or "https://...")
+	SortOrder int    `json:"sortOrder" gorm:"column:sort_order;->"`
+	Id        int    `json:"id" gorm:"primaryKey;autoIncrement"` // Unique identifier
+	Name      string `json:"name" form:"name"`                   // Node name/identifier
+	Address   string `json:"address" form:"address"`             // Node API address (e.g., "http://192.168.1.100:8080" or "https://...")
+	// Dual-stack addressing: AddressIPv6 is an optional IPv6 API URL (e.g. http://[2a12:bec4::1]:8080).
+	// IPVersion picks which address the panel uses for API calls: auto | ipv4 | ipv6 (ipv6 needs AddressIPv6).
+	AddressIPv6 string `json:"addressIpv6" form:"addressIpv6" gorm:"column:address_ipv6"`
+	// AddressIPv6Set reports that a node update request provided addressIpv6 (an empty
+	// value clears it). Never persisted: it lets UpdateNode distinguish a partial update
+	// from an explicit clear without copying the stored value (which could overwrite a
+	// concurrent save with a stale snapshot).
+	AddressIPv6Set bool   `json:"-" form:"-" gorm:"-"`
+	IPVersion      string `json:"ipVersion" form:"ipVersion" gorm:"column:ip_version;default:auto"`
+	// IPCheck is the last IPv4/IPv6 reachability probe of the node API (JSON, see NodeService.CheckNodeIP).
+	IPCheck string `json:"ipCheck" gorm:"column:ip_check"`
+	// Interface addresses reported by the node worker (/api/v1/status "interfaces"), JSON arrays.
+	IfaceIPv4      string `json:"ifaceIpv4" gorm:"column:iface_ipv4"`
+	IfaceIPv6      string `json:"ifaceIpv6" gorm:"column:iface_ipv6"`
 	ApiKey         string `json:"apiKey" form:"apiKey"`                                                    // API key for authentication
 	Status         string `json:"status" gorm:"default:unknown"`                                           // Status: online, offline, unknown
 	LastCheck      int64  `json:"lastCheck" gorm:"default:0"`                                              // Last health check timestamp
@@ -890,9 +923,16 @@ type Balancer struct {
 	Name       string `json:"name" form:"name"`
 	Address    string `json:"address" form:"address"`                                 // public host clients connect to
 	ApiAddress string `json:"apiAddress" form:"apiAddress" gorm:"column:api_address"` // agent API base URL, e.g. http://1.2.3.4:8080
-	Remark     string `json:"remark" form:"remark"`
-	Engine     string `json:"engine" form:"engine"`
-	Enable     bool   `json:"enable" form:"enable" gorm:"column:enable;default:true"`
+	// Dual-stack agent API: ApiAddressIPv6 is an optional IPv6 API URL; IPVersion picks
+	// which one the panel uses (auto | ipv4 | ipv6).
+	ApiAddressIPv6    string `json:"apiAddressIpv6" form:"apiAddressIpv6" gorm:"column:api_address_ipv6"`
+	ApiAddressIPv6Set bool   `json:"-" form:"-" gorm:"-"` // true for an explicit edit, including an empty value
+	IPVersion         string `json:"ipVersion" form:"ipVersion" gorm:"column:ip_version;default:auto"`
+	// IPCheck is the last IPv4/IPv6 reachability probe of the agent API (JSON, see BalancerService.CheckBalancerIP).
+	IPCheck string `json:"ipCheck" gorm:"column:ip_check"`
+	Remark  string `json:"remark" form:"remark"`
+	Engine  string `json:"engine" form:"engine"`
+	Enable  bool   `json:"enable" form:"enable" gorm:"column:enable;default:true"`
 
 	Status        string `json:"status" gorm:"default:unknown"`
 	LastCheck     int64  `json:"lastCheck" gorm:"column:last_check"`
@@ -925,7 +965,10 @@ type BalancerPool struct {
 	HealthCheck   bool   `json:"healthCheck" gorm:"column:health_check"`
 	SubEnabled    bool   `json:"subEnabled" gorm:"column:sub_enabled"`
 	SubMode       string `json:"subMode" gorm:"column:sub_mode"`
-	AutoMembers   bool   `json:"autoMembers" gorm:"column:auto_members"`
+	// BackendIPVersion selects the address family the balancer uses to reach the pool
+	// members: auto (existing behaviour: node address / mesh / override), ipv4 or ipv6.
+	BackendIPVersion string `json:"backendIpVersion" gorm:"column:backend_ip_version;default:auto"`
+	AutoMembers      bool   `json:"autoMembers" gorm:"column:auto_members"`
 	// WeightMode: "manual" (admin sets each member's weight), "load" (weight follows the member
 	// node's reported uplink load vs its configured bandwidth), or "ping" (weight follows the
 	// balancer-to-node latency). See web/service/balancer_weight.go.
@@ -956,9 +999,10 @@ type BalancerPoolMember struct {
 	AddressOverride string `json:"addressOverride" gorm:"column:address_override"`
 	PortOverride    int    `json:"portOverride" gorm:"column:port_override"`
 
-	NodeName   string `json:"nodeName,omitempty" gorm:"-"`
-	NodeAddr   string `json:"nodeAddr,omitempty" gorm:"-"`
-	NodeStatus string `json:"nodeStatus,omitempty" gorm:"-"`
+	NodeName     string `json:"nodeName,omitempty" gorm:"-"`
+	NodeAddr     string `json:"nodeAddr,omitempty" gorm:"-"`
+	NodeAddrIPv6 string `json:"nodeAddrIpv6,omitempty" gorm:"-"`
+	NodeStatus   string `json:"nodeStatus,omitempty" gorm:"-"`
 
 	// Resolved agent endpoint for health and counters. Never persisted.
 	BackendHost string `json:"backendHost,omitempty" gorm:"-"`

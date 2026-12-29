@@ -68,7 +68,7 @@ func TestAWGMTUOwnershipRuntimeAndRollback(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	n := model.Node{Name: "worker", Enable: true, Address: srv.URL, AuthMode: "pairing"}
+	n := model.Node{Name: "worker", Enable: true, Address: "http://127.0.0.1:1", AddressIPv6: srv.URL, IPVersion: model.IPVersionIPv6, AuthMode: "pairing"}
 	save(&n)
 	const raw = `{"mtu": 1400, "peers":[{"name":"qa","publicKey":"test peer public key","allowedIPs":["10.20.0.2/32"]}],"unrelated":9007199254740993}`
 	ib := model.Inbound{UserId: 7, Tag: "ours", Protocol: model.AmneziaWG, Enable: true, Port: 49001, Settings: raw}

@@ -32,6 +32,7 @@ func NewBalancerController(g *gin.RouterGroup, nodes *service.NodeService) *Bala
 	g.POST("/pool/del/:id", a.delPool)
 	g.POST("/apply/:id", a.apply)
 	g.POST("/refresh/:id", a.refresh)
+	g.POST("/check-ip/:id", a.checkIP)
 	g.GET("/metrics/:id", a.metrics)
 	g.POST("/log-level/:id", a.setLogLevel)
 	g.POST("/ssh-install/:id", a.sshInstall)
@@ -40,7 +41,8 @@ func NewBalancerController(g *gin.RouterGroup, nodes *service.NodeService) *Bala
 
 type balancerView struct {
 	*model.Balancer
-	Live *service.AgentStatus `json:"live,omitempty"`
+	AgentPort int                  `json:"agentPort"`
+	Live      *service.AgentStatus `json:"live,omitempty"`
 }
 
 func (a *BalancerController) view(b *model.Balancer) balancerView {
@@ -48,7 +50,27 @@ func (a *BalancerController) view(b *model.Balancer) balancerView {
 	if live != nil && len(b.Pools) > 0 {
 		a.svc.PopulateBackendEndpoints(b)
 	}
-	return balancerView{Balancer: b, Live: live}
+	return balancerView{Balancer: b, Live: live, AgentPort: service.BalancerInstallPort(b)}
+}
+
+// checkIP probes the balancer agent API address over IPv4 and IPv6 (A/AAAA or the
+// stored literals) and stores the result on the balancer (ip_check).
+func (a *BalancerController) checkIP(c *gin.Context) {
+	id, ok := balancerID(c)
+	if !ok {
+		return
+	}
+	b, err := a.svc.Get(id)
+	if err != nil || b == nil {
+		jsonMsg(c, "Failed to load balancer", err)
+		return
+	}
+	res, err := a.svc.CheckBalancerIP(b)
+	if err != nil {
+		jsonMsg(c, "IP check failed", err)
+		return
+	}
+	jsonMsgObj(c, "IP check completed", res, nil)
 }
 
 func balancerID(c *gin.Context) (int, bool) {
@@ -86,17 +108,28 @@ func (a *BalancerController) add(c *gin.Context) {
 	jsonObj(c, a.view(&b), nil)
 }
 
+// A missing field in an older client's request differs from an explicit clear.
+type balancerUpdate struct {
+	model.Balancer
+	IPv6 *string `json:"apiAddressIpv6"`
+}
+
 func (a *BalancerController) update(c *gin.Context) {
 	id, ok := balancerID(c)
 	if !ok {
 		return
 	}
-	var b model.Balancer
-	if err := c.ShouldBindJSON(&b); err != nil {
+	var input balancerUpdate
+	if err := c.ShouldBindJSON(&input); err != nil {
 		jsonMsg(c, "Invalid request", err)
 		return
 	}
+	b := input.Balancer
 	b.Id = id
+	if input.IPv6 != nil {
+		b.ApiAddressIPv6 = *input.IPv6
+		b.ApiAddressIPv6Set = true
+	}
 	if err := a.svc.Update(&b); err != nil {
 		jsonMsg(c, "Failed to update balancer", err)
 		return
