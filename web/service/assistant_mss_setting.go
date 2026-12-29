@@ -28,11 +28,13 @@ type mssSource struct {
 	Tag, Listen, Settings, Sniffing, StreamSettings string
 	Port                                            int
 	Address, AuthMode                               string
+	AddressIPv6                                     string `gorm:"column:address_ipv6"`
+	IPVersion                                       string `gorm:"column:ip_version"`
 	UseTLS                                          bool
 }
 
 func (s mssSource) worker() *model.Node {
-	return &model.Node{Id: s.WorkerID, Name: s.WorkerName, Address: s.Address, AuthMode: s.AuthMode, UseTLS: s.UseTLS, Enable: true}
+	return &model.Node{Id: s.WorkerID, Name: s.WorkerName, Address: s.Address, AddressIPv6: s.AddressIPv6, IPVersion: s.IPVersion, AuthMode: s.AuthMode, UseTLS: s.UseTLS, Enable: true}
 }
 
 func (s mssSource) revision(nodeID int) string {
@@ -49,7 +51,7 @@ func (s mssSource) revision(nodeID int) string {
 
 func loadMSSSource(db *gorm.DB, owner int, s AssistantStep, lock bool) (mssSource, error) {
 	var row mssSource
-	sql := `SELECT i.id,i.tag,i.listen,i.settings,i.sniffing,i.stream_settings,i.port,n.id AS worker_id,n.name AS worker_name,n.address,n.auth_mode,n.use_tls
+	sql := `SELECT i.id,i.tag,i.listen,i.settings,i.sniffing,i.stream_settings,i.port,n.id AS worker_id,n.name AS worker_name,n.address,n.address_ipv6,n.ip_version,n.auth_mode,n.use_tls
 	FROM inbounds i JOIN inbound_node_mappings m ON m.inbound_id=i.id JOIN nodes n ON n.id=m.node_id
 	WHERE i.id=? AND i.user_id=? AND i.protocol='vless' AND i.enable AND n.id=? AND n.enable
 	AND NOT EXISTS (SELECT 1 FROM inbound_node_mappings other WHERE other.inbound_id=i.id AND other.node_id<>n.id)`

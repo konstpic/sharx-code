@@ -16,6 +16,7 @@ import (
 
 // NodeIPFamilyResult is the reachability probe result of one address family.
 type NodeIPFamilyResult struct {
+	Port    int    `json:"port,omitempty"`
 	Host    string `json:"host,omitempty"`    // host name or literal from the node address
 	Address string `json:"address,omitempty"` // IP that was actually dialed
 	OK      bool   `json:"ok"`
@@ -27,7 +28,7 @@ type NodeIPFamilyResult struct {
 // (nodes.ip_check, shown in the panel next to the node).
 type NodeIPCheck struct {
 	At   int64               `json:"at"`
-	Port int                 `json:"port"`
+	Port int                 `json:"port"` // primary port for older clients; each result has its own port
 	IPv4 *NodeIPFamilyResult `json:"ipv4,omitempty"`
 	IPv6 *NodeIPFamilyResult `json:"ipv6,omitempty"`
 }
@@ -80,7 +81,7 @@ func ipMatchesFamily(ip net.IP, family string) bool {
 // family, so an IPv4-only node address reports "not ipv4"/"not ipv6" instead of
 // silently dialing the other stack.
 func probeHostFamily(ctx context.Context, host string, port int, family string) *NodeIPFamilyResult {
-	res := &NodeIPFamilyResult{Host: host}
+	res := &NodeIPFamilyResult{Host: host, Port: port}
 	host = strings.Trim(host, "[]")
 	if host == "" {
 		res.Error = "empty host"
@@ -296,10 +297,7 @@ func (s *BalancerService) CheckBalancerIP(b *model.Balancer) (*NodeIPCheck, erro
 	if api == "" {
 		api = "http://" + strings.TrimSpace(b.Address) + ":8080"
 	}
-	v6 := strings.TrimSpace(b.ApiAddressIPv6)
-	if v6 != "" && !strings.Contains(v6, "://") {
-		v6 = "http://" + v6
-	}
+	v6 := balancerIPv6URL(api, b.ApiAddressIPv6)
 	targets := probeTargets(api, v6)
 	port := 8080
 	if len(targets) > 0 {

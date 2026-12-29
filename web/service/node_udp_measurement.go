@@ -63,7 +63,7 @@ func MeasureNodeUDP(ctx context.Context, nodeID int) (NodeUDPMeasurement, error)
 		return result, errors.New("udp_control_node_unavailable")
 	}
 	var node model.Node
-	q := database.GetDB().WithContext(ctx).Select("id,address,use_tls,auth_mode,cert_path,key_path,ca_cert_pem,panel_client_cert_pem,panel_client_key_pem,insecure_tls").Where("id=? AND enable", nodeID).Take(&node)
+	q := database.GetDB().WithContext(ctx).Select("id,address,address_ipv6,ip_version,use_tls,auth_mode,cert_path,key_path,ca_cert_pem,panel_client_cert_pem,panel_client_key_pem,insecure_tls").Where("id=? AND enable", nodeID).Take(&node)
 	if q.Error != nil {
 		return result, errors.New("udp_control_node_unavailable")
 	}

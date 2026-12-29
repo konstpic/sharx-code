@@ -28,18 +28,20 @@ type assistantIdlePolicyCandidate struct {
 type idlePolicySource struct {
 	ProfileID                     int
 	ConfigJSON, Address, AuthMode string
+	AddressIPv6                   string `gorm:"column:address_ipv6"`
+	IPVersion                     string `gorm:"column:ip_version"`
 	UseTLS                        bool
 }
 
 func (s idlePolicySource) worker(id int) *model.Node {
-	return &model.Node{Id: id, Address: s.Address, UseTLS: s.UseTLS, AuthMode: s.AuthMode, Enable: true}
+	return &model.Node{Id: id, Address: s.Address, AddressIPv6: s.AddressIPv6, IPVersion: s.IPVersion, UseTLS: s.UseTLS, AuthMode: s.AuthMode, Enable: true}
 }
 
 // Exclude a default or shared profile (including assignments to disabled nodes).
 // A shared worker across administrators must not be changed by this operation.
 func loadIdleSource(db *gorm.DB, owner, node int, lock bool) (idlePolicySource, error) {
 	var row idlePolicySource
-	query := `SELECT p.id AS profile_id,p.config_json,n.address,n.auth_mode,n.use_tls
+	query := `SELECT p.id AS profile_id,p.config_json,n.address,n.address_ipv6,n.ip_version,n.auth_mode,n.use_tls
 	FROM xray_core_config_profiles p
 	JOIN profile_node_mappings m ON m.profile_id=p.id
 	JOIN nodes n ON n.id=m.node_id

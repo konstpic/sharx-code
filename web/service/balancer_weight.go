@@ -82,10 +82,13 @@ func (s *BalancerService) RecomputeAutoWeights() {
 			continue
 		}
 		var liveStatus *AgentStatus
-		var meshAddresses map[int]string
+		var endpoints map[int]balancerEndpoint
 		if p.WeightMode == "ping" {
 			liveStatus = s.LiveStatus(p.BalancerId)
-			meshAddresses = meshAddressesForBalancer(p.BalancerId)
+			endpoints = pingEndpoints(liveStatus, appliedSpecFor(p.BalancerId), p.Id)
+			if endpoints == nil {
+				continue // wait for a matching agent status instead of resetting weights
+			}
 		}
 		active := 0
 		for _, m := range members {
@@ -105,16 +108,11 @@ func (s *BalancerService) RecomputeAutoWeights() {
 			case "load":
 				weight = loadWeight(serverSvc, nodeSvc, m.NodeId)
 			case "ping":
-				// Match the RTT against the endpoint the agent was actually given in the
-				// applied spec; resolve DNS only when the member was not part of it yet.
-				var host string
-				var port int
-				if ep, ok := balancerAppliedEndpoint(p.BalancerId, p.Id, m.NodeId); ok {
-					host, port = ep.host, ep.port
-				} else {
-					host, port = balancerBackendFamily(m, p.InboundPort, meshAddresses, p.BackendIPVersion)
+				ep, ok := endpoints[m.NodeId]
+				if !ok {
+					continue // not in the confirmed spec yet
 				}
-				weight = pingWeight(liveStatus, p.Id, host, port)
+				weight = pingWeight(liveStatus, p.Id, ep.host, ep.port)
 			default:
 				continue
 			}
@@ -128,6 +126,15 @@ func (s *BalancerService) RecomputeAutoWeights() {
 			logger.Warningf("balancer auto-weight: apply balancer %d: %v", balancerId, err)
 		}
 	}
+}
+
+// A concurrent Apply can publish its endpoints before the next status arrives.
+// Pin the same snapshot for every member, and never mix different specs.
+func pingEndpoints(live *AgentStatus, applied appliedBalancerSpec, poolID int) map[int]balancerEndpoint {
+	if live == nil || live.Hash == "" || live.Hash != applied.hash {
+		return nil
+	}
+	return applied.endpoints[poolID]
 }
 
 // loadWeight turns a node's current throughput vs its admin-set bandwidth into a weight: less

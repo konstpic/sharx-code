@@ -925,8 +925,9 @@ type Balancer struct {
 	ApiAddress string `json:"apiAddress" form:"apiAddress" gorm:"column:api_address"` // agent API base URL, e.g. http://1.2.3.4:8080
 	// Dual-stack agent API: ApiAddressIPv6 is an optional IPv6 API URL; IPVersion picks
 	// which one the panel uses (auto | ipv4 | ipv6).
-	ApiAddressIPv6 string `json:"apiAddressIpv6" form:"apiAddressIpv6" gorm:"column:api_address_ipv6"`
-	IPVersion      string `json:"ipVersion" form:"ipVersion" gorm:"column:ip_version;default:auto"`
+	ApiAddressIPv6    string `json:"apiAddressIpv6" form:"apiAddressIpv6" gorm:"column:api_address_ipv6"`
+	ApiAddressIPv6Set bool   `json:"-" form:"-" gorm:"-"` // true for an explicit edit, including an empty value
+	IPVersion         string `json:"ipVersion" form:"ipVersion" gorm:"column:ip_version;default:auto"`
 	// IPCheck is the last IPv4/IPv6 reachability probe of the agent API (JSON, see BalancerService.CheckBalancerIP).
 	IPCheck string `json:"ipCheck" gorm:"column:ip_check"`
 	Remark  string `json:"remark" form:"remark"`

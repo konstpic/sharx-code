@@ -30,11 +30,13 @@ type awgMTUSource struct {
 	WorkerEnabled                                            bool
 	Tag, Settings, ClientName, Address, AuthMode, WorkerName string
 	WorkerID, Port                                           int
+	AddressIPv6                                              string `gorm:"column:address_ipv6"`
+	IPVersion                                                string `gorm:"column:ip_version"`
 	UseTLS                                                   bool
 }
 
 func (s awgMTUSource) worker() *model.Node {
-	return &model.Node{Id: s.WorkerID, Name: s.WorkerName, Address: s.Address, UseTLS: s.UseTLS, AuthMode: s.AuthMode, Enable: true}
+	return &model.Node{Id: s.WorkerID, Name: s.WorkerName, Address: s.Address, AddressIPv6: s.AddressIPv6, IPVersion: s.IPVersion, UseTLS: s.UseTLS, AuthMode: s.AuthMode, Enable: true}
 }
 
 func (s awgMTUSource) selectedPeer() string {
@@ -74,7 +76,7 @@ func (c assistantAWGMTUCandidate) step() AssistantStep {
 
 func loadAWGMTUSource(db *gorm.DB, owner int, s AssistantStep, lock, requireAccess bool) (awgMTUSource, error) {
 	var src awgMTUSource
-	q := db.Table("inbounds i").Select("i.tag,i.settings,i.port,c.name AS client_name,n.id AS worker_id,n.enable AS worker_enabled,n.name AS worker_name,n.address,n.auth_mode,n.use_tls").
+	q := db.Table("inbounds i").Select("i.tag,i.settings,i.port,c.name AS client_name,n.id AS worker_id,n.enable AS worker_enabled,n.name AS worker_name,n.address,n.address_ipv6,n.ip_version,n.auth_mode,n.use_tls").
 		Joins("JOIN inbound_node_mappings m ON m.inbound_id=i.id JOIN nodes n ON n.id=m.node_id").
 		Joins("JOIN client_inbound_mappings cm ON cm.inbound_id=i.id JOIN client_entities c ON c.id=cm.client_id").
 		Where("i.id=? AND i.user_id=? AND i.protocol='amneziawg' AND n.id=? AND c.id=? AND c.user_id=?", s.InboundID, owner, s.NodeID, s.ClientID, owner).

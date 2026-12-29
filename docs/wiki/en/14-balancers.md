@@ -166,10 +166,12 @@ The pool mode **Failover JSON (balancer + direct nodes)** gives a client with a 
 **Pool backend: IPv4 or IPv6.** The **Balancer → node address** switch in the pool form selects the address family the balancer uses to reach the pool members:
 
 - **Auto (node address)** — the existing behaviour: the node address (or Mesh / per-member override);
-- **IPv4** — the panel resolves the node host to an IPv4 literal (A record) and puts it into the HAProxy/nginx configuration;
-- **IPv6** — the panel puts the IPv6 literal: the node's IPv6 address (IPv6 API address field) or the AAAA record of its host.
+- **IPv4** — the panel uses the IPv4 literal or an A record for the host. If neither is available, it keeps the original host.
+- **IPv6** — the panel first tries the node’s primary host (an IPv6 literal or an AAAA record), then the host from its IPv6 API URL. If neither provides IPv6, the original host stays in use.
 
-When the host has no address of the selected family, the original host is kept (the pool keeps working). IPv6 literals are written bracketed in the engine configs (`[2a12:...]:port`). The live pool status still shows whether the port is listening and backend up/down with latency. Backend family selection does not change the frontend listener: the pool bind is unchanged and IPv4-only in both engines — HAProxy `bind :port` (an omitted bind address is all IPv4, `0.0.0.0`; IPv6 would need `[::]`), nginx `listen port` (IPv4). IPv6 clients can reach the pool only when the engine listens on IPv6.
+A per-member address override takes priority and resolves on its own, without falling back to the node’s IPv6 API URL. Otherwise, when the node and balancer share a Mesh address, the balancer uses the overlay directly. Selecting IPv6 leaves an IPv4 Mesh route in place.
+
+IPv6 literals are written bracketed in the engine configs (`[2a12:...]:port`). The live pool status still shows whether the port is listening and backend up/down with latency. Backend family selection does not change the frontend listener: the pool bind is unchanged and IPv4-only in both engines — HAProxy `bind :port` (an omitted bind address is all IPv4, `0.0.0.0`; IPv6 would need `[::]`), nginx `listen port` (IPv4). IPv6 clients can reach the pool only when the engine listens on IPv6.
 
 ## Limitations
 

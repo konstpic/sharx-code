@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { getJson, postJson } from "@/lib/api";
 import { memberHealth, type LiveMember } from "@/lib/balancerHealth";
 import { copyTextToClipboard } from "@/lib/copyToClipboard";
-import { parseIPCheck, type IPCheck } from "@/lib/ipCheck";
+import { balancerInstallPort, formatIPTarget, parseIPCheck, type IPCheck } from "@/lib/ipCheck";
 import { panel } from "@/lib/paths";
 import { useCan } from "@/lib/rbac";
 import { applyOrder, useReorderDnd } from "@/lib/useReorderDnd";
@@ -106,6 +106,7 @@ type Balancer = {
   name: string;
   address: string;
   apiAddress: string;
+  agentPort?: number;
   apiAddressIpv6?: string;
   ipVersion?: string;
   ipCheck?: string;
@@ -844,7 +845,7 @@ export function BalancersPage() {
                           <span className="uppercase text-[var(--fg-muted)]">{fam}</span>
                           {res?.ok ? (
                             <span className="text-emerald-500">
-                              ✓ {res.address}
+                              ✓ {formatIPTarget(res)}
                               {res.ms != null ? ` · ${res.ms} ms` : ""}
                             </span>
                           ) : (
@@ -937,14 +938,14 @@ export function BalancersPage() {
             {secret ? (
               <>
                 <pre className="max-h-72 overflow-auto rounded-xl border border-[var(--border)] bg-[var(--bg-elevated)] p-3 font-mono text-xs text-[var(--fg)]">
-                  {buildBalancerComposeYaml(secret, agentPort(install.apiAddress))}
+                  {buildBalancerComposeYaml(secret, balancerInstallPort(install))}
                 </pre>
                 <div>
                   <Button
                     variant="secondary"
                     className="!gap-2"
                     onClick={async () => {
-                      await copyTextToClipboard(buildBalancerComposeYaml(secret, agentPort(install.apiAddress)));
+                      await copyTextToClipboard(buildBalancerComposeYaml(secret, balancerInstallPort(install)));
                       toast.success(t("copied"));
                     }}
                   >
@@ -1031,15 +1032,6 @@ export function BalancersPage() {
       />
     </PageScaffold>
   );
-}
-
-function agentPort(api: string): number {
-  try {
-    const u = new URL(api);
-    return Number(u.port) || 8080;
-  } catch {
-    return 8080;
-  }
 }
 
 function PoolModal({

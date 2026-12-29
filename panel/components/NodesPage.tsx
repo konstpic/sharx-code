@@ -27,7 +27,7 @@ import {
   isValidNodePortString,
   parseNodeAddressToHostPort,
 } from "@/lib/nodeAddress";
-import { parseIPCheck, parseJSONStringArray, type IPCheck } from "@/lib/ipCheck";
+import { formatIPTarget, parseIPCheck, parseJSONStringArray, type IPCheck } from "@/lib/ipCheck";
 import {
   joinNameFlag,
   NAME_FLAG_SELECT_OPTIONS,
@@ -2976,7 +2976,7 @@ export function NodesPage() {
                       <span className="uppercase text-[var(--fg-muted)]">{fam}</span>
                       {res?.ok ? (
                         <span className="text-emerald-500">
-                          ✓ {res.address}
+                          ✓ {formatIPTarget(res)}
                           {res.ms != null ? ` · ${res.ms} ms` : ""}
                         </span>
                       ) : (

@@ -46,6 +46,18 @@ func balancerHostOnly(raw string) string {
 	return strings.Trim(raw, "[]/ ")
 }
 
+// An alternate authority without a scheme must not downgrade an HTTPS API.
+func balancerIPv6URL(primary, alternate string) string {
+	raw := strings.TrimRight(strings.TrimSpace(alternate), "/")
+	if raw == "" || strings.Contains(raw, "://") {
+		return raw
+	}
+	if u, err := url.Parse(strings.TrimSpace(primary)); err == nil && u.Scheme == "https" {
+		return "https://" + raw
+	}
+	return "http://" + raw
+}
+
 func normalizeBalancer(b *model.Balancer) error {
 	b.Name = strings.TrimSpace(b.Name)
 	b.Address = balancerHostOnly(b.Address)
@@ -74,11 +86,8 @@ func normalizeBalancer(b *model.Balancer) error {
 	}
 	// Dual-stack agent API: optional IPv6 URL; ip_version selects which one the panel uses.
 	b.IPVersion = model.NormalizeIPVersion(b.IPVersion)
-	b.ApiAddressIPv6 = strings.TrimRight(strings.TrimSpace(b.ApiAddressIPv6), "/")
+	b.ApiAddressIPv6 = balancerIPv6URL(b.ApiAddress, b.ApiAddressIPv6)
 	if b.ApiAddressIPv6 != "" {
-		if !strings.Contains(b.ApiAddressIPv6, "://") {
-			b.ApiAddressIPv6 = "http://" + b.ApiAddressIPv6
-		}
 		if u, err := url.Parse(b.ApiAddressIPv6); err != nil || u.Host == "" {
 			return errors.New("invalid IPv6 agent API address")
 		}
@@ -96,11 +105,22 @@ func balancerAgentBaseURL(b *model.Balancer) string {
 		return ""
 	}
 	if model.NormalizeIPVersion(b.IPVersion) == model.IPVersionIPv6 {
-		if v6 := strings.TrimRight(strings.TrimSpace(b.ApiAddressIPv6), "/"); v6 != "" {
+		if v6 := balancerIPv6URL(b.ApiAddress, b.ApiAddressIPv6); v6 != "" {
 			return v6
 		}
 	}
 	return strings.TrimRight(strings.TrimSpace(b.ApiAddress), "/")
+}
+
+// BalancerInstallPort is shared by SSH provisioning and the downloadable Compose file.
+// Keep the default agent listener behind a reverse proxy with no explicit API port.
+func BalancerInstallPort(b *model.Balancer) int {
+	if u, err := url.Parse(balancerAgentBaseURL(b)); err == nil {
+		if port, err := strconv.Atoi(u.Port()); err == nil && port > 0 && port <= 65535 {
+			return port
+		}
+	}
+	return 8080
 }
 
 // PoolTransport reports whether an inbound is carried over tcp or udp (decides the engine and the listener).
@@ -245,7 +265,17 @@ func (s *BalancerService) Update(in *model.Balancer) error {
 	if err := db.First(&cur, in.Id).Error; err != nil {
 		return err
 	}
-	in.Enable = cur.Enable // toggled through SetEnabled only
+	// Validate the effective pair, including values omitted by older clients.
+	hasV6 := in.ApiAddressIPv6Set || in.ApiAddressIPv6 != ""
+	hasVersion := strings.TrimSpace(in.IPVersion) != ""
+	next := *in
+	in = &next
+	if !hasV6 {
+		in.ApiAddressIPv6 = cur.ApiAddressIPv6
+	}
+	if !hasVersion {
+		in.IPVersion = cur.IPVersion
+	}
 	if err := normalizeBalancer(in); err != nil {
 		return err
 	}
@@ -260,13 +290,31 @@ func (s *BalancerService) Update(in *model.Balancer) error {
 			}
 		}
 	}
-	return db.Model(&model.Balancer{}).Where("id = ?", in.Id).Updates(map[string]any{
+	updates := map[string]any{
 		"name": in.Name, "address": in.Address, "api_address": in.ApiAddress, "remark": in.Remark,
-		"api_address_ipv6": in.ApiAddressIPv6, "ip_version": in.IPVersion,
-		"ip_check": gorm.Expr("CASE WHEN api_address = ? AND api_address_ipv6 = ? THEN ip_check ELSE '' END",
-			in.ApiAddress, in.ApiAddressIPv6),
-		"engine": in.Engine, "enable": in.Enable, "updated_at": time.Now().Unix(),
-	}).Error
+		"ip_check": gorm.Expr("CASE WHEN api_address = ? AND (? OR api_address_ipv6 = ?) THEN ip_check ELSE '' END",
+			in.ApiAddress, !hasV6, in.ApiAddressIPv6),
+		"engine": in.Engine, "updated_at": time.Now().Unix(),
+	}
+	if hasV6 {
+		updates["api_address_ipv6"] = in.ApiAddressIPv6
+	}
+	if hasVersion {
+		updates["ip_version"] = in.IPVersion
+	}
+	q := db.Model(&model.Balancer{}).Where("id = ?", in.Id)
+	// A partial edit must not invalidate a concurrently changed address/preference pair.
+	if hasV6 != hasVersion {
+		q = q.Where("api_address_ipv6 = ? AND ip_version = ?", cur.ApiAddressIPv6, cur.IPVersion)
+	}
+	tx := q.Updates(updates)
+	if tx.Error != nil {
+		return tx.Error
+	}
+	if tx.RowsAffected == 0 {
+		return errors.New("balancer changed, reload and retry")
+	}
+	return nil
 }
 
 // SetEnabled turns a balancer on or off. A disabled balancer is not pushed to, and disappears from subscriptions.
@@ -622,23 +670,28 @@ type balancerEndpoint struct {
 // balancerEndpointMap maps pool id -> node id -> applied backend endpoint.
 type balancerEndpointMap map[int]map[int]balancerEndpoint
 
+// Publish the immutable endpoint map together with the spec hash it belongs to.
+type appliedBalancerSpec struct {
+	hash      string
+	endpoints balancerEndpointMap
+}
+
 // balancerAppliedEndpoints keeps the member endpoints of the last spec confirmed
-// by each balancer (balancer id -> balancerEndpointMap). The agent reports
+// by each balancer (balancer id -> appliedBalancerSpec). The agent reports
 // exactly these hosts/ports in its live status, so endpoint display and ping
 // auto-weights reuse them instead of resolving DNS again (a different answer order or
 // record set would show another endpoint and break the RTT match).
 var balancerAppliedEndpoints sync.Map
 
+func appliedSpecFor(id int) appliedBalancerSpec {
+	v, _ := balancerAppliedEndpoints.Load(id)
+	spec, _ := v.(appliedBalancerSpec)
+	return spec
+}
+
 func balancerAppliedEndpoint(balancerId, poolId, nodeId int) (balancerEndpoint, bool) {
-	v, ok := balancerAppliedEndpoints.Load(balancerId)
-	if !ok {
-		return balancerEndpoint{}, false
-	}
-	pools, _ := v.(balancerEndpointMap)
-	if ep, ok := pools[poolId][nodeId]; ok && ep.host != "" {
-		return ep, true
-	}
-	return balancerEndpoint{}, false
+	ep := appliedSpecFor(balancerId).endpoints[poolId][nodeId]
+	return ep, ep.host != ""
 }
 
 // PopulateBackendEndpoints enriches the response without replacing the public
@@ -944,7 +997,7 @@ func (s *BalancerService) applyLocked(id int) error {
 		return errors.New(msg)
 	}
 	cfgLog.Infof("[Balancer: %s] agent applied config %s", b.Name, hash[:12])
-	balancerAppliedEndpoints.Store(id, endpoints)
+	balancerAppliedEndpoints.Store(id, appliedBalancerSpec{hash: hash, endpoints: endpoints})
 	db.Model(&model.Balancer{}).Where("id = ?", id).Updates(map[string]any{"applied_hash": hash, "last_applied_at": time.Now().Unix(), "last_error": ""})
 	_, _ = s.Refresh(id)
 	return nil
@@ -987,13 +1040,7 @@ func (s *BalancerService) StartSSHInstall(nodeSvc *NodeService, id int, req Node
 	if strings.TrimSpace(req.Host) == "" {
 		req.Host = b.Address
 	}
-	port := 8080
-	if u, err := url.Parse(b.ApiAddress); err == nil && u.Port() != "" {
-		if n, err := strconv.Atoi(u.Port()); err == nil && n > 0 {
-			port = n
-		}
-	}
-	req.Role, req.AgentPort, req.SecretKey, req.NodeId = BalancerRole, port, secret, 0
+	req.Role, req.AgentPort, req.SecretKey, req.NodeId = BalancerRole, BalancerInstallPort(b), secret, 0
 	return nodeSvc.StartNodeSSHProvision(req)
 }
 
@@ -1029,7 +1076,7 @@ func (s *BalancerService) reconcileBalancer(b *model.Balancer) {
 	want := sp.Hash()
 	if st.Hash == want {
 		// Also covers panel restarts and a lost successful apply response.
-		balancerAppliedEndpoints.Store(b.Id, endpoints)
+		balancerAppliedEndpoints.Store(b.Id, appliedBalancerSpec{hash: want, endpoints: endpoints})
 		return
 	}
 	balancerLiveMu.Lock()

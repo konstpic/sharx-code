@@ -52,7 +52,7 @@ func inspectWGIncident(ctx context.Context, owner int, s AssistantStep, ib *mode
 	multi, modeErr := (&SettingService{}).GetMultiNodeMode()
 	db := database.GetDB().WithContext(ctx)
 	if modeErr == nil && multi && s.NodeID > 0 {
-		_ = db.Table("nodes n").Joins("JOIN inbound_node_mappings m ON m.node_id=n.id").Where("n.id=? AND n.enable AND m.inbound_id=?", s.NodeID, ib.Id).Select("n.id,n.address,n.auth_mode,n.use_tls").Take(&n).Error
+		_ = db.Table("nodes n").Joins("JOIN inbound_node_mappings m ON m.node_id=n.id").Where("n.id=? AND n.enable AND m.inbound_id=?", s.NodeID, ib.Id).Select("n.id,n.address,n.address_ipv6,n.ip_version,n.auth_mode,n.use_tls").Take(&n).Error
 	}
 	if ib.Protocol == model.WireGuard && n.Id > 0 {
 		var series workerxray.WGCounterSeries

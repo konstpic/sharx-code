@@ -53,7 +53,7 @@ func TestNodeUDPMeasurementRegisteredLoopback(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer foreign.Close()
-	node := model.Node{Name: "fixture", Address: api.URL, Enable: true}
+	node := model.Node{Name: "fixture", Address: "http://127.0.0.1:1", AddressIPv6: api.URL, IPVersion: model.IPVersionIPv6, Enable: true}
 	if e := db.Create(&node).Error; e != nil {
 		t.Fatal(e)
 	}
