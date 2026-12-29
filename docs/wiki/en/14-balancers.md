@@ -160,7 +160,7 @@ For automation, use `GET panel/setting/failover-probe` and `POST panel/setting/f
 
 **Panel → agent address.** The balancer form accepts an optional **IPv6 agent API address** (`http://[2a12:...]:8080`) and the **Panel → agent address** switch chooses the family the panel uses to call the agent API (config apply, status, metrics, logs): **Auto (main address)**, **IPv4** (the primary address) or **IPv6** (the IPv6 API address is required). The public address clients connect to does not change.
 
-**IPv4/IPv6 check.** Running a check requires `balancers:read` and `balancers:diagnose`. The **Check IPv4/IPv6** button in the balancer form probes the agent API over both families (A/AAAA records of the host or the given IP literals, TCP connect to the API port, latency); the result is stored on the balancer. The agent reports its server interface addresses (IPv4 and IPv6) in `GET /api/v1/status` (key `interfaces`); the panel shows them as **Server IPv4** / **Server IPv6**.
+**IPv4/IPv6 check.** With `balancers:read` and `balancers:diagnose`, click **Check IPv4/IPv6** on the balancer card. You can also run the check from the edit form if you have `balancers:update`. The panel probes the agent API via TCP using the host’s A and AAAA records or the supplied IP addresses, measures latency and saves the result. The agent reports local addresses in the `interfaces` field of `GET /api/v1/status`. They appear as **Server IPv4** and **Server IPv6**.
 
 **Pool backend: IPv4 or IPv6.** The **Balancer → node address** switch in the pool form selects the address family the balancer uses to reach the pool members:
 

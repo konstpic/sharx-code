@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,7 +34,7 @@ type SettingRevision struct {
 	ChangedAt    int64                 `json:"changedAt"`
 	RestoredFrom *int64                `json:"restoredFrom,omitempty"`
 	Fields       []string              `json:"fields"`
-	Before       settingSnapshotValues `json:"before,omitempty"`
+	Before       settingSnapshotValues `json:"before"`
 	After        settingSnapshotValues `json:"after,omitempty"`
 	Current      settingSnapshotValues `json:"current,omitempty"`
 	CurrentHash  string                `json:"currentHash,omitempty"`
@@ -102,6 +103,10 @@ func (s SettingService) WithActor(a Actor) *SettingService { s.actor = a; return
 // Serialize form saves, partial edits and restores with other writers of settings.
 // DB and history commit together. Runtime side effects are deferred until commit.
 func (s *SettingService) withSettingsRevision(source int64, fn func(*SettingService, *entity.AllSetting) error) error {
+	return s.recordSettingsChange(source, false, fn)
+}
+
+func (s *SettingService) recordSettingsChange(source int64, reset bool, fn func(*SettingService, *entity.AllSetting) error) error {
 	db := s.db()
 	if db == nil {
 		return errors.New("settings database unavailable")
@@ -114,7 +119,16 @@ func (s *SettingService) withSettingsRevision(source int64, fn func(*SettingServ
 		writer.transaction = tx
 		before, err := writer.GetAllSetting()
 		if err != nil {
-			return err
+			// A malformed legacy number must not lock out CLI recovery.
+			// In this case record a reset marker only, never invented values.
+			var malformed *strconv.NumError
+			if !reset || !errors.As(err, &malformed) {
+				return err
+			}
+			if err := fn(&writer, nil); err != nil {
+				return err
+			}
+			return writer.insertSettingRevision(settingRecord{Fields: "reset", Snapshot: "{}", Changes: "{}"})
 		}
 		if err := fn(&writer, before); err != nil {
 			return err
@@ -149,16 +163,23 @@ func (s *SettingService) withSettingsRevision(source int64, fn func(*SettingServ
 		if err != nil {
 			return err
 		}
-		row := settingRecord{Actor: actorName(s.actor), ChangedAt: time.Now().UnixMilli(), Fields: strings.Join(fields, ","), Snapshot: string(snapshot), Changes: string(delta)}
+		row := settingRecord{Fields: strings.Join(fields, ","), Snapshot: string(snapshot), Changes: string(delta)}
 		if source > 0 {
 			row.RestoredFrom = &source
 		}
-		if err := tx.Create(&row).Error; err != nil {
-			return err
-		}
-		return tx.Exec("DELETE FROM panel_setting_revisions WHERE id IN (SELECT id FROM panel_setting_revisions ORDER BY id DESC OFFSET 30)").Error
+		return writer.insertSettingRevision(row)
 	})
 }
+
+func (s *SettingService) insertSettingRevision(row settingRecord) error {
+	row.Actor = actorName(s.actor)
+	row.ChangedAt = time.Now().UnixMilli()
+	if err := s.db().Create(&row).Error; err != nil {
+		return err
+	}
+	return s.db().Exec("DELETE FROM panel_setting_revisions WHERE id IN (SELECT id FROM panel_setting_revisions ORDER BY id DESC OFFSET 30)").Error
+}
+
 func (r settingRecord) metadata() SettingRevision {
 	return SettingRevision{ID: r.ID, Actor: r.Actor, ChangedAt: r.ChangedAt, RestoredFrom: r.RestoredFrom, Fields: strings.Split(r.Fields, ",")}
 }

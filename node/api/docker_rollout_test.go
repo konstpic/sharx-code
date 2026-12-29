@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,8 +15,45 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/konstpic/sharx-code/v2/node/amneziawg"
 	"github.com/konstpic/sharx-code/v2/node/telemt"
+	"github.com/konstpic/sharx-code/v2/util/dockerupdater"
 	"github.com/konstpic/sharx-code/v2/util/rollout"
 )
+
+func TestDockerUpdaterTriggerManagedWorker(t *testing.T) {
+	t.Setenv("XUI_DOCKER_UPDATER_URL", "")
+	t.Setenv("XUI_DOCKER_UPDATER_TOKEN", "")
+	t.Chdir(t.TempDir()) // keep socket paths within the Unix length limit
+	r := gin.New()
+	r.POST("/trigger", func(c *gin.Context) { serveDockerUpdaterTrigger(c, "guard.sock", "token") })
+	assertResult := func(want int, code string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/trigger", nil))
+		var reply struct{ Code string }
+		if w.Code != want || json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Code != code {
+			t.Fatalf("got status %d, code %q, want %d/%q", w.Code, reply.Code, want, code)
+		}
+	}
+	assertResult(http.StatusBadRequest, "")
+	socket, err := net.Listen("unix", "guard.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	assertResult(http.StatusBadRequest, "")
+	if err := os.WriteFile("token", make([]byte, 64), 0600); err != nil {
+		t.Fatal(err)
+	}
+	assertResult(http.StatusConflict, dockerupdater.RolloutManagedCode)
+	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer sidecar.Close()
+	t.Setenv("XUI_DOCKER_UPDATER_URL", sidecar.URL)
+	assertResult(http.StatusBadRequest, "") // incomplete configuration
+	t.Setenv("XUI_DOCKER_UPDATER_TOKEN", "test")
+	assertResult(http.StatusOK, "")
+}
 
 func TestDockerRolloutRequiresWorkerAuthentication(t *testing.T) {
 	s := Server{}

@@ -649,13 +649,15 @@ func (s *SettingService) SecretPathsMeta() (envWeb, envSub bool) {
 }
 
 func (s *SettingService) ResetSettings() error {
-	db := database.GetDB()
-	err := db.Where("1 = 1").Delete(model.Setting{}).Error
-	if err != nil {
-		return err
-	}
-	return db.Model(model.User{}).
-		Where("1 = 1").Error
+	// A CLI reset also invalidates open browser forms. Update the old Xray
+	// template before deletion so its existing history trigger can record it.
+	return s.recordSettingsChange(0, true, func(w *SettingService, _ *entity.AllSetting) error {
+		tx := w.db()
+		if err := tx.Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").Update("value", defaultXrayTemplateConfig).Error; err != nil {
+			return err
+		}
+		return tx.Where("1 = 1").Delete(model.Setting{}).Error
+	})
 }
 
 func (s *SettingService) getSetting(key string) (*model.Setting, error) {

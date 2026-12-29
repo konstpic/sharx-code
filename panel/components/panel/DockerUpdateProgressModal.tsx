@@ -81,7 +81,7 @@ function progressOf(job: Job | null): number {
   const balancers = (job.balancers ?? []).filter((b) => b.enable);
   const targets = [...nodes, ...balancers];
   const weight = (s: StepStatus) =>
-    s === "updated" || s === "uptodate" || s === "error" ? 1 : s === "restarting" ? 0.6 : s === "triggering" ? 0.25 : 0;
+    s === "updated" || s === "uptodate" || s === "error" || s === "skipped" ? 1 : s === "restarting" ? 0.6 : s === "triggering" ? 0.25 : 0;
   const panelDone = job.panel.status === "updated" || job.panel.status === "uptodate" || job.panel.status === "error";
   const panelPart = panelDone ? 1 : job.panel.status === "triggering" ? 0.5 : 0;
   if (targets.length === 0) return Math.round((panelDone ? 1 : job.panel.status === "triggering" ? 0.6 : 0.1) * 100);
@@ -195,7 +195,7 @@ export function DockerUpdateProgressModal({ open, panelVersion, rollout, onClose
   const finished = job != null && job.state !== "running";
   const progress = useMemo(() => (finished ? 100 : progressOf(job)), [job, finished]);
 
-  const statusLabel = (s: StepStatus): string => {
+  const statusLabel = (s: StepStatus, enabledWorker = false): string => {
     switch (s) {
       case "pending":
         return t("menu.dockerUpdateStepPending", { defaultValue: "Waiting" });
@@ -211,6 +211,7 @@ export function DockerUpdateProgressModal({ open, panelVersion, rollout, onClose
         return t("menu.dockerUpdateStepError", { defaultValue: "Failed" });
       case "skipped":
         if (guarded) return ru ? "Пропущено" : "Skipped";
+        if (enabledWorker) return ru ? "Пропущено (поэтапно)" : "Skipped (staged)";
         return t("menu.dockerUpdateStepSkipped", { defaultValue: "Skipped (disabled)" });
       default:
         return s;
@@ -333,7 +334,7 @@ export function DockerUpdateProgressModal({ open, panelVersion, rollout, onClose
                     <div className="flex min-w-0 flex-col items-end gap-0.5">
                       <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--fg-muted)]">
                         <StepIcon status={node.status} />
-                        <span className="max-w-[10rem] truncate">{statusLabel(node.status)}</span>
+                        <span className="max-w-[10rem] truncate">{statusLabel(node.status, node.enable)}</span>
                       </div>
                       {node.message ? (
                         <span className={`max-w-[14rem] truncate text-[10px] ${node.status === "error" ? "text-red-500" : "text-[var(--fg-subtle)]"}`} title={node.message}>

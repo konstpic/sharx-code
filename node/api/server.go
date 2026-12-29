@@ -40,6 +40,7 @@ import (
 	"github.com/konstpic/sharx-code/v2/util/dockerupdater"
 	"github.com/konstpic/sharx-code/v2/util/finalmask"
 	"github.com/konstpic/sharx-code/v2/util/netinfo"
+	"github.com/konstpic/sharx-code/v2/util/rollout"
 	corexray "github.com/konstpic/sharx-code/v2/xray"
 )
 
@@ -715,6 +716,20 @@ func (s *Server) dockerUpdaterStatus(c *gin.Context) {
 }
 
 func (s *Server) dockerUpdaterTrigger(c *gin.Context) {
+	serveDockerUpdaterTrigger(c, rollout.Socket, rollout.Token)
+}
+
+func serveDockerUpdaterTrigger(c *gin.Context, socket, token string) {
+	// Only the documented guard installation opts out of a sidecar update.
+	// A missing or partially configured Watchtower must still report an error.
+	if config.GetDockerUpdaterURL() == "" && config.GetDockerUpdaterToken() == "" {
+		sock, sockErr := os.Lstat(socket)
+		key, keyErr := os.Lstat(token)
+		if sockErr == nil && sock.Mode()&os.ModeSocket != 0 && keyErr == nil && key.Mode().IsRegular() && key.Size() == 64 {
+			c.JSON(http.StatusConflict, gin.H{"code": dockerupdater.RolloutManagedCode, "error": "worker uses staged updates"})
+			return
+		}
+	}
 	ctx := c.Request.Context()
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 2*time.Minute {
 		var cancel context.CancelFunc

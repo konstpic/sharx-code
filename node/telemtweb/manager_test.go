@@ -1,6 +1,8 @@
 package telemtweb
 
 import (
+	"bufio"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -260,5 +262,55 @@ func TestRunningCountRequiresBoundListener(t *testing.T) {
 	}
 	if m.RunningCount() != 1 {
 		t.Fatal("listener could not be restored")
+	}
+}
+
+func TestListenerFailureClosesAcceptedConnections(t *testing.T) {
+	m := newTestManager(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	defer srv.Close()
+	m.running, m.listener, m.srv = true, ln, srv
+	done := make(chan struct{})
+	go func() {
+		m.serve(srv, ln)
+		close(done)
+	}()
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	res, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.Close || res.StatusCode != http.StatusNoContent {
+		t.Fatal("expected a keep-alive response")
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("listener did not stop")
+	}
+	if _, err := reader.ReadByte(); err != io.EOF {
+		t.Fatalf("retired server left a keep-alive connection open: %v", err)
 	}
 }

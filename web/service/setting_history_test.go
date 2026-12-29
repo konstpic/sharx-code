@@ -140,3 +140,46 @@ func TestSettingHistoryEnvironmentLock(t *testing.T) {
 		t.Fatal("incomplete coverage")
 	}
 }
+
+func TestSettingResetInvalidatesOpenForm(t *testing.T) {
+	db := testdb.New(t)
+	s := SettingService{}
+	if err := s.setInt("pageSize", 219); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveSetting("xrayTemplateConfig", `{"outbounds":[]}`); err != nil {
+		t.Fatal(err)
+	}
+	form, version, err := s.FormWithRevision()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResetSettings(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateCheckedSettings(form, &version, nil); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatal("accepted pre-reset settings", err)
+	}
+	rows, err := s.SettingHistory()
+	if err != nil || len(rows) < 2 || !slices.Contains(rows[0].Fields, "pageSize") {
+		t.Fatal("missing reset history", err)
+	}
+	var n int64
+	if err := db.Table("config_revisions").Where("profile_id IS NULL AND previous = ?", `{"outbounds":[]}`).Count(&n).Error; err != nil || n != 1 {
+		t.Fatal("template history lost", err)
+	}
+	if err := db.Exec("INSERT INTO settings (key, value) VALUES ('pageSize', 'bad-integer')").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResetSettings(); err != nil {
+		t.Fatal("legacy recovery failed", err)
+	}
+	rows, err = s.SettingHistory()
+	if err != nil || len(rows) == 0 || !slices.Equal(rows[0].Fields, []string{"reset"}) {
+		t.Fatal("missing recovery marker", err)
+	}
+	preview, err := s.PreviewSettings(rows[0].ID)
+	if err != nil || preview.Before == nil || len(preview.Before) > 0 {
+		t.Fatal("invalid recovery preview", err)
+	}
+}

@@ -497,6 +497,13 @@ func (r *dockerUpdateRunner) updateOneNode(ctx context.Context, i int, resumed b
 			select {
 			case err := <-triggerDone:
 				triggerDone = nil
+				if errors.Is(err, errRolloutManaged) {
+					r.updateNode(i, func(n *DockerUpdateJobNode) {
+						n.Status = DockerUpdateStepSkipped
+						n.Message = "sharx-rollout"
+					})
+					return
+				}
 				triggerErr = err
 				settleAt = r.env.Now().Add(r.timing.Settle)
 				var te *transientTriggerError

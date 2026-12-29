@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -110,7 +111,9 @@ func TriggerWorkersDockerUpdate(ctx context.Context) []DockerUpdateNodeResult {
 		go func(i int, node *model.Node) {
 			defer wg.Done()
 			res := DockerUpdateNodeResult{ID: node.Id, Name: node.Name}
-			if err := nodeSvc.TriggerDockerUpdaterOnNode(ctx, node); err != nil {
+			if err := nodeSvc.TriggerDockerUpdaterOnNode(ctx, node); errors.Is(err, errRolloutManaged) {
+				res.OK, res.Skipped = true, true
+			} else if err != nil {
 				logger.Warningf("[Node: %s] docker-updater trigger: %v", node.Name, err)
 				res.Error = err.Error()
 			} else {

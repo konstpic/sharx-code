@@ -65,6 +65,9 @@ function Preview({
           "Selected settings restored. Network settings may require a panel restart.",
         ),
       );
+      if (selected.includes("multiNodeMode")) {
+        window.dispatchEvent(new Event("sharx:deployment-mode"));
+      }
       done();
     } catch {
       toast.error(

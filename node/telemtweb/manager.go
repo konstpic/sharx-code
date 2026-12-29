@@ -286,24 +286,30 @@ func (m *Manager) start(port int) error {
 	m.listener = tlsLn
 	m.mu.Unlock()
 
-	go func() {
-		err := srv.Serve(tlsLn)
-		// Serve can exit independently of Stop. Do not clear a newer listener
-		// if the old server only just finished shutting down.
-		m.mu.Lock()
-		if m.srv == srv {
-			m.running = false
-			m.srv = nil
-			m.listener = nil
-			m.port = 0
-		}
-		m.mu.Unlock()
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Warningf("telemtweb: server stopped: %v", err)
-		}
-	}()
+	go m.serve(srv, tlsLn)
 	logger.Infof("telemtweb: TLS front listening on %s", addr)
 	return nil
+}
+
+func (m *Manager) serve(srv *http.Server, listener net.Listener) {
+	err := srv.Serve(listener)
+	// Stop detaches the server before draining it. Only an independent
+	// listener failure leaves this goroutine responsible for accepted clients.
+	m.mu.Lock()
+	retired := m.srv == srv
+	if retired {
+		m.running = false
+		m.srv = nil
+		m.listener = nil
+		m.port = 0
+	}
+	m.mu.Unlock()
+	if retired {
+		_ = srv.Close()
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		logger.Warningf("telemtweb: server stopped: %v", err)
+	}
 }
 
 func (m *Manager) stopLocked() error {

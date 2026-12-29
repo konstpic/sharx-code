@@ -28,6 +28,7 @@ import (
 	"github.com/konstpic/sharx-code/v2/logger"
 	"github.com/konstpic/sharx-code/v2/node/telemtweb"
 	"github.com/konstpic/sharx-code/v2/util/common"
+	"github.com/konstpic/sharx-code/v2/util/dockerupdater"
 	"github.com/konstpic/sharx-code/v2/util/finalmask"
 	"github.com/konstpic/sharx-code/v2/xray"
 
@@ -885,6 +886,8 @@ type transientTriggerError struct{ err error }
 func (e *transientTriggerError) Error() string { return e.err.Error() }
 func (e *transientTriggerError) Unwrap() error { return e.err }
 
+var errRolloutManaged = errors.New("worker uses staged updates")
+
 func (s *NodeService) triggerDockerUpdaterOnNodeOnce(ctx context.Context, node *model.Node) error {
 	client, err := s.createHTTPClient(node, 3*time.Minute+15*time.Second)
 	if err != nil {
@@ -904,6 +907,12 @@ func (s *NodeService) triggerDockerUpdaterOnNodeOnce(ctx context.Context, node *
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode == http.StatusConflict {
+		var reply struct{ Code string }
+		if json.Unmarshal(body, &reply) == nil && reply.Code == dockerupdater.RolloutManagedCode {
+			return errRolloutManaged
+		}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := strings.TrimSpace(string(body))
 		if msg == "" {
@@ -930,7 +939,7 @@ func (s *NodeService) TriggerDockerUpdaterOnAllNodes(ctx context.Context) []stri
 		if node == nil || !node.Enable {
 			continue
 		}
-		if err := s.TriggerDockerUpdaterOnNode(ctx, node); err != nil {
+		if err := s.TriggerDockerUpdaterOnNode(ctx, node); err != nil && !errors.Is(err, errRolloutManaged) {
 			logger.Warningf("[Node: %s] docker-updater trigger: %v", node.Name, err)
 			out = append(out, fmt.Sprintf("%s: %v", node.Name, err))
 		}
