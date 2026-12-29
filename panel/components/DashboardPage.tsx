@@ -339,7 +339,7 @@ function entityListsFromMetrics(metrics: DashboardMetric[]) {
   return { nodes: pick("node"), balancers: pick("balancer") };
 }
 
-export function DashboardPage() {
+export function DashboardPage({onMonitor, switching}: {onMonitor: () => void; switching:boolean}) {
   const { t } = useTranslation();
   const canLogs = useCan("logs:read");
   const canXrayOperate = useCan("xray:operate");
@@ -349,8 +349,6 @@ export function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [spin, setSpin] = useState(false);
   const [st, setSt] = useState<StatusData | null>(null);
-  const [showSec, setShowSec] = useState(false);
-  const [dontSec, setDontSec] = useState(false);
   /** Server IP tile: shown by default; hiding is remembered per browser. */
   const [showIp, setShowIp] = useState(true);
   useEffect(() => {
@@ -410,6 +408,7 @@ export function DashboardPage() {
   const [layoutReady, setLayoutReady] = useState(false);
   const [layoutEditing, setLayoutEditing] = useState(false);
   const [layoutSaved, setLayoutSaved] = useState(true);
+  const loadedBoard = React.useRef<{workspace:DashboardWorkspace;layout:DashboardLayout}|null>(null);
   const [dashboardHwidUserAgentStats, setDashboardHwidUserAgentStats] = useState<
     { label: string; count: number; percentRaw: number; percentLabel: string }[]
   >([]);
@@ -418,18 +417,12 @@ export function DashboardPage() {
 
   useEffect(() => {
     if(!layoutReady) return;
+    // Loading an existing board or returning from the monitor is not an edit.
+    if (loadedBoard.current?.workspace===workspace && loadedBoard.current?.layout===layout) return;
     setLayoutSaved(false);
     const timer=setTimeout(()=>{void setUiPref("dashboardLayout",JSON.stringify(saveActiveBoard(workspace,layout))).then(setLayoutSaved)},500);
     return ()=>clearTimeout(timer);
   }, [layout,layoutReady,workspace]);
-
-  useEffect(() => {
-    (async () => {
-      const hidden = (await getUiPref("hideSecAlert")) === "true";
-      if (hidden) return;
-      if (window.location.protocol !== "https:") setShowSec(true);
-    })();
-  }, []);
 
   const pull = useCallback(async () => {
     const msg = await getJson<StatusData>(panel("api/server/status"));
@@ -483,18 +476,21 @@ export function DashboardPage() {
         }
         const widgetsRaw = await getUiPref("dashboardWidgets");
         const storedLayout = await getUiPref("dashboardLayout");
+        // Never autosave the fallback template over a board we could not read.
+        if (storedLayout === null) throw new Error("Cannot read dashboard layout");
         let enabled:string[]=parseDashboardWidgets(widgetsRaw);
         if(!storedLayout)enabled=[...new Set([...enabled,"telemt_dc"])];
         const restored=parseWorkspace(storedLayout,enabled);
         setWorkspace(restored);
         const active=restored.boards.find(b=>b.id===restored.activeId)!;
+        loadedBoard.current = {workspace: restored,layout: active.layout};
         setLayout(active.layout);
         setLayoutReady(true);
       } catch {
         /* ignore */
       }
-      await pull();
-      await pullDashboardHwidUserAgentStats();
+      await pull().catch(() => undefined);
+      await pullDashboardHwidUserAgentStats().catch(() => undefined);
       setLoading(false);
     })();
   }, [pull, pullDashboardHwidUserAgentStats]);
@@ -772,6 +768,7 @@ export function DashboardPage() {
     return (
       <PageScaffold>
         <AlertBanner type="error" title={t("noData")} />
+        <Button onClick={onMonitor} disabled={switching}>{t("menu.monitor")}</Button>
       </PageScaffold>
     );
   }
@@ -1038,7 +1035,10 @@ export function DashboardPage() {
         iconTone="accent"
         actions={
           <>
-            <Button type="button" variant="secondary" onClick={() => { if(layoutEditing) void setUiPref("dashboardLayout",JSON.stringify(saveActiveBoard(workspace,layout))).then(setLayoutSaved); setLayoutEditing(v=>!v); }} className="!gap-2">
+            {!layoutEditing && <Button onClick={onMonitor} disabled={switching || (layoutReady && !layoutSaved)}>
+              <Server size={16}/>{t("menu.monitor")}
+            </Button>}
+            <Button type="button" variant="secondary" disabled={!layoutReady || switching} onClick={() => { if(layoutEditing) void setUiPref("dashboardLayout",JSON.stringify(saveActiveBoard(workspace,layout))).then(setLayoutSaved); setLayoutEditing(v=>!v); }} className="!gap-2">
               <LayoutGrid size={16} />
               {t(layoutEditing?"pages.builder.done":"pages.index.dashboardCustomize")}
             </Button>
@@ -1055,32 +1055,6 @@ export function DashboardPage() {
           </div>
         </div>
       )}
-
-        {showSec && (
-          <AlertBanner
-            type="error"
-            title={t("secAlertTitle")}
-            onClose={() => {
-              if (dontSec) {
-                void setUiPref("hideSecAlert", "true");
-              }
-              setShowSec(false);
-            }}
-            description={
-              <div>
-                {t("secAlertSsl")}
-                <div className="mt-3">
-                  <CheckboxField
-                    label={t("dontShowAgain")}
-                    checked={dontSec}
-                    onChange={(e) => setDontSec(e.target.checked)}
-                  />
-                </div>
-              </div>
-            }
-            className="mb-4"
-          />
-        )}
 
         <DashboardComposer workspace={workspace} editing={layoutEditing} metrics={metrics} layout={layout} draft={panelDraft} onDraft={setPanelDraft} onSave={savePanel} onSwitch={selectBoard}
          onNew={()=>addBoard({id:'board-'+crypto.randomUUID(),name:t('pages.builder.newDashboard'),layout:emptyLayout(),enabled:[]})}

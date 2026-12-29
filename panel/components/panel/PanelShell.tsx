@@ -19,11 +19,12 @@ import {
   Users,
   Wrench,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { useTranslation } from "react-i18next";
 import { getJson } from "@/lib/api";
 import { changeLanguage } from "@/lib/i18n";
-import { applyPanelTheme, parsePanelTheme } from "@/lib/panelTheme";
+import { restorePanelTheme } from "@/lib/panelTheme";
 import { usePanelWebSocket } from "@/lib/panelWebSocket";
 import { linkP, panel, p, stripBasePath } from "@/lib/paths";
 import { SETTINGS_TAB_IDS, tSettingsTabLabel } from "@/lib/settingsTabs";
@@ -40,6 +41,8 @@ import { MenuDock } from "@/components/panel/nav/MenuDock";
 import { MenuSidebarNav } from "@/components/panel/nav/MenuSidebarNav";
 import type { NavNode } from "@/components/panel/nav/navModel";
 import { useMenuStyle } from "@/lib/menuStyle";
+const NewYear = dynamic(() => import("./NewYear2027"), { ssr: false });
+
 type NavItem = { key: string; href: string; icon: React.ReactNode; label: string };
 type NavEntry =
   | NavItem
@@ -60,6 +63,11 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
   const [mobileNav, setMobileNav] = useState(false);
   const [menuStyle] = useMenuStyle();
   const { can, me } = useRbac();
+  // Keep the open greeting mounted when the next role refresh clears its eligibility.
+  const [greet, setGreet] = useState<number | null>(null);
+  useEffect(() => {
+    if (me?.newYear2027 && !me.mfaGated) setGreet(me.userId);
+  }, [me?.newYear2027, me?.mfaGated, me?.userId]);
   const ws = usePanelWebSocket();
   const resyncAfterDisconnect = useRef(false);
   const [netTraceOpen, setNetTraceOpen] = useState(false);
@@ -96,14 +104,11 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
   }, [loadMulti]);
 
   useEffect(() => {
-    (async () => {
-      const theme = parsePanelTheme(await getUiPref("panelTheme"));
-      applyPanelTheme(theme);
-      const lang = await getUiPref("panelLang");
-      if (lang) {
-        await changeLanguage(lang);
-      }
-    })();
+    const cancel = restorePanelTheme(getUiPref("panelTheme"));
+    void getUiPref("panelLang").then((lang) => {
+      if (lang) void changeLanguage(lang);
+    });
+    return cancel;
   }, []);
 
   useEffect(() => {
@@ -481,6 +486,7 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
       </div>
       {menuStyle === "dock" ? <MenuDock nodes={navNodes} /> : null}
       {me?.super && !me.scoped && <AssistantDock key={me.userId} userId={me.userId} pages={assistantPages} />}
+      {me && !me.mfaGated && me.userId === greet && <NewYear key={me.userId} />}
       <NetTrace open={netTraceOpen} onClose={() => setNetTraceOpen(false)} />
     </div>
   );

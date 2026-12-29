@@ -11,7 +11,7 @@ const root = path.join(__dirname, "..");
 const files = [path.join(root, "app/globals.css"), ...fs.readdirSync(path.join(root, "styles")).filter((f) => f.endsWith(".css")).map((f) => path.join(root, "styles", f))];
 const css = files.map((f) => fs.readFileSync(f, "utf8")).join("\n");
 
-const THEMES = ["web", "default", "midnight", "ember", "boreal", "xuiClassic", "starWars", "vision", "helloKitty", "barbie"];
+const THEMES = ["web", "default", "midnight", "ember", "mandarin", "boreal", "xuiClassic", "starWars", "vision", "helloKitty", "barbie"];
 const VARS = ["bg", "bg-elevated", "surface-strong", "border", "border-strong", "fg", "fg-muted", "accent", "accent-ambient"];
 
 function block(selectorRe) {

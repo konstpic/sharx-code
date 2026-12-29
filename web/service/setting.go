@@ -185,12 +185,14 @@ var allowedUIPreferenceKeys = map[string]bool{
 	"hideSecAlert":      true,
 	"clientsTablePrefs": true,
 	"dashboardLayout":   true,
+	"dashboardView":     true,
 }
 
 // userScopedUIPreferenceKeys are stored per panel user (settings key suffix :user:{id}).
 var userScopedUIPreferenceKeys = map[string]bool{
 	"clientsTablePrefs": true,
 	"dashboardLayout":   true,
+	"dashboardView":     true,
 }
 
 func uiPreferenceStorageKey(logicalKey string, userId int) string {
@@ -716,6 +718,21 @@ func (s *SettingService) GetUIPreferenceForUser(userId int, key string) (string,
 		return "", common.NewErrorf("unsupported UI preference key: %s", key)
 	}
 	storageKey := uiPreferenceStorageKey(key, userId)
+	// Consent is scoped to the signed-in user. Unlike old board layouts,
+	// there is no shared preference to import on first use.
+	if key == "dashboardView" {
+		if userId <= 0 {
+			return "", errors.New("dashboard view requires a user")
+		}
+		record, e := s.getSetting(storageKey)
+		if database.IsNotFound(e) {
+			return "", nil
+		}
+		if e != nil {
+			return "", e
+		}
+		return record.Value, nil
+	}
 	var v string
 	var err error
 	if storageKey != key {
@@ -753,6 +770,9 @@ func (s *SettingService) SetUIPreference(key string, value string) error {
 func (s *SettingService) SetUIPreferenceForUser(userId int, key string, value string) error {
 	if !allowedUIPreferenceKeys[key] {
 		return common.NewErrorf("unsupported UI preference key: %s", key)
+	}
+	if key == "dashboardView" && (userId <= 0 || (value != "monitor" && value != "boards")) {
+		return errors.New("invalid dashboard view or user")
 	}
 	return s.setString(uiPreferenceStorageKey(key, userId), value)
 }

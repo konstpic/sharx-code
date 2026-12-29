@@ -12,8 +12,8 @@ import { p } from "@/lib/paths";
 import { usePublicAppMeta } from "@/lib/usePublicAppMeta";
 import { Button, Input, SelectNative, Spinner, useToast } from "@/components/ui";
 import { EmailFlow, PasskeyButton, type FlowMode } from "@/components/login/EmailFlows";
-import { HandwrittenText } from "@/components/login/HandwrittenText";
 import { OtpInput } from "@/components/login/OtpInput";
+import { LoginWaves } from "@/components/login/LoginWaves";
 import { getAssertion, webauthnSupported } from "@/lib/webauthn";
 import { PanelHeaderAppMeta, PanelTelegramNavLink, Surface } from "@/components/panel";
 
@@ -119,9 +119,9 @@ export default function LoginPage() {
   }, [resendIn]);
 
   useEffect(() => {
-    const theme = parsePanelTheme(publicMeta?.panelTheme);
-    applyPanelTheme(theme);
-  }, [publicMeta?.panelTheme]);
+    // Keep the first-paint palette until the panel returns its preference.
+    if (publicMeta) applyPanelTheme(parsePanelTheme(publicMeta.panelTheme));
+  }, [publicMeta]);
 
   const submitLogin = async (resend: boolean, keyResponse?: unknown, codeOverride?: string) => {
     setLoading(true);
@@ -217,7 +217,7 @@ export default function LoginPage() {
       className="relative flex min-h-dvh flex-col overflow-hidden"
       style={{ color: "var(--fg)" }}
     >
-      <div className="login-backdrop" aria-hidden />
+      <LoginWaves />
       <header className="panel-navbar relative z-10 overflow-visible">
         <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
           <div className="panel-navbar-brand min-w-0">
@@ -267,19 +267,15 @@ export default function LoginPage() {
             ease: easeStandard,
           }}
         >
-          <h1
-            className="font-login-welcome mb-2 text-center leading-[1.08] text-balance"
-            style={{ fontSize: "clamp(1.75rem, 1rem + 2.8vw, 2.75rem)" }}
+          <motion.h1
+            className="login-welcome"
+            initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.65, ease: [0.22, 0.75, 0.22, 1] }}
           >
-            <HandwrittenText text={t("pages.login.hello")} reduceMotion={!!reduceMotion} />
-          </h1>
-          <p
-            className="mb-8 text-center text-[var(--fg-muted)] text-balance"
-            style={{ fontSize: "clamp(0.875rem, 0.8rem + 0.35vw, 0.9375rem)" }}
-          >
-            SharX Panel
-          </p>
-          <Surface>
+            {t("pages.login.hello")}
+          </motion.h1>
+          <Surface className="login-glass">
             <div className="relative overflow-hidden">
               <AnimatePresence initial={false} mode="popLayout" custom={dirRef.current}>
                 <motion.div

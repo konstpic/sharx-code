@@ -1,6 +1,13 @@
 import { expect, it } from "vitest";
 import { normalizeAllSetting } from "./allSetting";
-import { acceptServerChanges, mergeSettingsDraft, settingsUpdateQuery } from "./settingsDraft";
+import {
+  acceptServerChanges,
+  editSettingsDraft,
+  mergeSettingsDraft,
+  resetSettingsDraft,
+  settingsUpdateQuery,
+  startSettingsSubmission,
+} from "./settingsDraft";
 
 const base = normalizeAllSetting({ pageSize: 10, webPort: 3121, subPath: "/original/" });
 const edited = {
@@ -68,4 +75,57 @@ it("clears a temporary conflict when a refresh preceded the save acknowledgement
 it("guards revision zero and keeps old servers compatible", () => {
   expect(settingsUpdateQuery(0)).toBe("?expectedRevision=0");
   expect(settingsUpdateQuery()).toBe("");
+});
+
+it("follows a late acknowledgement after explicitly accepting a refreshed value", () => {
+  const conflict = mergeSettingsDraft(edited, { ...base, pageSize: 20 }, 1);
+  const accepted = acceptServerChanges(conflict);
+  expect(accepted.form.pageSize).toBe(20);
+  const afterRefresh = mergeSettingsDraft(accepted, { ...base, pageSize: 25 }, 2);
+  const saved = { ...edited.form, pageSize: 30, subPath: "/normalized/" };
+  const result = mergeSettingsDraft(afterRefresh, saved, 3, edited.form);
+  expect(result.form).toEqual(saved);
+  expect(result.conflicts).toEqual([]);
+  expect(edited.form.pageSize).toBe(50);
+});
+
+it("resolves only the selected conflict when typing the server value while saving", () => {
+  const incoming = { ...base, pageSize: 20, subPath: "/elsewhere/" };
+  const conflict = mergeSettingsDraft(edited, incoming, 1);
+  const resolved = editSettingsDraft(conflict, "pageSize", 20);
+  expect(resolved.conflicts).toEqual(["subPath"]);
+  const result = mergeSettingsDraft(resolved, { ...edited.form, pageSize: 30 }, 2, edited.form);
+  expect(result.form.pageSize).toBe(30);
+  expect(result.conflicts).toEqual([]);
+
+  const reverted = editSettingsDraft(edited, "pageSize", 10);
+  expect(mergeSettingsDraft(reverted, edited.form, 1, edited.form).form.pageSize).toBe(10);
+});
+
+it("compares edits after acceptance against the refreshed value, even if they equal the prior submission", () => {
+  const conflict = mergeSettingsDraft(edited, { ...base, pageSize: 20 }, 1);
+  const typed = editSettingsDraft(acceptServerChanges(conflict), "pageSize", 50);
+  const result = mergeSettingsDraft(typed, { ...edited.form, pageSize: 30 }, 2, edited.form);
+  expect(result.form.pageSize).toBe(50);
+  expect(result.conflicts).toEqual(["pageSize"]);
+  const unchanged = mergeSettingsDraft(typed, { ...edited.form, pageSize: 20 }, 2, edited.form);
+  expect(unchanged.form.pageSize).toBe(50);
+  expect(unchanged.conflicts).toEqual([]);
+});
+
+it("starts the next save with fresh submission references after a failed save", () => {
+  const conflict = mergeSettingsDraft(edited, { ...base, pageSize: 20 }, 1);
+  const typed = editSettingsDraft(acceptServerChanges(conflict), "pageSize", 45);
+  const result = mergeSettingsDraft(startSettingsSubmission(typed), { ...typed.form, pageSize: 40 }, 2, typed.form);
+  expect(result.form.pageSize).toBe(40);
+  expect(result.conflicts).toEqual([]);
+});
+
+it("reset accepts the conflicting refresh and still reverts unrelated pending edits", () => {
+  const conflict = mergeSettingsDraft(edited, { ...base, pageSize: 20 }, 1);
+  const reset = resetSettingsDraft(conflict);
+  expect(reset.form).toEqual(conflict.baseline);
+  const result = mergeSettingsDraft(reset, { ...edited.form, pageSize: 30 }, 2, edited.form);
+  expect(result.form).toEqual({ ...base, pageSize: 30 });
+  expect(result.conflicts).toEqual([]);
 });

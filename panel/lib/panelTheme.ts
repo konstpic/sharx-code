@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { PANEL_THEME_COLORS, THEME_CACHE_KEY } from "./theme-provider";
 
 const THEME_ATTR = "data-panel-theme";
 
@@ -10,6 +11,7 @@ export const PANEL_THEME_IDS = [
   "default",
   "midnight",
   "ember",
+  "mandarin",
   "boreal",
   /** SharX dark “Classic” palette (`--color-primary-100`, `--dark-color-*` in custom.min.css) */
   "xuiClassic",
@@ -28,20 +30,6 @@ export type PanelThemeId = (typeof PANEL_THEME_IDS)[number];
 /** Fallback when DB value is missing/invalid. */
 export const PANEL_THEME_DEFAULT: PanelThemeId = "web";
 
-const META_THEME: Record<PanelThemeId, string> = {
-  default: "#0d1117",
-  midnight: "#0a1628",
-  ember: "#140f0c",
-  boreal: "#0a1412",
-  /** SharX WEB marketing site — globals.css :root[data-theme="dark"] + system palette */
-  web: "#05060a",
-  xuiClassic: "#0a1222",
-  starWars: "#030508",
-  vision: "#f5f5f7",
-  helloKitty: "#fff5f8",
-  barbie: "#1a0a14",
-};
-
 export function isPanelThemeId(s: string | null | undefined): s is PanelThemeId {
   return !!s && (PANEL_THEME_IDS as readonly string[]).includes(s);
 }
@@ -54,6 +42,22 @@ export function parsePanelTheme(v: string | null | undefined): PanelThemeId {
 export function readAppliedPanelTheme(): PanelThemeId {
   if (typeof document === "undefined") return PANEL_THEME_DEFAULT;
   return parsePanelTheme(document.documentElement.getAttribute(THEME_ATTR) ?? "default");
+}
+
+/** Ignore failed reads and responses overtaken by a theme switch or unmount. */
+export function restorePanelTheme(saved: Promise<string | null>): () => void {
+  let active = true;
+  const cancel = () => {
+    active = false;
+    window.removeEventListener("sharx-panel-theme", cancel);
+  };
+  window.addEventListener("sharx-panel-theme", cancel);
+  void saved.then((value) => {
+    if (!active) return;
+    cancel();
+    if (value !== null) applyPanelTheme(parsePanelTheme(value));
+  }, cancel);
+  return cancel;
 }
 
 function setMetaThemeColor(hex: string) {
@@ -75,7 +79,12 @@ export function applyPanelTheme(id: PanelThemeId): void {
   } else {
     root.setAttribute(THEME_ATTR, id);
   }
-  setMetaThemeColor(META_THEME[id] ?? META_THEME.default);
+  setMetaThemeColor(PANEL_THEME_COLORS[id]);
+  try {
+    window.sessionStorage.setItem(THEME_CACHE_KEY, id);
+  } catch {
+    // The preference API remains authoritative if storage is blocked.
+  }
   window.dispatchEvent(new CustomEvent("sharx-panel-theme"));
 }
 

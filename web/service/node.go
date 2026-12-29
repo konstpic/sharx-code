@@ -2349,6 +2349,7 @@ func (s *NodeService) CollectNodeStats() error {
 
 	onlineClientsMap := make(map[string]bool)
 	onlineNodesByEmail := make(map[string][]int)
+	responded := make(map[int]bool)
 	onlineByNode := make(map[int]map[string]struct{})
 
 	// Track success/failure counts for better logging
@@ -2401,6 +2402,7 @@ func (s *NodeService) CollectNodeStats() error {
 		}
 
 		// Collect online clients
+		responded[result.node.Id] = true
 		for _, email := range result.stats.OnlineClients {
 			email = clientName(email)
 			if email == "" {
@@ -2614,7 +2616,7 @@ func (s *NodeService) CollectNodeStats() error {
 	// Persist "client X was seen on node Y" (only nodes that answered this poll appear in onlineByNode;
 	// a failed node never erases anything), then expose the live per-node online set.
 	recordClientNodePresence(onlineByNode, sampleAt)
-	setPanelClientLastConnectedNodes(onlineNodesByEmail)
+	setObservedPanelClients(onlineNodesByEmail, responded)
 
 	// Log summary with success/failure counts for better visibility
 	totalNodes := len(nodesWithInbounds)

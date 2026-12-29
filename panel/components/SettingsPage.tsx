@@ -40,7 +40,15 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next";
 import type { AllSetting } from "@/lib/allSetting";
 import { normalizeAllSetting } from "@/lib/allSetting";
-import { acceptServerChanges, mergeSettingsDraft, settingsUpdateQuery, type SettingsDraft } from "@/lib/settingsDraft";
+import {
+  acceptServerChanges,
+  editSettingsDraft,
+  mergeSettingsDraft,
+  resetSettingsDraft,
+  settingsUpdateQuery,
+  startSettingsSubmission,
+  type SettingsDraft,
+} from "@/lib/settingsDraft";
 import { getJson, postJson } from "@/lib/api";
 import { copyTextToClipboard } from "@/lib/copyToClipboard";
 import { getPanelTimeZoneOptions } from "@/lib/panelTimeZones";
@@ -49,8 +57,8 @@ import { linkP, panel, p } from "@/lib/paths";
 import {
   applyPanelTheme,
   PANEL_THEME_DEFAULT,
-  parsePanelTheme,
   readAppliedPanelTheme,
+  restorePanelTheme,
   type PanelThemeId,
 } from "@/lib/panelTheme";
 import { parseSettingsTab, type SettingsTabId } from "@/lib/settingsTabs";
@@ -278,10 +286,16 @@ export function SettingsPage() {
   const [twoFactorDisableCode, setTwoFactorDisableCode] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [panelTheme, setPanelTheme] = useState<PanelThemeId>(PANEL_THEME_DEFAULT);
+  const [themeSaving, setThemeSaving] = useState(false);
   useEffect(() => {
     const sync = () => setPanelTheme(readAppliedPanelTheme());
+    sync();
     window.addEventListener("sharx-panel-theme", sync);
-    return () => window.removeEventListener("sharx-panel-theme", sync);
+    const cancel = restorePanelTheme(getUiPref("panelTheme"));
+    return () => {
+      cancel();
+      window.removeEventListener("sharx-panel-theme", sync);
+    };
   }, []);
 
   const [account, setAccount] = useState({
@@ -335,11 +349,6 @@ export function SettingsPage() {
 
   useEffect(() => {
     void load();
-    void getUiPref("panelTheme").then((value) => {
-      const resolvedTheme = parsePanelTheme(value);
-      setPanelTheme(resolvedTheme);
-      applyPanelTheme(resolvedTheme);
-    });
     // The assistant fires both events for set_setting, and only refresh for
     // Grafana. Coalesce them and always read actual values and revision together.
     let timer: number | undefined;
@@ -405,6 +414,7 @@ export function SettingsPage() {
   );
 
   const onGenerateSecretPath = async (target: "web" | "sub") => {
+    setDraft(startSettingsSubmission);
     setSecretPathsGenerating(target);
     try {
       const r = await postJson<{ webBasePath: string; subPath: string }>(
@@ -431,6 +441,7 @@ export function SettingsPage() {
   const saveBlocked = loading || saving || secretPathsSaving || secretPathsGenerating != null || hasConflicts;
   const save = async (paths = false) => {
     if (!form || saveBlocked) return;
+    setDraft(startSettingsSubmission);
     const setBusy = paths ? setSecretPathsSaving : setSaving;
     setBusy(true);
     try {
@@ -487,15 +498,11 @@ export function SettingsPage() {
   const timeZoneOptions = useMemo(() => getPanelTimeZoneOptions(), []);
 
   const patch = useCallback(<K extends keyof AllSetting>(key: K, value: AllSetting[K]) => {
-    setDraft((current) => current && ({
-      ...current,
-      form: { ...current.form, [key]: value },
-      conflicts: current.conflicts.filter((k) => k !== key || value !== current.baseline[key]),
-    }));
+    setDraft((current) => current && editSettingsDraft(current, key, value));
   }, []);
 
   const revert = () => {
-    setDraft((current) => current && ({ ...current, form: current.baseline, conflicts: [] }));
+    setDraft((current) => current && resetSettingsDraft(current));
   };
 
   const saveAccount = async () => {
@@ -678,10 +685,14 @@ export function SettingsPage() {
           >
             <ThemeGallery
               value={panelTheme}
-              onChange={(id) => {
-                setPanelTheme(id);
-                applyPanelTheme(id);
-                void setUiPref("panelTheme", id);
+              disabled={themeSaving}
+              onChange={async (id) => {
+                if (themeSaving) return;
+                setThemeSaving(true);
+                const saved = await setUiPref("panelTheme", id);
+                setThemeSaving(false);
+                if (saved) applyPanelTheme(id);
+                else toast.error(t("fail"));
               }}
             />
           </SettingsSection>

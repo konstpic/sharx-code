@@ -10,6 +10,8 @@
 
 The session is stored in encrypted cookies — you don't need to re-enter the password until the session expires or you log out.
 
+The sign-in screen greets you in the panel language. Use the language selector in the header to change it. The waves behind the form use the theme accent and stay still when your system requests reduced motion.
+
 ## Interface Layout
 
 ```
@@ -34,7 +36,7 @@ The session is stored in encrypted cookies — you don't need to re-enter the pa
 
 | Item | Route | Description |
 |------|-------|-------------|
-| **Dashboard** | `/panel/` | Summary: traffic, online, Xray status |
+| **Overview** | `/panel/` | Monitoring or personal dashboards |
 | **Inbounds** | `/panel/inbounds/` | Inbound management |
 | **Nodes** * | `/panel/nodes/` | Worker servers (Multi-Node only) |
 | ↳ Management | `/panel/nodes/` | Node list and creation |
@@ -57,15 +59,31 @@ The session is stored in encrypted cookies — you don't need to re-enter the pa
 
 ## Dashboard
 
-The home page shows:
+Open **Overview** with `dashboard:read`. The first time you open it, choose **Use monitoring** or **Keep my layout**. The panel saves each user's choice separately. Both options preserve your layouts, widgets and settings.
 
-- **Total traffic** — upload and download for the period.
-- **Online clients** — number of active connections.
-- **Xray status** — running / stopped / error (in single-node mode).
-- **Node status** — online/offline, Xray on each node (in multi-node).
-- **Charts** — traffic and connection dynamics.
+- **My dashboards** returns to the builder and sets it as your home page.
+- **Monitoring** in the builder switches back to the overview and saves that choice. Finish editing and save your layout first.
 
-Data updates in real time via WebSocket.
+### Network monitoring
+
+In Multi-Node mode, users with `nodes:read` see **Network overview**. The summary shows available nodes, distinct online clients, traffic volume and API latency. A client on several nodes counts once in the network total. Balancer links require `balancers:read`.
+
+Select a node in the diagram or table to see its traffic, CPU, memory, disk usage and latency. The arrow beside the title returns to the network overview. Both views have a period selector that defaults to 24 hours.
+
+| Period | Chart interval |
+|---|---|
+| 1 hour | 1 minute |
+| 6 hours | 3 minutes |
+| 24 hours | 10 minutes |
+| 7 days | 1 hour |
+
+The dashboard requests current metrics every 10 seconds, balancer links every 30 seconds and history once a minute. Select **Refresh · 10 s** to pause automatic updates on this screen. Select **Resume** to restart them. Choosing another node or period while paused loads the requested data once. The panel continues polling nodes in the background.
+
+### Reading the metrics
+
+- **Traffic** comes from per-minute node inbound counters in PostgreSQL. The current rate covers the last full minute. The chart shows the average rate for each interval. Coverage is the share of expected node minutes with measurements. When coverage is incomplete, totals include only observed data. Gaps indicate missing samples. Zero means the node reported no traffic.
+- **Latency p95** is the time within which 95% of measured node API requests completed. The panel samples resource usage, latency, availability and online client counts from background polls once a minute. It keeps up to seven days and 250,000 samples across all nodes in process memory. Larger deployments may have a shorter history. These samples start accumulating again after a restart. Traffic history persists in PostgreSQL.
+- **Panel host** appears on a single-server installation or without `nodes:read`. It shows host resource usage, Xray status and rates on the host's network interfaces. Charts hold up to 360 samples from the current session. Leaving monitoring or reloading the page clears them.
 
 ## Diagnostics
 
@@ -106,8 +124,9 @@ On **Inbounds**, **Nodes**, **Clients**, and **Hosts** pages, the header has a *
 
 ## Language and Theme
 
-- **Interface language** can be switched in settings or is saved from browser locale preferences. Russian, English, and other languages are supported.
-- **Theme** (light / dark) is configured in general settings.
+Choose your language on the sign-in screen or under **Settings → Panel & general**.
+
+Open **Settings → Panel & general → Panel theme** to choose a palette. Viewing requires `settings:read`. Changing the theme also requires `settings:update`. Organization-scoped accounts cannot change the shared theme. If two-factor authentication is required, set it up first. The selected theme applies to all users and the sign-in screen. **Mandarin** is a separate dark theme with orange and amber accents. Charts follow the selected palette. The subscription page has its own appearance settings.
 
 ## Public Subscription Page
 

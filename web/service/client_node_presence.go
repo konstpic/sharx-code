@@ -92,15 +92,22 @@ var (
 	presenceCacheDirty    = true
 
 	// live online state, replaced every poll
-	panelOnlineNodesMu sync.RWMutex
-	panelOnlineNodes   map[string][]int // lower(name) -> node ids online now
-	panelOnlinePolled  int64            // unix ms of the poll that produced panelOnlineNodes
+	panelOnlineNodesMu   sync.RWMutex
+	panelOnlineNodes     map[string][]int // lower(name) -> node ids online now
+	panelOnlineResponded map[int]bool     // ids with a successful stats response, including empty online lists
+	panelOnlinePolled    int64            // unix ms of the poll that produced panelOnlineNodes
 )
 
 // setPanelClientLastConnectedNodes replaces the live "online on which nodes" map (nil clears it).
 func setPanelClientLastConnectedNodes(m map[string][]int) {
+	setObservedPanelClients(m, nil)
+}
+
+func setObservedPanelClients(m map[string][]int, responded map[int]bool) {
 	panelOnlineNodesMu.Lock()
 	defer panelOnlineNodesMu.Unlock()
+	panelOnlineResponded = responded
+	panelOnlinePolled = time.Now().UnixMilli()
 	if len(m) == 0 {
 		panelOnlineNodes = nil
 		return
@@ -112,7 +119,6 @@ func setPanelClientLastConnectedNodes(m map[string][]int) {
 			panelOnlineNodes[k] = append([]int(nil), ids...)
 		}
 	}
-	panelOnlinePolled = time.Now().UnixMilli()
 }
 
 func panelClientOnlineNodeIDs(name string) (ids []int, polledAt int64) {

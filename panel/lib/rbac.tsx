@@ -11,6 +11,7 @@ export type Me = {
   roleId: number;
   roleName: string;
   super: boolean;
+  newYear2027?: boolean;
   /** the user's own two-factor authentication is on */
   twoFactor?: boolean;
   /** the panel policy, the role or the account demands a second factor */

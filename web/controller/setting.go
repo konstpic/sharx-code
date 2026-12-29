@@ -100,6 +100,7 @@ func (a *SettingController) initRouter(g *gin.RouterGroup) {
 	g.GET("/recoveryCodes/status", a.recoveryCodesStatus)
 	g.POST("/ui/get", a.getUIPreference)
 	g.POST("/ui/set", a.setUIPreference)
+	g.POST("/newYear2027", claimNewYear2027)
 	g.POST("/generateSecretPaths", a.generateSecretPaths)
 	g.POST("/saveSecretPaths", a.saveSecretPaths)
 	g.GET("/secretPathsMeta", a.secretPathsMeta)
@@ -504,6 +505,22 @@ func (a *SettingController) setUIPreference(c *gin.Context) {
 	if err := c.ShouldBind(form); err != nil {
 		pureJsonMsg(c, http.StatusOK, false, I18nWeb(c, "fail"))
 		return
+	}
+	// Unlike dashboardView, panelTheme changes every account and the login
+	// page. The exemptions for personal preferences do not apply to this key.
+	if form.Key == "panelTheme" {
+		p := currentPrincipal(c)
+		if !p.Can(rbac.SettingsUpdate) {
+			forbid(c, "Forbidden: missing permission "+rbac.SettingsUpdate)
+			return
+		}
+		if !scopeAllows(c, p, http.MethodPost, "/panel/setting/update") {
+			return
+		}
+		if p.MFARequired && !p.MFAEnrolled && !session.MFAExempt(c) {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"success": false, "code": "mfa_enrollment_required", "msg": "Set up a second factor to continue"})
+			return
+		}
 	}
 	userId := 0
 	if user := session.GetLoginUser(c); user != nil {

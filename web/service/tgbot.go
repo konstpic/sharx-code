@@ -354,8 +354,18 @@ func (t *Tgbot) OnReceive() {
 	ctx, cancel := context.WithCancel(context.Background())
 	botCancel = cancel
 	isRunning = true
-	botWG.Add(1)
+	botWG.Add(2)
 	tgBotMutex.Unlock()
+
+	go func() {
+		defer botWG.Done()
+		err := t.runNewYear2027(ctx, time.Now, func(sendCtx context.Context, id int64, text string) {
+			t.sendMsgToTgbot(sendCtx, id, text)
+		})
+		if err != nil && ctx.Err() == nil {
+			logger.Warning("Telegram greeting unavailable")
+		}
+	}()
 
 	updates, _ := bot.UpdatesViaLongPolling(ctx, &params)
 	go func() {
@@ -414,11 +424,18 @@ func (t *Tgbot) handleCommandMessage(message *telego.Message, notice, noticeNoUn
 
 // SendMsgToTgbot sends a message to a Telegram chat.
 func (t *Tgbot) SendMsgToTgbot(chatId int64, msg string, replyMarkup ...telego.ReplyMarkup) {
-	if !isRunning {
+	t.sendMsgToTgbot(context.Background(), chatId, msg, replyMarkup...)
+}
+
+func (t *Tgbot) sendMsgToTgbot(ctx context.Context, chatId int64, msg string, replyMarkup ...telego.ReplyMarkup) {
+	tgBotMutex.Lock()
+	if !isRunning || bot == nil {
+		tgBotMutex.Unlock()
 		return
 	}
-
+	sender := bot
 	msg = renderAnimatedEmojiHTML(msg)
+	tgBotMutex.Unlock()
 
 	if msg == "" {
 		logger.Info("[tgbot] message is empty!")
@@ -454,9 +471,12 @@ func (t *Tgbot) SendMsgToTgbot(chatId int64, msg string, replyMarkup ...telego.R
 		if len(replyMarkup) > 0 && n == len(allMessages)-1 {
 			params.ReplyMarkup = replyMarkup[0]
 		}
-		_, err := bot.SendMessage(context.Background(), &params)
-		if err != nil {
-			logger.Warning("Error sending telegram message :", err)
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := sender.SendMessage(ctx, &params); err != nil {
+			// Telegram request errors may contain the token-bearing URL.
+			logger.Warning("Telegram message delivery failed")
 		}
 		if n < len(allMessages)-1 {
 			time.Sleep(100 * time.Millisecond)

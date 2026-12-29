@@ -40,7 +40,7 @@ const sacramento = localFont({
   display: "swap",
 });
 
-/** Cyrillic cursive for the handwritten login greeting (Sacramento has no Cyrillic glyphs) */
+/** Cyrillic cursive for the subscription designer. */
 const marckScript = localFont({
   src: [{ path: "./fonts/marckscript/MarckScript-Regular.ttf", weight: "400", style: "normal" }],
   variable: "--font-marck",

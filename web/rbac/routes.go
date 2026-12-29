@@ -46,6 +46,7 @@ var routes = map[string][]string{
 	"POST /panel/setting/sessions/revokeOthers": Auth,
 	"POST /panel/setting/ui/get":                Auth, // own UI preferences
 	"POST /panel/setting/ui/set":                Auth,
+	"POST /panel/setting/newYear2027":           Auth,
 	"GET /panel/api/tokens/list":                Auth, // API tokens carry the permissions of their owner
 	"POST /panel/api/tokens/create":             Auth,
 	"POST /panel/api/tokens/revoke":             Auth,
@@ -55,6 +56,7 @@ var routes = map[string][]string{
 	// ----- dashboard, logs -----
 	"GET /panel/api/server/status":                {DashboardRead},
 	"GET /panel/api/server/dashboardMetrics":      {DashboardRead}, // nodes / balancers / audit sections are redacted in the handler
+	"GET /panel/api/server/monitorHistory":        {DashboardRead, NodesRead},
 	"GET /panel/api/server/cpuHistory/:bucket":    {DashboardRead},
 	"GET /panel/api/server/memHistory/:bucket":    {DashboardRead},
 	"GET /panel/api/server/diskHistory/:bucket":   {DashboardRead},

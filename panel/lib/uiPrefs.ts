@@ -9,6 +9,7 @@ type UiPrefKey =
   | "panelLang"
   | "dashboardWidgets"
   | "dashboardLayout"
+  | "dashboardView"
   | "hideSecAlert"
   | "clientsTablePrefs";
 

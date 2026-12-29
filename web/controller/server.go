@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/konstpic/sharx-code/v2/util/xraycore"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -69,6 +70,7 @@ func (a *ServerController) initRouter(g *gin.RouterGroup) {
 	g.GET("/certificates", a.certificates)
 	g.GET("/core-releases", coreReleases)
 	g.GET("/dashboardMetrics", a.dashboardMetrics)
+	g.GET("/monitorHistory", a.monitorHistory)
 	g.GET("/updater", a.dockerUpdaterStatus)
 	g.GET("/updater/plan", a.dockerUpdaterPlan)
 	g.POST("/updater/workers/prep", a.dockerUpdaterWorkersPrep)
@@ -259,7 +261,7 @@ func (a *ServerController) status(c *gin.Context) { jsonObj(c, a.lastStatus, nil
 // dashboardMetrics returns per-node / per-balancer metric snapshots for the custom dashboard panels (cached a few
 // seconds). Sections follow the viewer's permissions: nodes:read, balancers:read, audit:read.
 func (a *ServerController) dashboardMetrics(c *gin.Context) {
-	a.pollWorkerHostMetricsIfDue() // keeps the per-node CPU/memory/disk samples fresh even when no history chart is open
+	// Worker polling runs on the status cron, independent of dashboard viewers.
 	snap := a.serverService.GetDashboardMetrics()
 	jsonObj(c, snap.Redacted(can(c, rbac.NodesRead), can(c, rbac.BalancersRead), can(c, rbac.AuditRead)), nil)
 }
@@ -494,18 +496,20 @@ func (a *ServerController) pollWorkerHostMetricsIfDue() {
 			return
 		}
 		ts := time.Now()
+		a.serverService.RecordMonitorFrame(ts, nodes)
 		for _, node := range nodes {
 			if node == nil || !node.Enable {
 				continue
 			}
+			started := time.Now()
 			status, err := nodeSvc.GetNodeStatus(node)
 			if err != nil {
 				continue
 			}
 			cpuV := statusHostCpuPercent(status)
-			memPct := statusHostMemPercent(status)
-			diskPct := statusHostDiskPercent(status)
-			a.serverService.AppendWorkerResourceSample(node.Id, node.Name, ts, cpuV, memPct, diskPct)
+			memPct, memUsed, memTotal := statusUsage(status, "hostMem")
+			diskPct, diskUsed, diskTotal := statusUsage(status, "hostDisk")
+			a.serverService.AppendWorkerResourceSample(node.Id, node.Name, started, cpuV, memPct, diskPct, service.WorkerCapacity{MemUsed: memUsed, MemTotal: memTotal, DiskUsed: diskUsed, DiskTotal: diskTotal})
 			if bps, ok := status["hostNetBps"].(float64); ok {
 				a.serverService.SetLatestNodeNetBps(node.Id, bps)
 			}
@@ -516,7 +520,7 @@ func (a *ServerController) pollWorkerHostMetricsIfDue() {
 func statusHostCpuPercent(st map[string]interface{}) float64 {
 	v, ok := st["hostCpu"]
 	if !ok || v == nil {
-		return 0
+		return -1
 	}
 	switch x := v.(type) {
 	case float64:
@@ -524,60 +528,36 @@ func statusHostCpuPercent(st map[string]interface{}) float64 {
 	case float32:
 		return clampPercent(float64(x))
 	default:
-		return 0
+		return -1
 	}
 }
 
-func statusHostMemPercent(st map[string]interface{}) float64 {
-	hm, ok := st["hostMem"].(map[string]interface{})
-	if !ok || hm == nil {
-		return 0
+func statusUsage(st map[string]interface{}, key string) (pct float64, used, total uint64) {
+	data, _ := st[key].(map[string]interface{})
+	used, ok := uint64Interface(data["current"])
+	total, valid := uint64Interface(data["total"])
+	if !ok || !valid || total == 0 || used > total {
+		return -1, 0, 0
 	}
-	cur := uint64Interface(hm["current"])
-	tot := uint64Interface(hm["total"])
-	if tot == 0 {
-		return 0
-	}
-	return clampPercent(float64(cur) / float64(tot) * 100)
+	return float64(used) / float64(total) * 100, used, total
 }
 
-func statusHostDiskPercent(st map[string]interface{}) float64 {
-	hd, ok := st["hostDisk"].(map[string]interface{})
-	if !ok || hd == nil {
-		return 0
-	}
-	cur := uint64Interface(hd["current"])
-	tot := uint64Interface(hd["total"])
-	if tot == 0 {
-		return 0
-	}
-	return clampPercent(float64(cur) / float64(tot) * 100)
-}
-
-func uint64Interface(v interface{}) uint64 {
+func uint64Interface(v interface{}) (uint64, bool) {
 	switch x := v.(type) {
 	case float64:
-		if x < 0 {
-			return 0
+		if x >= 0 && x < 1<<64 && math.Trunc(x) == x {
+			return uint64(x), true
 		}
-		return uint64(x)
 	case json.Number:
-		i, err := x.Int64()
-		if err != nil {
-			return 0
-		}
-		if i < 0 {
-			return 0
-		}
-		return uint64(i)
-	default:
-		return 0
+		n, err := strconv.ParseUint(x.String(), 10, 64)
+		return n, err == nil
 	}
+	return 0, false
 }
 
 func clampPercent(v float64) float64 {
-	if v < 0 {
-		return 0
+	if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return -1
 	}
 	if v > 100 {
 		return 100

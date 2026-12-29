@@ -9,9 +9,9 @@ import (
 )
 
 // Keep the allowed values in sync with PANEL_THEME_IDS in panel/lib/panelTheme.ts.
-const panelThemePresets = "web default midnight ember boreal xuiClassic starWars vision helloKitty barbie"
+const panelThemePresets = "web default midnight ember mandarin boreal xuiClassic starWars vision helloKitty barbie"
 
-const assistantThemeInstructions = `For the admin panel's appearance use {"kind":"theme","value":"current|list|choose|light|dark|preset ID"}. Preset IDs: ` + panelThemePresets + `. For a change with no explicit choice use choose and let the operator pick. Light/dark request → light/dark. Named presets include Midnight (Полночь), Vision (Жидкое стекло), Boreal (Северное сияние), Ember (Угли). The subscription page has separate branding. Never use a theme tool for a subscription, a chat topic or a Telegram appearance setting.`
+const assistantThemeInstructions = `For the admin panel's appearance use {"kind":"theme","value":"current|list|choose|light|dark|preset ID"}. Preset IDs: ` + panelThemePresets + `. For a change with no explicit choice use choose and let the operator pick. Light/dark request → light/dark. Named presets include Midnight (Полночь), Vision (Жидкое стекло), Boreal (Северное сияние), Ember (Угли), Mandarin (Мандарин). The subscription page has separate branding. Never use a theme tool for a subscription, a chat topic or a Telegram appearance setting.`
 
 func isAssistantTheme(id string) bool {
 	return slices.Contains(strings.Fields(panelThemePresets), id)
@@ -51,7 +51,7 @@ func assistantThemeReply(stored, lang, choice, request string) AssistantReply {
 		// An exact requested preset overrides a guessed model selection. Partial
 		// matches may instead name the old theme or several alternatives.
 		for _, id := range strings.Fields(panelThemePresets) {
-			if strings.EqualFold(target, id) || id == "web" && target == "sharx web" {
+			if strings.EqualFold(target, id) || id == "web" && target == "sharx web" || id == "mandarin" && target == "мандарин" {
 				choice = id
 				break
 			}
