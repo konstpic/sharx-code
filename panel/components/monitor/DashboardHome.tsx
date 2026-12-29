@@ -95,7 +95,16 @@ function Choice() {
         )
           throw new Error();
       }
-      if (!(await setUiPref("dashboardView", next))) throw new Error();
+      // The active board is already committed. A failed prompt marker
+      // must not offer to keep a previous board that is no longer active.
+      if (!(await setUiPref("dashboardView", next))) {
+        toast.error(
+          tr(
+            "Дашборд открыт. При следующем входе панель может снова спросить о выборе макета.",
+            "Dashboard opened. You may be asked to choose a layout again next time.",
+          ),
+        );
+      }
       setView("boards");
     } catch {
       toast.error(

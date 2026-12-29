@@ -69,7 +69,9 @@ On the first save in 2.18.0, the panel creates a personal copy of your dashboard
 
 ### Customizing a dashboard
 
-Select **Network overview** under **Presets**. The 12-column grid contains seven tiles. The top row shows node availability, online clients, traffic volume and API latency. Below it are a bandwidth chart, a network diagram and a server table.
+Select **Network overview** under **Presets**. The 12-column grid contains seven tiles. In multi-node mode with `nodes:read`, the top row shows node availability, online clients, traffic volume and API latency. Below it are a bandwidth chart, a network diagram and a server table.
+
+On a single server or without `nodes:read`, the preset shows the panel host. The top row shows CPU load, online clients, disk usage and memory usage. Below it are network interface speeds, system information and resource charts for the current session.
 
 Select **Customize dashboard**. Under **Tile catalog → Monitoring**, you'll find ten widgets, including all seven preset tiles plus separate CPU, memory and disk usage charts. Add individual tiles to any board or insert the ready-made set. Metric charts also support **Smooth line** and **Smooth area**.
 

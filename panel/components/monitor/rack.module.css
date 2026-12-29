@@ -37,6 +37,9 @@
   padding: 14px 20px 0;
   min-height: 46px;
 }
+.head > .summary {
+  margin-inline-start: auto;
+}
 .head h2 {
   flex: 1;
   font-size: 0.9375rem;
