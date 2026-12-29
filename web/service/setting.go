@@ -1181,6 +1181,23 @@ func (s *SettingService) GetSubJsonFinalMask() (string, error) {
 	return s.getString("subJsonFinalMask")
 }
 
+// GetSubJsonFailoverProbe returns the overrides of the failover-mode JSON
+// subscription burstObservatory probe: destination URL, interval and timeout
+// (Xray duration strings, e.g. "60s"). Empty values mean "use the built-in
+// default" (https://www.gstatic.com/generate_204, 60s, 10s) — the JSON builder
+// fills them in. Deployments where Google's endpoint is unreachable can point
+// the probe at their own 204 endpoint or change the cadence.
+func (s *SettingService) GetSubJsonFailoverProbe() (destination, interval, timeout string) {
+	read := func(key string) string {
+		setting, err := s.getSetting(key)
+		if err != nil || setting == nil {
+			return ""
+		}
+		return strings.TrimSpace(setting.Value)
+	}
+	return read("subJsonFailoverProbeDestination"), read("subJsonFailoverProbeInterval"), read("subJsonFailoverProbeTimeout")
+}
+
 func (s *SettingService) GetSubProviderID() (string, error) {
 	return s.getString("subProviderID")
 }

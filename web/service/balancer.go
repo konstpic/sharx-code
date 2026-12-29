@@ -311,6 +311,9 @@ func (s *BalancerService) SavePool(p *model.BalancerPool, members []model.Balanc
 	p.Algorithm = normalizePoolAlgo(p.Algorithm)
 	p.WeightMode = normalizeWeightMode(p.WeightMode)
 	p.SubMode = model.NormalizeBalancerSubMode(p.SubMode)
+	if p.SubMode == model.BalancerSubFailover && !model.ProtocolSupportsJSONOutbound(ib.Protocol) {
+		return nil, fmt.Errorf("failover mode is not available for %s inbounds: the JSON subscription cannot build an outbound for this protocol", ib.Protocol)
+	}
 	if p.ListenPort < 0 || p.ListenPort > 65535 {
 		return nil, errors.New("invalid listen port")
 	}
@@ -869,31 +872,65 @@ func (s *BalancerService) FailoverEntries(inboundId int, inboundPort int) []Bala
 		Order("id ASC").Find(&pools).Error; err != nil || len(pools) == 0 {
 		return nil
 	}
-	nodeSvc := &NodeService{}
 	var out []BalancerFailoverEntry
 	for _, p := range pools {
-		var b model.Balancer
-		if err := db.First(&b, p.BalancerId).Error; err != nil || !b.Enable || strings.TrimSpace(b.Address) == "" {
+		entry, ok := s.failoverEntryForPool(&p, inboundPort)
+		if !ok {
 			continue
-		}
-		port := p.ListenPort
-		if port <= 0 {
-			port = inboundPort
-		}
-		entry := BalancerFailoverEntry{Address: strings.TrimSpace(b.Address), Port: port, Name: b.Name, PoolId: p.Id}
-		members, err := s.effectiveMembers(&p, nodeSvc)
-		if err != nil {
-			continue
-		}
-		for _, m := range members {
-			if !m.Enable || m.NodeStatus == "disabled" {
-				continue
-			}
-			entry.Members = append(entry.Members, BalancerFailoverMember{NodeId: m.NodeId, Backup: m.Backup})
 		}
 		out = append(out, entry)
 	}
 	return out
+}
+
+// FailoverEntryForPool resolves one failover-mode pool by its id. The JSON
+// subscription builder calls it for every pool the client actually receives, so a
+// pool outside the client's plan never reaches the subscription.
+func (s *BalancerService) FailoverEntryForPool(poolId int, inboundPort int) (BalancerFailoverEntry, bool) {
+	db := database.GetDB()
+	var p model.BalancerPool
+	if err := db.First(&p, poolId).Error; err != nil {
+		return BalancerFailoverEntry{}, false
+	}
+	return s.failoverEntryForPool(&p, inboundPort)
+}
+
+// failoverEntryForPool builds the failover entry of a pool: the balancer address
+// as primary and the enabled pool members as reserve nodes.
+func (s *BalancerService) failoverEntryForPool(p *model.BalancerPool, inboundPort int) (BalancerFailoverEntry, bool) {
+	if p == nil || !p.Enable || !p.SubEnabled {
+		return BalancerFailoverEntry{}, false
+	}
+	if model.NormalizeBalancerSubMode(p.SubMode) != model.BalancerSubFailover {
+		return BalancerFailoverEntry{}, false
+	}
+	db := database.GetDB()
+	// The failover JSON is built by the JSON subscription builder, which cannot
+	// emit an outbound for every protocol (WireGuard, AmneziaWG, Telemt, ...).
+	var ib model.Inbound
+	if err := db.Select("id", "protocol").First(&ib, p.InboundId).Error; err != nil || !model.ProtocolSupportsJSONOutbound(ib.Protocol) {
+		return BalancerFailoverEntry{}, false
+	}
+	var b model.Balancer
+	if err := db.First(&b, p.BalancerId).Error; err != nil || !b.Enable || strings.TrimSpace(b.Address) == "" {
+		return BalancerFailoverEntry{}, false
+	}
+	port := p.ListenPort
+	if port <= 0 {
+		port = inboundPort
+	}
+	entry := BalancerFailoverEntry{Address: strings.TrimSpace(b.Address), Port: port, Name: b.Name, PoolId: p.Id}
+	members, err := s.effectiveMembers(p, &NodeService{})
+	if err != nil {
+		return BalancerFailoverEntry{}, false
+	}
+	for _, m := range members {
+		if !m.Enable || m.NodeStatus == "disabled" {
+			continue
+		}
+		entry.Members = append(entry.Members, BalancerFailoverMember{NodeId: m.NodeId, Backup: m.Backup})
+	}
+	return entry, true
 }
 
 func orUnknown(s string) string {
