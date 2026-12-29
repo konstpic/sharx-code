@@ -367,6 +367,10 @@ export function NodesPage() {
   const [ipChecking, setIpChecking] = useState(false);
   const [ifaceV4, setIfaceV4] = useState<string[]>([]);
   const [ifaceV6, setIfaceV6] = useState<string[]>([]);
+  // Saved address of the node being edited (host|port|addressIpv6): the probe runs
+  // against the saved record, so edits in the form must be saved before checking.
+  const [savedAddressKey, setSavedAddressKey] = useState("");
+  const ipCheckSeq = useRef(0);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1231,21 +1235,31 @@ export function NodesPage() {
 
   const runIPCheck = async () => {
     if (editId == null) return;
+    const seq = ++ipCheckSeq.current;
     setIpChecking(true);
-    const r = await postJson(panel(`node/check-ip/${editId}`), {}, true);
-    setIpChecking(false);
-    if (r.success && r.obj && typeof r.obj === "object") {
-      setIpCheck(r.obj as IPCheck);
-      void load();
-    } else {
-      toast.error((r as { msg?: string }).msg || t("fail"));
+    try {
+      const r = await postJson(panel(`node/check-ip/${editId}`), {}, true);
+      if (seq !== ipCheckSeq.current) return; // the editor closed or switched while probing
+      if (r.success && r.obj && typeof r.obj === "object") {
+        setIpCheck(r.obj as IPCheck);
+        void load();
+      } else {
+        toast.error((r as { msg?: string }).msg || t("fail"));
+      }
+    } catch {
+      if (seq === ipCheckSeq.current) toast.error(t("fail"));
+    } finally {
+      if (seq === ipCheckSeq.current) setIpChecking(false);
     }
   };
 
   const openEdit = async (row: NodeRow) => {
+    ipCheckSeq.current++;
+    setIpChecking(false);
     setEditId(row.id);
     const fromRow = parseNodeAddressToHostPort(row.address);
     const fromName = splitNameFlag(row.name);
+    setSavedAddressKey(`${fromRow.host}|${fromRow.port}|${row.addressIpv6 ?? ""}`);
     setIpCheck(parseIPCheck(row.ipCheck));
     setIfaceV4(parseJSONStringArray(row.ifaceIpv4));
     setIfaceV6(parseJSONStringArray(row.ifaceIpv6));
@@ -1275,6 +1289,7 @@ export function NodesPage() {
       const parsed = parseNodeAddressToHostPort(o.address);
       const sp = splitNameFlag(o.name);
       setIpCheck(parseIPCheck(o.ipCheck));
+      setSavedAddressKey(`${parsed.host}|${parsed.port}|${o.addressIpv6 ?? ""}`);
       setIfaceV4(parseJSONStringArray(o.ifaceIpv4));
       setIfaceV6(parseJSONStringArray(o.ifaceIpv6));
       setEditForm((f) => ({
@@ -1304,10 +1319,18 @@ export function NodesPage() {
 
   const closeEdit = () => {
     if (!editSubmitting) {
+      ipCheckSeq.current++;
+      setIpChecking(false);
       setEditOpen(false);
       setEditId(null);
     }
   };
+
+  // The check probes the saved node record: unsaved address edits would make the
+  // result describe the previous address, so the button is disabled until saved.
+  const addressDirty =
+    editId != null &&
+    `${editForm.host.trim()}|${editForm.port.trim()}|${editForm.addressIpv6.trim()}` !== savedAddressKey;
 
   const submitEdit = async () => {
     if (editId == null) return;
@@ -2824,61 +2847,6 @@ export function NodesPage() {
               </SelectNative>
             </label>
           </div>
-          <div className="rounded-lg border border-[var(--border)] px-3 py-2.5 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="flex items-center gap-1 font-medium text-[var(--fg)]">
-                {t("pages.nodes.ipReachability", { defaultValue: "IPv4 / IPv6 reachability" })}
-              </span>
-              <Button
-                variant="secondary"
-                type="button"
-                loading={ipChecking}
-                onClick={() => void runIPCheck()}
-              >
-                {t("pages.nodes.checkIp", { defaultValue: "Check IPv4/IPv6" })}
-              </Button>
-            </div>
-            {ipCheck ? (
-              <div className="mt-2 grid gap-1 font-mono">
-                {(["ipv4", "ipv6"] as const).map((fam) => {
-                  const res = ipCheck[fam];
-                  return (
-                    <div key={fam} className="flex flex-wrap items-center gap-2">
-                      <span className="uppercase text-[var(--fg-muted)]">{fam}</span>
-                      {res?.ok ? (
-                        <span className="text-emerald-500">
-                          ✓ {res.address}
-                          {res.ms != null ? ` · ${res.ms} ms` : ""}
-                        </span>
-                      ) : (
-                        <span className="text-rose-500">✗ {res?.error || "—"}</span>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <p className="mt-1 text-[var(--fg-subtle)]">
-                {t("pages.nodes.ipCheckHint", {
-                  defaultValue: "Probes the A/AAAA records of the address (or the IPv6 address above) on the API port.",
-                })}
-              </p>
-            )}
-            {ifaceV4.length > 0 || ifaceV6.length > 0 ? (
-              <div className="mt-2 grid gap-1 font-mono text-[11px] text-[var(--fg-subtle)]">
-                {ifaceV4.length > 0 ? (
-                  <div>
-                    {t("pages.nodes.serverInterfacesV4", { defaultValue: "Server IPv4" })}: {ifaceV4.join(", ")}
-                  </div>
-                ) : null}
-                {ifaceV6.length > 0 ? (
-                  <div>
-                    {t("pages.nodes.serverInterfacesV6", { defaultValue: "Server IPv6" })}: {ifaceV6.join(", ")}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
           <label className="grid gap-1">
             <span className="flex items-center gap-1 text-xs text-[var(--fg-muted)]">
               {t("pages.nodes.trafficLimitGB")}
@@ -2976,6 +2944,71 @@ export function NodesPage() {
           </div>
         </div>
         </ReadOnlyScope>
+        <div className="mt-3">
+          <div className="rounded-lg border border-[var(--border)] px-3 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-1 font-medium text-[var(--fg)]">
+                {t("pages.nodes.ipReachability", { defaultValue: "IPv4 / IPv6 reachability" })}
+              </span>
+              <Button
+                variant="secondary"
+                type="button"
+                disabled={addressDirty || editId == null}
+                loading={ipChecking}
+                onClick={() => void runIPCheck()}
+              >
+                {t("pages.nodes.checkIp", { defaultValue: "Check IPv4/IPv6" })}
+              </Button>
+            </div>
+            {addressDirty ? (
+              <p className="mt-1 text-[var(--fg-subtle)]">
+                {t("pages.nodes.ipCheckSaveFirst", {
+                  defaultValue: "Save the address changes first — the check probes the saved node address.",
+                })}
+              </p>
+            ) : null}
+            {ipCheck ? (
+              <div className="mt-2 grid gap-1 font-mono">
+                {(["ipv4", "ipv6"] as const).map((fam) => {
+                  const res = ipCheck[fam];
+                  return (
+                    <div key={fam} className="flex flex-wrap items-center gap-2">
+                      <span className="uppercase text-[var(--fg-muted)]">{fam}</span>
+                      {res?.ok ? (
+                        <span className="text-emerald-500">
+                          ✓ {res.address}
+                          {res.ms != null ? ` · ${res.ms} ms` : ""}
+                        </span>
+                      ) : (
+                        <span className="text-rose-500">✗ {res?.error || "—"}</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="mt-1 text-[var(--fg-subtle)]">
+                {t("pages.nodes.ipCheckHint", {
+                  defaultValue: "Probes the A/AAAA records of the address (or the IPv6 address above) on the API port.",
+                })}
+              </p>
+            )}
+            {ifaceV4.length > 0 || ifaceV6.length > 0 ? (
+              <div className="mt-2 grid gap-1 font-mono text-[11px] text-[var(--fg-subtle)]">
+                {ifaceV4.length > 0 ? (
+                  <div>
+                    {t("pages.nodes.serverInterfacesV4", { defaultValue: "Server IPv4" })}: {ifaceV4.join(", ")}
+                  </div>
+                ) : null}
+                {ifaceV6.length > 0 ? (
+                  <div>
+                    {t("pages.nodes.serverInterfacesV6", { defaultValue: "Server IPv6" })}: {ifaceV6.join(", ")}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
       </Modal>
 
       <Modal
