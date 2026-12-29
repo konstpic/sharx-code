@@ -179,6 +179,15 @@ volumes:
 
 const isUdpProtocol = (p?: string) => p === "masque" || p === "hysteria" || p === "hysteria2" || p === "wireguard" || p === "amneziawg";
 
+/**
+ * Protocols the JSON subscription builder can emit a client outbound for
+ * (mirrors sub.SubJsonService.genProtocolOutbound). The failover mode builds both
+ * the balancer primary and the direct reserves with it, so it is offered only for
+ * these protocols: WireGuard, AmneziaWG, Telemt, Tun, HTTP and Tunnel inbounds
+ * cannot use it.
+ */
+const FAILOVER_JSON_PROTOCOLS = new Set(["vmess", "vless", "trojan", "shadowsocks", "masque", "mixed", "hysteria", "hysteria2"]);
+
 function statusTone(s: string): "green" | "rose" | "amber" | "neutral" {
   if (s === "online") return "green";
   if (s === "offline" || s === "error") return "rose";
@@ -831,6 +840,7 @@ function PoolModal({
   const chosen = inbounds.find((i) => i.id === inboundId);
   const udp = isUdpProtocol(chosen?.protocol);
   const engineBlocksUdp = udp && balancer.engine !== "nginx";
+  const failoverSupported = !!chosen && FAILOVER_JSON_PROTOCOLS.has(String(chosen.protocol).toLowerCase());
 
   // New pool: members default to the inbound's nodes.
   useEffect(() => {
@@ -860,6 +870,9 @@ function PoolModal({
     }
     setSaving(true);
     const port = Number.parseInt(listenPort, 10) || 0;
+    // Failover JSON is only available for protocols the JSON subscription builder
+    // can emit an outbound for; fall back to the plain "balancer only" mode.
+    const effectiveSubMode: SubMode = subMode === "failover" && !failoverSupported ? "replace" : subMode;
     const r = await postJson(
       panel("balancer/pool/save"),
       {
@@ -873,7 +886,7 @@ function PoolModal({
         proxyProtocol: udp ? false : proxyProtocol,
         enable,
         subEnabled,
-        subMode,
+        subMode: effectiveSubMode,
         autoMembers,
         members: members.map((m) => ({
           nodeId: m.nodeId,
@@ -1006,20 +1019,30 @@ function PoolModal({
         <div>
           <span className="mb-1.5 block text-xs font-medium text-[var(--fg-muted)]">{t("pages.balancers.subscription", { defaultValue: "What the client gets in the subscription" })}</span>
           <div className="grid gap-2 sm:grid-cols-2">
-            {modes.map((m) => (
-              <RadioOptionCard
-                key={m.id}
-                name="submode"
-                heading={m.head}
-                description={m.desc}
-                checked={m.on ? subEnabled && subMode === m.mode : !subEnabled}
-                onChange={() => {
-                  setSubEnabled(m.on);
-                  if (m.on) setSubMode(m.mode);
-                }}
-              />
-            ))}
+            {modes
+              .filter((m) => m.id !== "failover" || failoverSupported)
+              .map((m) => (
+                <RadioOptionCard
+                  key={m.id}
+                  name="submode"
+                  heading={m.head}
+                  description={m.desc}
+                  checked={m.on ? subEnabled && subMode === m.mode : !subEnabled}
+                  onChange={() => {
+                    setSubEnabled(m.on);
+                    if (m.on) setSubMode(m.mode);
+                  }}
+                />
+              ))}
           </div>
+          {!failoverSupported ? (
+            <p className="mt-2 text-xs text-[var(--fg-subtle)]">
+              {t("pages.balancers.subFailoverUnsupported", {
+                defaultValue: "Failover JSON is not available for {{protocol}} inbounds: the JSON subscription cannot build an outbound for this protocol.",
+                protocol: chosen?.protocol ?? "",
+              })}
+            </p>
+          ) : null}
           <p className="mt-2 text-xs text-[var(--fg-subtle)]">
             {t("pages.balancers.subNote", {
               defaultValue: "Each direct node can also be hidden from the subscription in the inbound's node settings.",
