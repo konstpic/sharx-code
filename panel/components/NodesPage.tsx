@@ -1259,7 +1259,7 @@ export function NodesPage() {
     setEditId(row.id);
     const fromRow = parseNodeAddressToHostPort(row.address);
     const fromName = splitNameFlag(row.name);
-    setSavedAddressKey(`${fromRow.host}|${fromRow.port}|${row.addressIpv6 ?? ""}`);
+    setSavedAddressKey(`${fromRow.host}|${fromRow.port}|${row.addressIpv6 ?? ""}|${Boolean(row.useTls)}`);
     setIpCheck(parseIPCheck(row.ipCheck));
     setIfaceV4(parseJSONStringArray(row.ifaceIpv4));
     setIfaceV6(parseJSONStringArray(row.ifaceIpv6));
@@ -1289,7 +1289,7 @@ export function NodesPage() {
       const parsed = parseNodeAddressToHostPort(o.address);
       const sp = splitNameFlag(o.name);
       setIpCheck(parseIPCheck(o.ipCheck));
-      setSavedAddressKey(`${parsed.host}|${parsed.port}|${o.addressIpv6 ?? ""}`);
+      setSavedAddressKey(`${parsed.host}|${parsed.port}|${o.addressIpv6 ?? ""}|${Boolean(o.useTls)}`);
       setIfaceV4(parseJSONStringArray(o.ifaceIpv4));
       setIfaceV6(parseJSONStringArray(o.ifaceIpv6));
       setEditForm((f) => ({
@@ -1330,7 +1330,7 @@ export function NodesPage() {
   // result describe the previous address, so the button is disabled until saved.
   const addressDirty =
     editId != null &&
-    `${editForm.host.trim()}|${editForm.port.trim()}|${editForm.addressIpv6.trim()}` !== savedAddressKey;
+    `${editForm.host.trim()}|${editForm.port.trim()}|${editForm.addressIpv6.trim()}|${editForm.useTls}` !== savedAddressKey;
 
   const submitEdit = async () => {
     if (editId == null) return;

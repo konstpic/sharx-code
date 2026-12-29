@@ -254,6 +254,7 @@ function FamilyBadge({ label, ok }: { label: string; ok?: boolean }) {
 
 export function BalancersPage() {
   const { t } = useTranslation();
+  const canRead = useCan("balancers:read");
   const canCreate = useCan("balancers:create");
   const canUpdate = useCan("balancers:update");
   const canDelete = useCan("balancers:delete");
@@ -585,7 +586,7 @@ export function BalancersPage() {
                           <Send size={16} />
                         </IconButton>
                       ) : null}
-                      {canOperate ? (
+                      {canRead ? (
                         <IconButton label={t("pages.balancers.checkIp", { defaultValue: "Check IPv4/IPv6" })} disabled={busy} onClick={() => void runCardIPCheck(b)}>
                           <Radar size={16} />
                         </IconButton>
