@@ -27,6 +27,7 @@ import {
   isValidNodePortString,
   parseNodeAddressToHostPort,
 } from "@/lib/nodeAddress";
+import { parseIPCheck, parseJSONStringArray, type IPCheck } from "@/lib/ipCheck";
 import {
   joinNameFlag,
   NAME_FLAG_SELECT_OPTIONS,
@@ -89,10 +90,30 @@ type ProfileRef = { id?: number; name?: string };
 
 type XrayProfileRow = { id: number; name: string; isDefault?: boolean };
 
+function FamilyBadge({ label, ok }: { label: string; ok?: boolean }) {
+  const tone =
+    ok === true
+      ? "text-emerald-500 border-emerald-500/40"
+      : ok === false
+        ? "text-rose-500 border-rose-500/40"
+        : "text-[var(--fg-subtle)] border-[var(--border)]";
+  return (
+    <span className={`rounded border px-1 font-mono text-[10px] leading-4 ${tone}`}>
+      {label}
+      {ok === true ? " ✓" : ok === false ? " ✗" : ""}
+    </span>
+  );
+}
+
 type NodeRow = {
   id: number;
   name: string;
   address: string;
+  addressIpv6?: string;
+  ipVersion?: string;
+  ipCheck?: string;
+  ifaceIpv4?: string;
+  ifaceIpv6?: string;
   apiKey?: string;
   authMode?: string;
   status: string;
@@ -331,6 +352,8 @@ export function NodesPage() {
     nameFlag: "",
     host: "",
     port: DEFAULT_NODE_PORT,
+    addressIpv6: "",
+    ipVersion: "auto",
     trafficLimitGB: "0",
     trafficResetDay: "0",
     bandwidthMbps: "0",
@@ -340,6 +363,10 @@ export function NodesPage() {
     keyPath: "",
     insecureTls: false,
   });
+  const [ipCheck, setIpCheck] = useState<IPCheck | null>(null);
+  const [ipChecking, setIpChecking] = useState(false);
+  const [ifaceV4, setIfaceV4] = useState<string[]>([]);
+  const [ifaceV6, setIfaceV6] = useState<string[]>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1202,15 +1229,33 @@ export function NodesPage() {
     [load, t, toast],
   );
 
+  const runIPCheck = async () => {
+    if (editId == null) return;
+    setIpChecking(true);
+    const r = await postJson(panel(`node/check-ip/${editId}`), {}, true);
+    setIpChecking(false);
+    if (r.success && r.obj && typeof r.obj === "object") {
+      setIpCheck(r.obj as IPCheck);
+      void load();
+    } else {
+      toast.error((r as { msg?: string }).msg || t("fail"));
+    }
+  };
+
   const openEdit = async (row: NodeRow) => {
     setEditId(row.id);
     const fromRow = parseNodeAddressToHostPort(row.address);
     const fromName = splitNameFlag(row.name);
+    setIpCheck(parseIPCheck(row.ipCheck));
+    setIfaceV4(parseJSONStringArray(row.ifaceIpv4));
+    setIfaceV6(parseJSONStringArray(row.ifaceIpv6));
     setEditForm({
       name: fromName.text,
       nameFlag: fromName.flag,
       host: fromRow.host,
       port: fromRow.port,
+      addressIpv6: row.addressIpv6 ?? "",
+      ipVersion: row.ipVersion || "auto",
       trafficLimitGB: String(
         row.trafficLimitGB != null && row.trafficLimitGB > 0
           ? row.trafficLimitGB
@@ -1229,12 +1274,17 @@ export function NodesPage() {
       const o = r.obj as NodeRow;
       const parsed = parseNodeAddressToHostPort(o.address);
       const sp = splitNameFlag(o.name);
+      setIpCheck(parseIPCheck(o.ipCheck));
+      setIfaceV4(parseJSONStringArray(o.ifaceIpv4));
+      setIfaceV6(parseJSONStringArray(o.ifaceIpv6));
       setEditForm((f) => ({
         ...f,
         name: sp.text,
         nameFlag: sp.flag,
         host: parsed.host,
         port: parsed.port,
+        addressIpv6: o.addressIpv6 ?? "",
+        ipVersion: o.ipVersion || "auto",
         trafficLimitGB: String(
           o.trafficLimitGB != null && o.trafficLimitGB > 0
             ? o.trafficLimitGB
@@ -1306,6 +1356,8 @@ export function NodesPage() {
       const body: Record<string, unknown> = {
         name,
         address,
+        addressIpv6: editForm.addressIpv6.trim(),
+        ipVersion: editForm.ipVersion,
         enable: editForm.enable,
         useTls: editForm.useTls,
         certPath: editForm.certPath.trim(),
@@ -1712,7 +1764,17 @@ export function NodesPage() {
                       />
                     </td>
                     <td className="p-3 text-[var(--fg)]">{r.name}</td>
-                    <td className="p-3 font-mono text-xs">{r.address}</td>
+                    <td className="p-3 font-mono text-xs">
+                      <div className="flex flex-col gap-1">
+                        <span>{r.address}</span>
+                        {parseIPCheck(r.ipCheck) ? (
+                          <span className="flex flex-wrap gap-1">
+                            <FamilyBadge label="IPv4" ok={parseIPCheck(r.ipCheck)?.ipv4?.ok} />
+                            <FamilyBadge label="IPv6" ok={parseIPCheck(r.ipCheck)?.ipv6?.ok} />
+                          </span>
+                        ) : null}
+                      </div>
+                    </td>
                     <td className="p-3 text-xs">{authModeLabel(r.authMode)}</td>
                     <td className="p-3">
                       <NodeStatusBadge status={r.status} t={t} />
@@ -2732,6 +2794,90 @@ export function NodesPage() {
                 placeholder={DEFAULT_NODE_PORT}
               />
             </label>
+          </div>
+          <div className="grid gap-1 sm:grid-cols-[1fr,11rem] sm:items-end sm:gap-3">
+            <label className="grid min-w-0 gap-1">
+              <span className="text-xs text-[var(--fg-muted)]">
+                {t("pages.nodes.nodeHostIpv6", { defaultValue: "IPv6 API address (optional)" })}
+              </span>
+              <Input
+                value={editForm.addressIpv6}
+                onChange={(e) =>
+                  setEditForm((f) => ({ ...f, addressIpv6: e.target.value }))
+                }
+                placeholder="http://[2a12:...]:8080"
+              />
+            </label>
+            <label className="grid gap-1">
+              <span className="text-xs text-[var(--fg-muted)]">
+                {t("pages.nodes.apiAddressFamily", { defaultValue: "Panel → node address" })}
+              </span>
+              <SelectNative
+                value={editForm.ipVersion}
+                onChange={(e) =>
+                  setEditForm((f) => ({ ...f, ipVersion: e.target.value }))
+                }
+              >
+                <option value="auto">{t("pages.nodes.ipVersionAuto", { defaultValue: "Auto (main address)" })}</option>
+                <option value="ipv4">{t("pages.nodes.ipVersionIpv4", { defaultValue: "IPv4" })}</option>
+                <option value="ipv6">{t("pages.nodes.ipVersionIpv6", { defaultValue: "IPv6" })}</option>
+              </SelectNative>
+            </label>
+          </div>
+          <div className="rounded-lg border border-[var(--border)] px-3 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex items-center gap-1 font-medium text-[var(--fg)]">
+                {t("pages.nodes.ipReachability", { defaultValue: "IPv4 / IPv6 reachability" })}
+              </span>
+              <Button
+                variant="secondary"
+                type="button"
+                loading={ipChecking}
+                onClick={() => void runIPCheck()}
+              >
+                {t("pages.nodes.checkIp", { defaultValue: "Check IPv4/IPv6" })}
+              </Button>
+            </div>
+            {ipCheck ? (
+              <div className="mt-2 grid gap-1 font-mono">
+                {(["ipv4", "ipv6"] as const).map((fam) => {
+                  const res = ipCheck[fam];
+                  return (
+                    <div key={fam} className="flex flex-wrap items-center gap-2">
+                      <span className="uppercase text-[var(--fg-muted)]">{fam}</span>
+                      {res?.ok ? (
+                        <span className="text-emerald-500">
+                          ✓ {res.address}
+                          {res.ms != null ? ` · ${res.ms} ms` : ""}
+                        </span>
+                      ) : (
+                        <span className="text-rose-500">✗ {res?.error || "—"}</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="mt-1 text-[var(--fg-subtle)]">
+                {t("pages.nodes.ipCheckHint", {
+                  defaultValue: "Probes the A/AAAA records of the address (or the IPv6 address above) on the API port.",
+                })}
+              </p>
+            )}
+            {ifaceV4.length > 0 || ifaceV6.length > 0 ? (
+              <div className="mt-2 grid gap-1 font-mono text-[11px] text-[var(--fg-subtle)]">
+                {ifaceV4.length > 0 ? (
+                  <div>
+                    {t("pages.nodes.serverInterfacesV4", { defaultValue: "Server IPv4" })}: {ifaceV4.join(", ")}
+                  </div>
+                ) : null}
+                {ifaceV6.length > 0 ? (
+                  <div>
+                    {t("pages.nodes.serverInterfacesV6", { defaultValue: "Server IPv6" })}: {ifaceV6.join(", ")}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
           <label className="grid gap-1">
             <span className="flex items-center gap-1 text-xs text-[var(--fg-muted)]">
