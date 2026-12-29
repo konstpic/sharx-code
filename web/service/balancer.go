@@ -292,6 +292,38 @@ func normalizePoolAlgo(a string) string {
 	}
 }
 
+// A reserve dials the listener directly. Only the listener's requirements
+// matter here, not whether the balancer sends a header on its own connections.
+func validateFailoverInbound(ib *model.Inbound) error {
+	if !model.ProtocolSupportsJSONOutbound(ib.Protocol) {
+		return fmt.Errorf("failover mode is not available for %s inbounds: the JSON subscription cannot build an outbound for this protocol", ib.Protocol)
+	}
+	var stream map[string]any
+	if strings.TrimSpace(ib.StreamSettings) != "" {
+		if err := json.Unmarshal([]byte(ib.StreamSettings), &stream); err != nil {
+			return errors.New("cannot validate failover with invalid inbound stream settings")
+		}
+	}
+	// Imported Xray configs may also require the header at the socket or
+	// active transport. Ignore dormant transport settings.
+	sock, _ := stream["sockopt"].(map[string]any)
+	network, _ := stream["network"].(string)
+	var key string
+	switch strings.ToLower(network) {
+	case "", "tcp", "raw":
+		key = "rawSettings"
+	case "ws", "websocket":
+		key = "wsSettings"
+	case "httpupgrade":
+		key = "httpupgradeSettings"
+	}
+	transport, _ := stream[key].(map[string]any)
+	if panelAcceptProxyProtocol(stream) || sock["acceptProxyProtocol"] == true || transport["acceptProxyProtocol"] == true {
+		return errors.New("failover requires direct connections, but the inbound requires a PROXY protocol header")
+	}
+	return nil
+}
+
 // SavePool creates (Id == 0) or updates a pool and replaces its member overrides.
 func (s *BalancerService) SavePool(p *model.BalancerPool, members []model.BalancerPoolMember) (*model.BalancerPool, error) {
 	defer TriggerHostSync()
@@ -299,6 +331,17 @@ func (s *BalancerService) SavePool(p *model.BalancerPool, members []model.Balanc
 	var bal model.Balancer
 	if err := db.First(&bal, p.BalancerId).Error; err != nil {
 		return nil, errors.New("balancer not found")
+	}
+	// The panel cannot reassign an existing pool. Validate its stored binding
+	// before using caller-supplied metadata or replacing any member rows.
+	if p.Id != 0 {
+		var stored model.BalancerPool
+		if err := db.Select("inbound_id").Where("balancer_id = ?", p.BalancerId).First(&stored, p.Id).Error; err != nil {
+			return nil, err
+		}
+		if stored.InboundId != p.InboundId {
+			return nil, errors.New("cannot change the inbound of an existing balancer pool")
+		}
 	}
 	var ib model.Inbound
 	if err := db.First(&ib, p.InboundId).Error; err != nil {
@@ -311,6 +354,11 @@ func (s *BalancerService) SavePool(p *model.BalancerPool, members []model.Balanc
 	p.Algorithm = normalizePoolAlgo(p.Algorithm)
 	p.WeightMode = normalizeWeightMode(p.WeightMode)
 	p.SubMode = model.NormalizeBalancerSubMode(p.SubMode)
+	if p.SubMode == model.BalancerSubFailover {
+		if err := validateFailoverInbound(&ib); err != nil {
+			return nil, err
+		}
+	}
 	if p.ListenPort < 0 || p.ListenPort > 65535 {
 		return nil, errors.New("invalid listen port")
 	}
@@ -351,12 +399,18 @@ func (s *BalancerService) SavePool(p *model.BalancerPool, members []model.Balanc
 				return err
 			}
 		} else {
-			if err := tx.Model(&model.BalancerPool{}).Where("id = ? AND balancer_id = ?", p.Id, p.BalancerId).Updates(map[string]any{
-				"listen_port": p.ListenPort, "algorithm": p.Algorithm, "proxy_protocol": p.ProxyProtocol,
-				"health_check": p.HealthCheck, "sub_enabled": p.SubEnabled, "sub_mode": p.SubMode,
-				"auto_members": p.AutoMembers, "enable": p.Enable, "weight_mode": p.WeightMode, "updated_at": now,
-			}).Error; err != nil {
-				return err
+			result := tx.Model(&model.BalancerPool{}).
+				Where("id = ? AND balancer_id = ? AND inbound_id = ?", p.Id, p.BalancerId, ib.Id).
+				Updates(map[string]any{
+					"listen_port": p.ListenPort, "algorithm": p.Algorithm, "proxy_protocol": p.ProxyProtocol,
+					"health_check": p.HealthCheck, "sub_enabled": p.SubEnabled, "sub_mode": p.SubMode,
+					"auto_members": p.AutoMembers, "enable": p.Enable, "weight_mode": p.WeightMode, "updated_at": now,
+				})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return gorm.ErrRecordNotFound
 			}
 		}
 		if members != nil {
@@ -840,6 +894,113 @@ func (s *BalancerService) SubscriptionEntries(inboundId int, inboundPort int) []
 		out = append(out, BalancerSubEntry{Address: b.Address, Port: port, Mode: model.NormalizeBalancerSubMode(p.SubMode), Name: b.Name, PoolId: p.Id})
 	}
 	return out
+}
+
+// BalancerFailoverMember is an enabled direct node of a failover-mode pool.
+type BalancerFailoverMember struct {
+	NodeId int
+	Backup bool
+}
+
+// BalancerFailoverEntry describes a failover-mode pool: the balancer entry for the
+// primary outbound and the pool's direct nodes for the reserve outbounds.
+type BalancerFailoverEntry struct {
+	Address string
+	Port    int // resolved listen port (never 0)
+	Name    string
+	PoolId  int
+	Members []BalancerFailoverMember
+}
+
+// FailoverEntries lists the enabled failover-mode pools for an inbound.
+// Link subscriptions treat failover as replace (balancer only); the JSON
+// subscription builder uses these entries to emit a single client config with
+// Xray routing balancers, loopback chains and burstObservatory.
+func (s *BalancerService) FailoverEntries(inboundId int, inboundPort int) []BalancerFailoverEntry {
+	db := database.GetDB()
+	var pools []model.BalancerPool
+	if err := db.Where("inbound_id = ? AND enable = ? AND sub_enabled = ? AND LOWER(sub_mode) = ?", inboundId, true, true, model.BalancerSubFailover).
+		Order("id ASC").Find(&pools).Error; err != nil || len(pools) == 0 {
+		return nil
+	}
+	var out []BalancerFailoverEntry
+	for _, p := range pools {
+		entry, ok := s.failoverEntryForPool(&p, inboundPort)
+		if !ok {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// A change to the listener can make reserves unusable, but it must not
+// expose their placement links. Resolve pool membership separately.
+func (s *BalancerService) FailoverLinkMembers(poolId, inboundId int) []BalancerFailoverMember {
+	p, err := selectedPool(poolId, inboundId)
+	if err != nil {
+		return nil
+	}
+	entry, _ := s.failoverPoolMembers(p, 0)
+	return entry.Members
+}
+
+func selectedPool(poolId, inboundId int) (*model.BalancerPool, error) {
+	var p model.BalancerPool
+	err := database.GetDB().Where("inbound_id = ?", inboundId).First(&p, poolId).Error
+	return &p, err
+}
+
+// FailoverEntryForPool resolves a selected pool only if it belongs to this inbound.
+func (s *BalancerService) FailoverEntryForPool(poolId, inboundId, inboundPort int) (BalancerFailoverEntry, bool) {
+	p, err := selectedPool(poolId, inboundId)
+	if err != nil {
+		return BalancerFailoverEntry{}, false
+	}
+	return s.failoverEntryForPool(p, inboundPort)
+}
+
+func activeFailoverPool(p *model.BalancerPool) bool {
+	return p != nil && p.Enable && p.SubEnabled && model.NormalizeBalancerSubMode(p.SubMode) == model.BalancerSubFailover
+}
+
+func (s *BalancerService) failoverEntryForPool(p *model.BalancerPool, inboundPort int) (BalancerFailoverEntry, bool) {
+	if !activeFailoverPool(p) {
+		return BalancerFailoverEntry{}, false
+	}
+	// Listener settings may have changed since the pool was saved.
+	var ib model.Inbound
+	if err := database.GetDB().Select("id", "protocol", "stream_settings").First(&ib, p.InboundId).Error; err != nil || validateFailoverInbound(&ib) != nil {
+		return BalancerFailoverEntry{}, false
+	}
+	return s.failoverPoolMembers(p, inboundPort)
+}
+
+func (s *BalancerService) failoverPoolMembers(p *model.BalancerPool, inboundPort int) (BalancerFailoverEntry, bool) {
+	if !activeFailoverPool(p) {
+		return BalancerFailoverEntry{}, false
+	}
+	db := database.GetDB()
+	var b model.Balancer
+	if err := db.First(&b, p.BalancerId).Error; err != nil || !b.Enable || strings.TrimSpace(b.Address) == "" {
+		return BalancerFailoverEntry{}, false
+	}
+	port := p.ListenPort
+	if port <= 0 {
+		port = inboundPort
+	}
+	entry := BalancerFailoverEntry{Address: strings.TrimSpace(b.Address), Port: port, Name: b.Name, PoolId: p.Id}
+	members, err := s.effectiveMembers(p, &NodeService{})
+	if err != nil {
+		return BalancerFailoverEntry{}, false
+	}
+	for _, m := range members {
+		if !m.Enable || m.NodeStatus == "disabled" {
+			continue
+		}
+		entry.Members = append(entry.Members, BalancerFailoverMember{NodeId: m.NodeId, Backup: m.Backup})
+	}
+	return entry, true
 }
 
 func orUnknown(s string) string {
