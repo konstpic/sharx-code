@@ -75,6 +75,16 @@ With `settings:read` the panel shows local panel and subscription certificate ex
 
 **Updates** compares reported versions, standard Docker image versions and upstream releases. Opening Diagnostics checks the public GitHub API. The panel caches results for an hour or 15 minutes on failure. Refresh or reopen after expiry to check again. AmneziaWG-go uses tags. A dash means no runtime version was reported. See [host preparation](../../worker-rollout.md) before starting a staged worker update from the version menu.
 
+### Settings history and selective restore
+
+Open **Diagnostics → Settings history** with `settings:read` and `audit:read`. The last 30 changes to the general settings form and its fields are retained with actor and time. Select a row to see its changes above and the differences between current values and the snapshot **before** that save below.
+
+Restore also requires `settings:update` and `settings:security`. Select fields and confirm. Later changes to unrelated fields are unchecked by default. Restore creates its own revision. If another admin edited the settings in the meantime, refresh and review again. Changing addresses or ports may require restarting the panel.
+
+Only field names are recorded for tokens, secret paths, MFA, headers, external URLs and arbitrary JSON. Manage environment overrides on the host. A snapshot excludes accounts, permissions, clients and infrastructure membership. Use a database backup to restore a whole installation.
+
+### Xray history and restore
+
 **Xray history** requires `audit:read` and `xray:read`. Starting in 2.18.0 it retains up to 30 JSON changes per profile and template, with actor, timestamp and changed paths. The database stores complete versions including any secrets. Restrict access to history and backups. Removing a profile also removes its history.
 
 Restore additionally requires `xray:update`. Review the second comparison against the live configuration. Restore reverts to the version **before** the selected change and leaves node assignments, name and default flag intact. The panel sends a restored profile to assigned nodes. Restart Xray separately to apply a template. Restore creates its own history entry. On conflict, refresh and compare again.

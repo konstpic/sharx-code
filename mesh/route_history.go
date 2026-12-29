@@ -55,18 +55,23 @@ func (c *Controller) recordRouteChanges(previous map[string]map[string]string, n
 			}
 		}
 	}
-	if len(changes) == 0 {
+	if len(changes) > 0 {
+		sort.Slice(changes, func(i, j int) bool {
+			if changes[i].From != changes[j].From {
+				return changes[i].From < changes[j].From
+			}
+			return changes[i].To < changes[j].To
+		})
+		changes = append(changes, c.routeChanges...)
+		c.routeChanges = changes[:min(len(changes), maxRouteChanges)]
+	} else if !c.routePending {
 		return
 	}
-	sort.Slice(changes, func(i, j int) bool {
-		if changes[i].From != changes[j].From {
-			return changes[i].From < changes[j].From
-		}
-		return changes[i].To < changes[j].To
-	})
-	changes = append(changes, c.routeChanges...)
-	c.routeChanges = changes[:min(len(changes), maxRouteChanges)]
-	if err := c.save(routeHistoryFile, c.routeChanges); err != nil {
+	// Retry the latest snapshot on subsequent polls, even when the network
+	// stays stable. Warn once per outage instead of flooding the event log.
+	err := c.save(routeHistoryFile, c.routeChanges)
+	if err != nil && !c.routePending {
 		c.eventLevel("Не удалось сохранить историю маршрутов Mesh", "warning")
 	}
+	c.routePending = err != nil
 }

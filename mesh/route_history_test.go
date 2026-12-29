@@ -1,6 +1,8 @@
 package mesh
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -43,5 +45,40 @@ func TestRouteHistoryBound(t *testing.T) {
 	c.recordRouteChanges(map[string]map[string]string{"a": {}}, time.UnixMilli(123))
 	if len(c.routeChanges) != maxRouteChanges || c.routeChanges[0].At != 123 {
 		t.Fatalf("newest transition lost or history unbounded")
+	}
+}
+
+func TestRouteHistoryRetryAfterStorageRecovery(t *testing.T) {
+	c := Controller{
+		dir:      t.TempDir(),
+		enrolled: map[string]Enrolled{"a": {}, "b": {}, "c": {}},
+		routes:   map[string]map[string]string{"a": {"b": "c"}},
+	}
+	// Fail only the history rename, even when running as root.
+	path := filepath.Join(c.dir, routeHistoryFile)
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	c.recordRouteChanges(map[string]map[string]string{"a": {}}, time.UnixMilli(100))
+	c.recordRouteChanges(c.routes, time.UnixMilli(200))
+	if !c.routePending || len(c.routeChanges) != 1 || len(c.events) != 1 {
+		t.Fatalf("unexpected state after failed writes: pending=%v entries=%d warnings=%d", c.routePending, len(c.routeChanges), len(c.events))
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	c.recordRouteChanges(c.routes, time.UnixMilli(300))
+	restart := Controller{dir: c.dir}
+	restart.loadRouteChanges()
+	want := []RouteChange{{At: 100, From: "a", To: "b", After: "c"}}
+	if c.routePending || !reflect.DeepEqual(restart.routeChanges, want) {
+		t.Fatalf("retry did not persist the original transition: pending=%v entries=%+v", c.routePending, restart.routeChanges)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	c.recordRouteChanges(c.routes, time.UnixMilli(400))
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("an unchanged, persisted snapshot was written again")
 	}
 }

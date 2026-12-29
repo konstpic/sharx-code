@@ -70,3 +70,29 @@ func TestUpdateAllSettingRejectsNonDurationProbe(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateChangedFailoverProbeSettings(t *testing.T) {
+	cur := entity.AllSetting{
+		SubJsonFailoverProbeDestination: "file:///invalid",
+		SubJsonFailoverProbeInterval:    "0s",
+		SubJsonFailoverProbeTimeout:     "-1s",
+	}
+	next := cur
+	if err := validateChangedFailoverProbeSettings(&cur, &next); err != nil {
+		t.Fatal(err)
+	}
+	next.SubJsonFailoverProbeTimeout = "5s"
+	if err := validateChangedFailoverProbeSettings(&cur, &next); err != nil {
+		t.Fatal(err)
+	}
+	next.SubJsonFailoverProbeInterval = "-1s"
+	if err := validateChangedFailoverProbeSettings(&cur, &next); err == nil {
+		t.Fatal("accepted changed invalid interval")
+	}
+	if err := validateChangedFailoverProbeSettings(nil, &cur); err == nil {
+		t.Fatal("accepted invalid values on first save")
+	}
+	if err := validateFailoverProbeSettings(&cur); err == nil {
+		t.Fatal("dedicated patch validator must remain strict")
+	}
+}

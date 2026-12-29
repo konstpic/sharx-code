@@ -302,6 +302,7 @@ export function SettingsPage() {
   const [apiTokenRevoking, setApiTokenRevoking] = useState(false);
   const [secretPathsGenerating, setSecretPathsGenerating] = useState<"web" | "sub" | null>(null);
   const [secretPathsSaving, setSecretPathsSaving] = useState(false);
+  const [settingsRevision,setSettingsRevision]=useState<number>();
   const [panelEnv, setPanelEnv] = useState<Record<string, boolean>>({});
   const [secretPathsResult, setSecretPathsResult] = useState<{
     webBasePath: string;
@@ -310,10 +311,12 @@ export function SettingsPage() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    const r = await postJson<Record<string, unknown>>(panel("setting/all"));
+    const r = await postJson<Record<string, unknown>>(panel("setting/all")+"?withRevision=1");
     setLoading(false);
     if (r.success && r.obj && typeof r.obj === "object" && !Array.isArray(r.obj)) {
-      const n = normalizeAllSetting(r.obj as Record<string, unknown>);
+      const { settingsRevision: version, ...values } = r.obj;
+      setSettingsRevision(typeof version === "number" ? version : undefined);
+      const n = normalizeAllSetting(values);
       setForm(n);
       setBaseline(n);
       const resolvedTheme = parsePanelTheme(await getUiPref("panelTheme"));
@@ -427,10 +430,12 @@ export function SettingsPage() {
     }
   };
 
+  const settingsUpdatePath = panel("setting/update") +
+    (settingsRevision == null ? "" : "?expectedRevision=" + settingsRevision);
   const onSaveSecretPaths = async () => {
     if (!form) return;
     setSecretPathsSaving(true);
-    const r = await postJson(panel("setting/update"), form, true);
+    const r = await postJson(settingsUpdatePath, form, true);
     setSecretPathsSaving(false);
     if (r.success) {
       setSecretPathsResult({ webBasePath: form.webBasePath, subPath: form.subPath });
@@ -482,7 +487,7 @@ export function SettingsPage() {
   const save = async () => {
     if (!form) return;
     setSaving(true);
-    const r = await postJson(panel("setting/update"), form, true);
+    const r = await postJson(settingsUpdatePath, form, true);
     setSaving(false);
     if (r.success) {
       toast.success(r.msg || t("success"));

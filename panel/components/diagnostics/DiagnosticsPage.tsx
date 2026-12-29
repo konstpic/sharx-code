@@ -9,6 +9,7 @@ import { formatIPTarget, parseIPCheck, type IPCheck } from "@/lib/ipCheck";
 import { PageScaffold, PageHeader, Surface } from "@/components/panel";
 import { Button, useToast } from "@/components/ui";
 import type { MeshView } from "@/components/mesh/model";
+import { SettingsHistory } from "./SettingsHistory";
 import { History, type Translate } from "./History";
 import { newer, type Core } from "./model";
 
@@ -135,30 +136,48 @@ function Probe({
   kind: "node" | "balancer";
   tr: Translate;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<IPCheck>();
+  // Every refreshed list creates a new row, even if ipCheck is empty
+  // both before and after the endpoint was edited.
+  const [local, setLocal] = useState<{
+    row: Machine;
+    kind: typeof kind;
+    result?: IPCheck;
+    request?: AbortController;
+  }>();
+  const current = local?.row === row && local.kind === kind ? local : undefined;
+  const request = current?.request;
+  useEffect(() => () => request?.abort(), [request]);
   const toast = useToast();
   const can = useCan(kind + "s:diagnose");
   const saved = parseIPCheck(row.ipCheck);
+  const result = current?.result;
   const info = result && (result.at ?? 0) >= (saved?.at ?? 0) ? result : saved;
   async function probe() {
-    setBusy(true);
+    if (request) return;
+    const controller = new AbortController();
+    setLocal({ row, kind, result, request: controller });
     try {
       const res = await postJson<IPCheck>(
         panel(kind + "/check-ip/" + row.id),
         {},
         true,
+        controller.signal,
       );
       if (!res.success || !res.obj) throw new Error();
-      setResult(res.obj);
+      if (controller.signal.aborted) return;
+      setLocal((prev) =>
+        prev?.request === controller ? { row, kind, result: res.obj } : prev,
+      );
     } catch (e) {
+      if (controller.signal.aborted) return;
+      setLocal((prev) =>
+        prev?.request === controller ? { row, kind, result } : prev,
+      );
       toast.error(
         (e as { response?: { status: number } }).response?.status === 429
           ? tr("Повторите через 10 секунд", "Retry in 10 seconds")
           : tr("Не удалось выполнить проверку", "Probe failed"),
       );
-    } finally {
-      setBusy(false);
     }
   }
   return (
@@ -182,7 +201,7 @@ function Probe({
         })}
       </div>
       {can && (
-        <Button loading={busy} onClick={probe}>
+        <Button loading={!!request} onClick={probe}>
           {tr("Проверить IP", "Check IP")}
         </Button>
       )}
@@ -414,6 +433,7 @@ export function DiagnosticsPage() {
   const tr: Translate = (r, e) => (ru ? r : e);
   const [tab, setTab] = useState("status"),
     [revision, refresh] = useState(0);
+  const canSettingsHistory = useCan(["settings:read", "audit:read"]);
   const canHistory = useCan(["xray:read", "audit:read"]);
   const mode = useData<{ multiNodeMode: boolean }>(
     "setting/deploymentMode",
@@ -449,6 +469,9 @@ export function DiagnosticsPage() {
   const pages = [
     ["status", tr("Состояние", "Status")],
     ["updates", tr("Обновления", "Updates") + (count ? " · " + count : "")],
+    ...(canSettingsHistory
+      ? [["settings", tr("История настроек", "Settings history")]]
+      : []),
     ...(canHistory ? [["history", tr("История Xray", "Xray history")]] : []),
   ];
   return (
@@ -486,6 +509,13 @@ export function DiagnosticsPage() {
               "Some data is unavailable. Try again later.",
             )}
           </p>
+        )}
+        {tab === "settings" && canSettingsHistory && (
+          <SettingsHistory
+            key={revision}
+            tr={tr}
+            done={() => refresh((v) => v + 1)}
+          />
         )}
         {tab === "history" && canHistory && (
           <div data-assistant-manual="true">

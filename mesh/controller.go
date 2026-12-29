@@ -140,6 +140,7 @@ type Controller struct {
 	quorum        map[string]any
 	events        []Event
 	routeChanges  []RouteChange
+	routePending  bool
 	balancerError string
 	cycles        int
 	lastCycle     int64

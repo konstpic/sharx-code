@@ -74,10 +74,10 @@ func (s *Server) rolloutHealth() rollout.Result {
 	result.Version = config.GetVersion()
 	result.Xray, _ = s.xrayManager.GetStatus()["running"].(bool)
 	if s.telemtManager != nil {
-		result.Telemt = s.telemtManager.RunningCount()
+		result.Telemt = s.telemtManager.LiveCount()
 	}
 	if s.amneziawgManager != nil {
-		result.AWG = s.amneziawgManager.RunningCount()
+		result.AWG = s.amneziawgManager.LiveCount()
 	}
 	if s.telemtWebManager != nil {
 		result.Web = s.telemtWebManager.RunningCount()

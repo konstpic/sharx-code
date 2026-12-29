@@ -47,8 +47,8 @@ type Manager struct {
 	port int    // current listener port (0 when not running)
 	bind string // listen host prefix, e.g. "" (all interfaces); tests set "127.0.0.1"
 
-	certDir string // autocert.DirCache directory
-	certMgr *autocert.Manager
+	certDir  string // autocert.DirCache directory
+	certMgr  *autocert.Manager
 	srv      *http.Server
 	listener net.Listener
 	routes   map[string]*httputil.ReverseProxy
@@ -111,6 +111,10 @@ func (m *Manager) RunningCount() int {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Apply records routes before the actual bind, which can still fail.
+	if !m.running || m.listener == nil || m.srv == nil {
+		return 0
+	}
 	return len(m.routes)
 }
 
@@ -264,9 +268,11 @@ func (m *Manager) start(port int) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		m.mu.Lock()
-		m.running = false
-		m.srv = nil
-		m.port = 0
+		if m.srv == srv {
+			m.running = false
+			m.srv = nil
+			m.port = 0
+		}
 		m.mu.Unlock()
 		return fmt.Errorf("telemtweb: listen %s: %w", addr, err)
 	}
@@ -282,6 +288,16 @@ func (m *Manager) start(port int) error {
 
 	go func() {
 		err := srv.Serve(tlsLn)
+		// Serve can exit independently of Stop. Do not clear a newer listener
+		// if the old server only just finished shutting down.
+		m.mu.Lock()
+		if m.srv == srv {
+			m.running = false
+			m.srv = nil
+			m.listener = nil
+			m.port = 0
+		}
+		m.mu.Unlock()
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Warningf("telemtweb: server stopped: %v", err)
 		}

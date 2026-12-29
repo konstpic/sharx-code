@@ -185,6 +185,24 @@ func (m *Migrator) Migrate() error {
 	appliedCount := 0
 	for _, migration := range migrations {
 		if applied[migration.Version] {
+			// A table-only fallback backup contains schema_migrations, but not
+			// PostgreSQL triggers or their function. Check on every startup.
+			if migration.Version == 79 {
+				var count int64
+				err := m.db.Raw(`SELECT count(*) FROM pg_trigger
+     WHERE NOT tgisinternal AND tgenabled IN ('O','A')
+     AND tgfoid=to_regprocedure('sharx_record_config_revision()')
+     AND ((tgname='sharx_profile_revision' AND tgrelid=to_regclass('xray_core_config_profiles'))
+      OR (tgname='sharx_template_revision' AND tgrelid=to_regclass('settings')))`).Scan(&count).Error
+				if err != nil {
+					return fmt.Errorf("check Xray revision triggers: %w", err)
+				}
+				if count != 2 {
+					if err := m.ApplyMigration(migration); err != nil {
+						return fmt.Errorf("repair Xray revision triggers: %w", err)
+					}
+				}
+			}
 			continue
 		}
 		if err := m.ApplyMigration(migration); err != nil {

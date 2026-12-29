@@ -252,7 +252,8 @@ func healthy(n DockerUpdateJobNode, result rollout.Result, target string) bool {
 
 func (r *dockerUpdateRunner) rolloutWorker(ctx context.Context, client rolloutClient, i int, worker *model.Node, req rollout.Request) {
 	n := r.snapshotNode(i)
-	if n.TriggeredAt == 0 {
+	resuming := n.TriggeredAt != 0
+	if !resuming {
 		// Recheck the live baseline in case this batch waited a long time for the canary.
 		result, err := client.Rollout(ctx, worker, req)
 		if err != nil || result.State != rollout.Ready || !healthy(n, result, n.VersionBefore) {
@@ -276,9 +277,16 @@ func (r *dockerUpdateRunner) rolloutWorker(ctx context.Context, client rolloutCl
 		r.updateNode(i, func(n *DockerUpdateJobNode) { n.Status = DockerUpdateStepRestarting })
 	}
 	deadline := time.UnixMilli(n.TriggeredAt).Add(9 * time.Minute)
+	// A confirmed host can outlive a panel crash before the final save.
+	// Allow a short read-only reconciliation window even after the original
+	// deadline. Never send another start or a late confirmation.
+	pollUntil := deadline
+	if grace := r.env.Now().Add(30 * time.Second); resuming && grace.After(pollUntil) {
+		pollUntil = grace
+	}
 	streak := 0
-	for r.env.Now().Before(deadline) {
-		if r.env.Sleep(ctx, r.timing.Poll) != nil {
+	for immediate := resuming; r.env.Now().Before(pollUntil); immediate = false {
+		if !immediate && r.env.Sleep(ctx, r.timing.Poll) != nil {
 			break
 		}
 		req.Action = "status"
@@ -288,7 +296,7 @@ func (r *dockerUpdateRunner) rolloutWorker(ctx context.Context, client rolloutCl
 			streak = 0
 			continue
 		}
-		if result.State == rollout.Awaiting && healthy(n, result, req.Target) {
+		if result.State == rollout.Awaiting && r.env.Now().Before(deadline) && healthy(n, result, req.Target) {
 			streak++
 			if streak < 3 {
 				continue

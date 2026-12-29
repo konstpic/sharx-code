@@ -509,6 +509,12 @@ func (a *Assistant) Step(ctx context.Context, actor int, id string, index int) (
 		}
 	} else if s.Tool == "create_empty_role" || s.Tool == "create_empty_org" {
 		result.ID, result.Detail, err = createAssistantAccessObject(ctx, actor, s)
+	} else if s.Tool == "add_routing_rule" {
+		var principal *Principal
+		principal, err = (&RBACService{}).GetPrincipal(actor)
+		if err == nil {
+			result.ID, result.Detail, err = executeAssistantRoutingAs(ctx, p.owner, s, Actor{Principal: principal})
+		}
 	} else {
 		result.ID, result.Detail, err = assistantExecute(ctx, p.owner, s)
 	}

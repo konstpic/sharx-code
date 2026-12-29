@@ -207,6 +207,23 @@ func probeFamilyTargets(ctx context.Context, targets []probeTarget, family strin
 	return last
 }
 
+// Probe both families under the same wall-clock limit. Multiple unreachable
+// A records must not consume the time needed to check a healthy AAAA record.
+func probeIPFamilies(ctx context.Context, targets []probeTarget, probe func(context.Context, []probeTarget, string) *NodeIPFamilyResult) *NodeIPCheck {
+	port := 8080
+	if len(targets) > 0 {
+		port = targets[0].port
+	}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	check := &NodeIPCheck{At: time.Now().Unix(), Port: port}
+	ipv4 := make(chan *NodeIPFamilyResult, 1)
+	go func() { ipv4 <- probe(ctx, targets, model.IPVersionIPv4) }()
+	check.IPv6 = probe(ctx, reversedProbeTargets(targets), model.IPVersionIPv6)
+	check.IPv4 = <-ipv4
+	return check
+}
+
 // CheckNodeIP probes the node API address over IPv4 and IPv6 (A/AAAA of the host
 // or the stored literals), TCP-connecting to each configured URL's API port, and
 // stores the result in nodes.ip_check. The IPv4 probe tries the primary Address
@@ -217,15 +234,7 @@ func (s *NodeService) CheckNodeIP(node *model.Node) (*NodeIPCheck, error) {
 		return nil, &NodeIPCheckError{"node is nil"}
 	}
 	targets := probeTargets(nodeAPIURL(node, node.Address), nodeAPIURL(node, node.AddressIPv6))
-	port := 8080
-	if len(targets) > 0 {
-		port = targets[0].port
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
-	check := &NodeIPCheck{At: time.Now().Unix(), Port: port}
-	check.IPv4 = probeFamilyTargets(ctx, targets, model.IPVersionIPv4)
-	check.IPv6 = probeFamilyTargets(ctx, reversedProbeTargets(targets), model.IPVersionIPv6)
+	check := probeIPFamilies(context.Background(), targets, probeFamilyTargets)
 
 	raw, _ := json.Marshal(check)
 	if db := database.GetDB(); db != nil && node.Id > 0 {
@@ -300,15 +309,7 @@ func (s *BalancerService) CheckBalancerIP(b *model.Balancer) (*NodeIPCheck, erro
 	}
 	v6 := balancerIPv6URL(api, b.ApiAddressIPv6)
 	targets := probeTargets(api, v6)
-	port := 8080
-	if len(targets) > 0 {
-		port = targets[0].port
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
-	check := &NodeIPCheck{At: time.Now().Unix(), Port: port}
-	check.IPv4 = probeFamilyTargets(ctx, targets, model.IPVersionIPv4)
-	check.IPv6 = probeFamilyTargets(ctx, reversedProbeTargets(targets), model.IPVersionIPv6)
+	check := probeIPFamilies(context.Background(), targets, probeFamilyTargets)
 
 	raw, _ := json.Marshal(check)
 	if db := database.GetDB(); db != nil && b.Id > 0 {

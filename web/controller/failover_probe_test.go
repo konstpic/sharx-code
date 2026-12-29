@@ -97,3 +97,70 @@ func TestFailoverProbePartialUpdate(t *testing.T) {
 		t.Fatal("subscription builder did not get saved settings")
 	}
 }
+
+func TestFailoverProbeEditsByTwoAdministrators(t *testing.T) {
+	e := newHTTPEnv(t)
+	admin := e.as(e.admin.Principal.UserId)
+	editor := e.as(e.user("probeeditor", e.role("settings:read", "settings:update").Id))
+	const path = "/panel/setting/failover-probe"
+	const dest = "https://probe.example.org/204"
+	// Both editors open the same form before the first change. The second
+	// form must send only its modified fields, preserving newer values.
+	for _, c := range []*client{admin, editor} {
+		if code, r := c.do("GET", path, nil); code != 200 || r["success"] != true {
+			t.Fatal("cannot read initial probe settings")
+		}
+	}
+	if code, r := admin.do("POST", path, map[string]string{"destination": dest, "interval": "75s"}); code != 200 || r["success"] != true {
+		t.Fatal("first save failed")
+	}
+	if code, r := editor.do("POST", path, map[string]string{"timeout": "8s"}); code != 200 || r["success"] != true {
+		t.Fatalf("second save failed: %v", r["msg"])
+	}
+	d, i, timeout := (&service.SettingService{}).GetSubJsonFailoverProbe()
+	if d != dest || i != "75s" || timeout != "8s" {
+		t.Fatal("second save clobbered an unrelated edit")
+	}
+}
+
+func TestFailoverProbeLegacyFullSettingsSave(t *testing.T) {
+	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+	e := newHTTPEnv(t)
+	admin := e.as(e.admin.Principal.UserId)
+	db := database.GetDB()
+	if err := db.Exec(`INSERT INTO settings (key, value) VALUES
+		('xrayTemplateConfig',''),('subJsonFailoverProbeDestination','file:///invalid'),
+		('subJsonFailoverProbeInterval','0s'),('subJsonFailoverProbeTimeout','-5s')
+		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`).Error; err != nil {
+		t.Fatal(err)
+	}
+	read := func() map[string]any {
+		t.Helper()
+		code, res := admin.do("POST", "/panel/setting/all", nil)
+		obj, ok := res["obj"].(map[string]any)
+		if code != 200 || !ok || res["success"] != true {
+			t.Fatal("read settings failed")
+		}
+		return obj
+	}
+	form := read()
+	if form["subJsonFailoverProbeDestination"] != "file:///invalid" || form["subJsonFailoverProbeInterval"] != "0s" {
+		t.Fatal("legacy values missing from initial form")
+	}
+	form["subTitle"] = "Changed title"
+	if code, res := admin.do("POST", "/panel/setting/update", form); code != 200 || res["success"] != true {
+		t.Fatalf("unrelated change blocked by legacy values: %v", res["msg"])
+	}
+	saved := read()
+	if saved["subTitle"] != "Changed title" {
+		t.Fatal("unrelated setting was not saved")
+	}
+	saved["subJsonFailoverProbeInterval"] = "-30s"
+	saved["subTitle"] = "Must not be saved"
+	if code, res := admin.do("POST", "/panel/setting/update", saved); code != 200 || res["success"] != false {
+		t.Fatal("changed invalid interval accepted")
+	}
+	if read()["subTitle"] != "Changed title" {
+		t.Fatal("invalid update caused a partial save")
+	}
+}

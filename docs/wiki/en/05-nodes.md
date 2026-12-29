@@ -25,7 +25,7 @@ The address strip lists the most recent API probe with its timestamp, interface 
 - Usage of 80% triggers a warning and 95% is critical. An early warning also appears when the disk or a non-resetting quota may fill within 24 hours, or the link within 5 minutes.
 - The quota estimate uses the last five minutes of traffic. It projects up to 30 days assuming no reset. A scheduled reset day is shown next to the limit.
 - Disk growth uses at least ten minutes of recent measurements and projects up to seven days. The link estimate uses combined receive and transmit rates against the configured bandwidth and requires at least five samples while the map is open.
-- A dash means no supported measurement or configured limit. The map hides estimates when data is missing or the growth trend is unreliable.
+- A dash means no supported measurement or configured limit. The map hides disk and link estimates when too few samples are available or the growth trend is unreliable. The quota estimate uses the five-minute average even when traffic fluctuates.
 
 ## What Is a Node
 

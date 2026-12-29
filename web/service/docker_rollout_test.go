@@ -7,13 +7,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/konstpic/sharx-code/v2/database/model"
 	"github.com/konstpic/sharx-code/v2/util/rollout"
 )
 
 type rolloutSim struct {
-	meshID int
+	recoveredState string
+	meshID         int
 	*fakeEnv
 	events                                     []string
 	polls                                      map[int]int
@@ -58,6 +60,16 @@ func (s *rolloutSim) Rollout(_ context.Context, n *model.Node, c rollout.Request
 		}
 	case "status":
 		s.polls[id]++
+		if id == 1 && s.recoveredState != "" {
+			if s.polls[id] == 1 {
+				return result, errors.New("temporary disconnect")
+			}
+			result.State = s.recoveredState
+			if result.State == rollout.Confirmed || result.State == rollout.Awaiting {
+				result.Version = c.Target
+			}
+			return result, nil
+		}
 		if id == s.timeout {
 			return result, errors.New("host offline")
 		}
@@ -203,5 +215,45 @@ func TestRolloutSerializesMeshHosts(t *testing.T) {
 	if j.State != DockerUpdateJobDone || j.BatchSize != 1 || !j.Nodes[2].RequireEtcd ||
 		slices.Index(s.events, "start2") < slices.Index(s.events, "confirm3") {
 		t.Fatalf("mesh workers must be serialized: %+v %v", j, s.events)
+	}
+}
+
+func TestRolloutResumeAfterOriginalDeadline(t *testing.T) {
+	for _, state := range []string{rollout.Confirmed, rollout.Reverted, rollout.RollbackFailed, rollout.Failed, rollout.Awaiting} {
+		t.Run(state, func(t *testing.T) {
+			s := simulator()
+			s.recoveredState = state
+			start := s.Now()
+			when := start.Add(-10 * time.Minute).UnixMilli()
+			j := &DockerUpdateJob{
+				ID: "abcdef123456", State: DockerUpdateJobRunning, Phase: "canary", TargetVersion: "2.18.1", BatchSize: 2, StartedAt: when, UpdatedAt: when,
+				Nodes: []DockerUpdateJobNode{
+					{ID: 1, Enable: true, Status: DockerUpdateStepRestarting, TriggeredAt: when, VersionBefore: "2.18.0", RequireXray: true},
+					{ID: 2, Enable: true, Status: DockerUpdateStepPending, VersionBefore: "2.18.0"},
+				},
+			}
+			if err := s.Save(j); err != nil {
+				t.Fatal(err)
+			}
+			r := newDockerUpdateRunner(s, testTiming())
+			r.Resume()
+			done := waitJob(t, r)
+			if s.polls[1] < 2 || slices.Contains(s.events, "start1") || slices.Contains(s.events, "confirm1") {
+				t.Fatalf("reconciliation must only query the existing transaction: %v", s.events)
+			}
+			if state == rollout.Confirmed {
+				if done.State != DockerUpdateJobDone || done.Nodes[0].Status != DockerUpdateStepUpdated || !slices.Contains(s.events, "start2") {
+					t.Fatalf("confirmed canary did not unblock the next worker: %+v", done)
+				}
+			} else if done.State != DockerUpdateJobFailed || slices.Contains(s.events, "start2") {
+				t.Fatalf("unverified canary did not stop rollout: %+v", done)
+			}
+			if state == rollout.Reverted && !strings.Contains(done.Nodes[0].Message, "restored") {
+				t.Fatal("rollback result lost")
+			}
+			if s.Now().Sub(start) > 31*time.Second {
+				t.Fatal("resumed transaction got a fresh 9 minute deadline")
+			}
+		})
 	}
 }

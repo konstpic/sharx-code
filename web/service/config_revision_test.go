@@ -3,7 +3,10 @@ package service
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
+
+	"github.com/konstpic/sharx-code/v2/database"
 
 	"github.com/konstpic/sharx-code/v2/database/model"
 	"github.com/konstpic/sharx-code/v2/database/testdb"
@@ -117,5 +120,34 @@ func TestConfigRevisionWorkerSync(t *testing.T) {
 	}
 	if err := svc.pushWorkerConfig([]int{1, 98765}, false); err != nil {
 		t.Fatal("normal sync policy changed", err)
+	}
+}
+
+func TestConfigRevisionRepairsTableOnlyRestore(t *testing.T) {
+	db := testdb.New(t)
+	if err := db.Exec("DROP FUNCTION sharx_record_config_revision() CASCADE").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.NewMigrator(db).Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveTemplateAs(Actor{}, routeTestConfig); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveAssistantRouteAs(t.Context(), 1, routeTestStep(), Actor{Principal: &Principal{Username: "operator"}}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ListConfigRevisions(1, 0)
+	if err != nil || len(rows) != 1 || rows[0].Actor != "operator" {
+		t.Fatal("restore failed to repair revision actor", err)
+	}
+}
+
+func TestAssistantManualXrayRollback(t *testing.T) {
+	for lang, query := range map[string]string{"en": "How do I restore Xray history?", "ru": "Как восстановить Xray из истории?"} {
+		doc, err := assistantManual(lang, "diagnostics", query)
+		if err != nil || !strings.Contains(doc, "xray:update") {
+			t.Fatalf("%s restore guide missing: %v", lang, err)
+		}
 	}
 }

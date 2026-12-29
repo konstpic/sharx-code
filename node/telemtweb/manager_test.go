@@ -217,3 +217,48 @@ func TestManager_LoadAndApplyCache_NoCacheFileIsNoOp(t *testing.T) {
 		t.Fatalf("expected no routes, got %d", m.RunningCount())
 	}
 }
+
+func TestRunningCountRequiresBoundListener(t *testing.T) {
+	m := newTestManager(t)
+	defer m.Stop()
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	routes := []Vhost{{Domain: "test.example.com", Backend: "127.0.0.1:8080", FrontPort: occupied.Addr().(*net.TCPAddr).Port}}
+	if err := m.Apply(routes); err == nil {
+		t.Fatal("expected port conflict")
+	}
+	if len(m.Domains()) != 1 || m.RunningCount() != 0 {
+		t.Fatal("counted stored route despite bind failure")
+	}
+	if err := occupied.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Apply(routes); err != nil {
+		t.Fatal(err)
+	}
+	if m.RunningCount() != 1 {
+		t.Fatal("missing active route")
+	}
+	m.mu.Lock()
+	listener := m.listener
+	m.mu.Unlock()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for m.RunningCount() != 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if m.RunningCount() != 0 {
+		t.Fatal("unexpected listener exit did not clear route health")
+	}
+	if err := m.Apply(routes); err != nil {
+		t.Fatal(err)
+	}
+	if m.RunningCount() != 1 {
+		t.Fatal("listener could not be restored")
+	}
+}

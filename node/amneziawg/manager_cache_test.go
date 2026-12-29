@@ -3,6 +3,7 @@ package amneziawg
 import (
 	"crypto/sha256"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -63,5 +64,39 @@ func TestFailedConfigurationRetryDoesNotCommitReplaySnapshot(t *testing.T) {
 	}
 	if _, ok := m.ReplaySnapshotForRestart(); ok {
 		t.Fatal("cached an unapplied configuration")
+	}
+}
+
+func TestLiveCountRequiresConfiguredRunningAWG(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
+	m := NewManager()
+	st := &procState{cmd: cmd, done: make(chan struct{})}
+	m.running["a"] = st
+	if m.LiveCount() != 0 {
+		t.Fatal("unconfigured child reported healthy")
+	}
+	st.configured = true
+	if m.LiveCount() != 1 {
+		t.Fatal("missing configured child")
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	if m.LiveCount() != 0 {
+		t.Fatal("exited process counted before the output drain finished")
+	}
+	close(st.done)
+	if m.RunningCount() != 1 || m.LiveCount() != 0 {
+		t.Fatal("supervised tag counted as a live process")
 	}
 }

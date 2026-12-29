@@ -5,10 +5,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/konstpic/sharx-code/v2/node/amneziawg"
+	"github.com/konstpic/sharx-code/v2/node/telemt"
 	"github.com/konstpic/sharx-code/v2/util/rollout"
 )
 
@@ -60,6 +65,43 @@ func TestDockerRolloutChecksHealthImmediatelyBeforeCommit(t *testing.T) {
 			var actual rollout.Result
 			if called && (json.Unmarshal(w.Body.Bytes(), &actual) != nil || actual.State != rollout.Confirmed || actual.Version != result.Version || !actual.Xray) {
 				t.Fatal("missing confirmation or health evidence")
+			}
+		})
+	}
+}
+
+// Exercise the actual rollout sampler, including a failed replacement whose
+// supervisor still exists. The fixture uses disposable children and mock tools.
+func TestDockerRolloutSamplerRejectsExitedChild(t *testing.T) {
+	for _, kind := range []string{"telemt", "awg"} {
+		t.Run(kind, func(t *testing.T) {
+			s, _ := sidecarStatsFixture(t, kind)
+			before := s.rolloutHealth()
+			if before.Telemt+before.AWG != 1 {
+				t.Fatalf("expected one live child, got %+v", before)
+			}
+			minimum := rollout.Health{Telemt: before.Telemt, AWG: before.AWG}
+			failed := filepath.Join(t.TempDir(), "failed-child")
+			if err := os.WriteFile(failed, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if kind == "telemt" {
+				t.Setenv("TELEMT_BIN", failed)
+				err = s.telemtManager.Apply([]telemt.Payload{{Tag: "sample", Toml: "# new config"}})
+			} else {
+				t.Setenv("AMNEZIAWG_BIN", failed)
+				err = s.amneziawgManager.Apply([]amneziawg.Payload{{Tag: "sample", Iface: "fixture", Conf: "# new config"}})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(time.Second)
+			for minimum.SatisfiedBy(s.rolloutHealth()) {
+				if time.Now().After(deadline) {
+					t.Fatal("dead child satisfied the rollout baseline")
+				}
+				time.Sleep(time.Millisecond)
 			}
 		})
 	}

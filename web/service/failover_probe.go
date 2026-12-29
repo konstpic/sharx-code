@@ -57,7 +57,7 @@ type FailoverProbePatch struct {
 	Timeout     *string `json:"timeout"`
 }
 
-func (*SettingService) UpdateFailoverProbe(p FailoverProbePatch) error {
+func (s *SettingService) UpdateFailoverProbe(p FailoverProbePatch) error {
 	var rows []model.Setting
 	var values entity.AllSetting
 	for _, f := range []struct {
@@ -80,7 +80,9 @@ func (*SettingService) UpdateFailoverProbe(p FailoverProbePatch) error {
 	if err := validateFailoverProbeSettings(&values); err != nil {
 		return err
 	}
-	return database.GetDB().Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"value"})}).Create(&rows).Error
+	return s.withSettingsRevision(0, func(w *SettingService, _ *entity.AllSetting) error {
+		return w.db().Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"value"})}).Create(&rows).Error
+	})
 }
 
 // The URL is embedded in the client's subscription. The panel never fetches it.

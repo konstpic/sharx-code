@@ -23,5 +23,5 @@ func (a *SettingController) updateFailoverProbe(c *gin.Context) {
 		jsonMsg(c, "Invalid failover probe settings", errors.New("expected a JSON object with destination, interval or timeout"))
 		return
 	}
-	jsonMsg(c, "Failover probe settings", a.settingService.UpdateFailoverProbe(patch))
+	jsonMsg(c, "Failover probe settings", a.settingService.WithActor(actorOf(c)).UpdateFailoverProbe(patch))
 }
