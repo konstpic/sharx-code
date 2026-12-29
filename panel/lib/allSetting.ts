@@ -56,6 +56,9 @@ export type AllSetting = {
   subJsonMux: string;
   subJsonRules: string;
   subJsonFinalMask: string;
+  subJsonFailoverProbeDestination: string;
+  subJsonFailoverProbeInterval: string;
+  subJsonFailoverProbeTimeout: string;
   subHeaders: string;
   subProviderID: string;
   subProviderIDMethod: string;
@@ -180,6 +183,9 @@ export function normalizeAllSetting(raw: Record<string, unknown>): AllSetting {
     subJsonMux: toStr(raw.subJsonMux),
     subJsonRules: toStr(raw.subJsonRules),
     subJsonFinalMask: toStr(raw.subJsonFinalMask),
+    subJsonFailoverProbeDestination: toStr(raw.subJsonFailoverProbeDestination),
+    subJsonFailoverProbeInterval: toStr(raw.subJsonFailoverProbeInterval),
+    subJsonFailoverProbeTimeout: toStr(raw.subJsonFailoverProbeTimeout),
     subHeaders: toStr(raw.subHeaders, "{}"),
     subProviderID: toStr(raw.subProviderID),
     subProviderIDMethod: toStr(raw.subProviderIDMethod, "url"),
