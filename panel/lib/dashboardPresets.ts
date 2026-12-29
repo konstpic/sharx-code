@@ -14,7 +14,7 @@
  * Pure functions only, relative imports only.
  */
 import type { CustomPanel, DashboardBoard, DashboardLayout, TileSettings } from "./dashboardBuilder";
-import { metricPanel, type SetTile } from "./dashboardCatalog";
+import { MONITOR_ROWS, metricPanel, type SetTile } from "./dashboardCatalog";
 import {
   MAX_PANELS, atomPanel, classicPanelGrid, classicPanelSet, defaultPanelGrid, defaultPanelSet, placeBelow, resetToPreset, sanitizePanel, sanitizeTile,
   v271PanelGrid, v271PanelSet, type PanelSet, type TileBundle, type TileRect,
@@ -237,6 +237,7 @@ const def = (id: string, marker: DashboardPreset, tags: PresetTag[], build: (ctx
 const made = (id: string, rows: (ctx: PresetCtx) => PRow[], base?: TileStyle) => (ctx: PresetCtx) => rowsOf(`${PRESET_ID_PREFIX}${id}`, rows(ctx), ctx, base);
 
 const DEFS: Def[] = [
+  def("monitor", "monitor", ["monitoring", "network"], made("monitor", () => MONITOR_ROWS)),
   def("modern", "modern", ["monitoring"], () => fromSet(defaultPanelSet(), defaultPanelGrid())),
   def("classic26", "classic", ["classic"], () => fromSet(classicPanelSet(), classicPanelGrid())),
   def("v271", "v271", ["classic"], () => fromSet(v271PanelSet(), v271PanelGrid())),

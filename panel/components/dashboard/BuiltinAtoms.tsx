@@ -23,6 +23,7 @@ import { ResourceTileChart } from "@/components/dashboard/ResourceTileChart";
 import { AtomFrame, FitText, TileHeader, useRoom } from "@/components/dashboard/AtomParts";
 import { SegmentBar } from "@/components/dashboard/viz";
 import { useElementBox, useTileBox } from "@/components/dashboard/useTileBox";
+import { MonitorTile } from "../monitor/MonitorTile";
 import type { CustomPanel, TileSettings } from "@/lib/dashboardBuilder";
 import type { DashboardMetric } from "@/lib/dashboardMetrics";
 import { atomDef } from "@/lib/dashboardLayout";
@@ -461,11 +462,12 @@ export function MetricContent({ panel, settings, env, preview = false }: { panel
 }
 
 /** Purpose-built tiles (everything that is not a metric look). Returns the content, the caller wraps it in a tile. */
-export function WidgetContent({ widget, env }: { widget: string; env: AtomEnv }) {
+export function WidgetContent({ widget, env, settings }: { widget: string; env: AtomEnv; settings?:TileSettings }) {
   const { t } = useTranslation();
   const def = atomDef(widget);
   const { st } = env;
   if (!def) return null;
+  if (def.group === "monitor") return <MonitorTile widget={widget} settings={settings} />;
   if (def.group === "classic") return <ClassicWidget widget={widget} env={env} />;
   if (def.group === "v271") return <V271Widget widget={widget} env={env} />;
   const Icon = atomIcon(def.icon);

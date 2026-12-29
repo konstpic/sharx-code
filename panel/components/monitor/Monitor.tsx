@@ -1,12 +1,11 @@
 "use client";
-import { useState, useRef } from "react";
+import { useState, useRef, type ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowDownUp,
   Clock3,
   Cpu,
   HardDrive,
-  LayoutGrid,
   MemoryStick,
   Pause,
   Play,
@@ -14,7 +13,8 @@ import {
   Timer,
   Users,
 } from "lucide-react";
-import { Spinner } from "@/components/ui";
+import { MonitorTiles, useMonitorAppearance } from "./MonitorTile";
+import { Spinner, Modal } from "@/components/ui";
 import {
   display,
   periods,
@@ -39,10 +39,26 @@ const fire = "var(--mon-fire)",
 type Props = {
   ru: boolean;
   title: string;
-  switching: boolean;
-  onBoards: () => void;
+  home: boolean;
+  enabled: boolean;
+  editing: boolean;
+  actions: ReactNode;
+  children: ReactNode;
 };
-export function Monitor({ ru, title, switching, onBoards }: Props) {
+function HostFallback({ children, unavailable }: { children: ReactNode; unavailable: ReactNode }) {
+  // Do not attach a custom network label to a different host metric.
+  return useMonitorAppearance()?.title ? unavailable : children;
+}
+
+export function Monitor({
+  ru,
+  title,
+  home,
+  enabled: hasTiles,
+  editing,
+  actions,
+  children,
+}: Props) {
   const tr = (r: string, en: string) => (ru ? r : en);
   const [paused, pause] = useState(false);
   const [expanded, expand] = useState(false);
@@ -60,7 +76,7 @@ export function Monitor({ ru, title, switching, onBoards }: Props) {
     partial,
     historyFailed,
     at,
-  } = useMonitor(hours, nodeId, paused);
+  } = useMonitor(hours, nodeId, paused, hasTiles || editing);
   const nodes = (snapshot?.nodes ?? []).map((n) => ({
     ...n,
     upRate: history?.nodeRates?.[n.id]?.upRate ?? null,
@@ -112,6 +128,7 @@ export function Monitor({ ru, title, switching, onBoards }: Props) {
       : tr("Нет данных", "No data");
   }
   function open(id: number | null) {
+    if (editing) return;
     select(id);
     expand(false);
     requestAnimationFrame(() => {
@@ -119,9 +136,10 @@ export function Monitor({ ru, title, switching, onBoards }: Props) {
       top.current?.scrollIntoView({ block: "start" });
     });
   }
-  return (
-    <div className={s.root}>
-      <div className={s.header}>
+  if (!hasTiles && !editing && !home) return <>{children}</>;
+  const header = (
+    <div className={s.header}>
+      {(selected || home) && (
         <div className={s.title}>
           {selected && (
             <button
@@ -155,309 +173,372 @@ export function Monitor({ ru, title, switching, onBoards }: Props) {
             </p>
           </div>
         </div>
-        <div className={s.controls}>
-          <button
-            className={s.live}
-            data-paused={paused || failed}
-            aria-pressed={paused}
-            onClick={() => pause(!paused)}
-            title={tr("Автообновление", "Auto-refresh")}
-          >
-            {paused ? (
-              <>
-                <Play size={13} />
-                {tr("Продолжить", "Resume")}
-              </>
-            ) : (
-              <>
-                {tr("Обновление · 10 с", "Refresh · 10 s")}
-                <Pause size={13} />
-              </>
+      )}
+      <div className={s.controls}>
+        {(hasTiles || selected) && (
+          <>
+            <button
+              className={s.live}
+              data-paused={paused || failed}
+              aria-pressed={paused}
+              onClick={() => pause(!paused)}
+              title={tr("Автообновление", "Auto-refresh")}
+            >
+              {paused ? (
+                <>
+                  <Play size={13} />
+                  {tr("Продолжить", "Resume")}
+                </>
+              ) : (
+                <>
+                  {tr("Обновление · 10 с", "Refresh · 10 s")}
+                  <Pause size={13} />
+                </>
+              )}
+            </button>
+            {multi && (
+              <div className={s.periods}>
+                {periods.map((h) => (
+                  <button
+                    key={h}
+                    aria-pressed={hours === h}
+                    onClick={() => period(h)}
+                  >
+                    {periodLabel(h, ru)}
+                  </button>
+                ))}
+              </div>
             )}
-          </button>
-          {multi && (
-            <div className={s.periods}>
-              {periods.map((h) => (
-                <button
-                  key={h}
-                  aria-pressed={hours === h}
-                  onClick={() => period(h)}
-                >
-                  {periodLabel(h, ru)}
-                </button>
-              ))}
-            </div>
-          )}
-          <button disabled={switching} className={s.button} onClick={onBoards}>
-            <LayoutGrid size={15} />
-            {tr("Мои дашборды", "My dashboards")}
-          </button>
-        </div>
+          </>
+        )}
+        {!selected && actions}
       </div>
-      {failed ? (
+    </div>
+  );
+  const nodeCount = (
+    <Kpi
+      icon={Server}
+      name={tr("Ноды в сети", "Nodes online")}
+      value={String(online.length)}
+      unit={"/ " + enabled.length}
+      series={p.map((n) => n.onlineNodes)}
+      color={green}
+      detail={
+        <span
+          className={s.state}
+          data-state={
+            !enabled.length
+              ? "unknown"
+              : enabled.length === online.length
+                ? "online"
+                : "warning"
+          }
+        >
+          {!enabled.length
+            ? tr("Нет активных нод", "No enabled nodes")
+            : enabled.length === online.length
+              ? tr("Все доступны", "All available")
+              : tr("Недоступно · ", "Unavailable · ") +
+                (enabled.length - online.length)}
+        </span>
+      }
+    />
+  );
+  const onlineCount = (
+    <Kpi
+      icon={Users}
+      name={clients}
+      value={display(snapshot?.nodesAgg?.uniqueOnlineClients, ru)}
+      detail={tr("Уникальные", "Distinct clients")}
+      series={p.map((n) => n.onlineClients)}
+      color={ice}
+    />
+  );
+  const bytesCard = (
+    <Kpi
+      icon={ArrowDownUp}
+      name={tr("Трафик за ", "Traffic · ") + label}
+      value={bytes}
+      unit={unit}
+      detail={coverage}
+      series={traffic.total}
+    />
+  );
+  const processor = (
+    <Kpi
+      icon={Cpu}
+      name={cpu}
+      value={display(current?.cpu, ru, 1)}
+      unit="%"
+      detail={
+        node
+          ? tr("Текущая нагрузка", "Current load")
+          : "CPU · " + display(status?.cpuCores, ru)
+      }
+      series={series("cpu")}
+    />
+  );
+  const ram = (
+    <Kpi
+      icon={MemoryStick}
+      name={mem}
+      value={display(current?.mem, ru, 1)}
+      unit="%"
+      detail={
+        node
+          ? capacity(current ? node.memUsed : null, node.memTotal)
+          : capacity(status?.mem.current, status?.mem.total)
+      }
+      series={series("mem")}
+      color={ice}
+    />
+  );
+  const storage = (
+    <Kpi
+      icon={HardDrive}
+      name={disk}
+      value={display(current?.disk, ru, 1)}
+      unit="%"
+      detail={
+        node
+          ? capacity(current ? node.diskUsed : null, node.diskTotal)
+          : capacity(status?.disk.current, status?.disk.total)
+      }
+      series={series("disk")}
+      color={green}
+    />
+  );
+  const localClients = (
+    <Kpi
+      icon={Users}
+      name={clients}
+      value={display(last?.online, ru)}
+      series={session.map((n) => n.online)}
+      color={amber}
+      detail={tr("Уникальные", "Distinct clients")}
+    />
+  );
+  const bandwidth = (
+    <Traffic
+      ru={ru}
+      period={label}
+      times={times}
+      up={multi ? traffic.up : session.map((n) => n.up)}
+      down={multi ? traffic.down : session.map((n) => n.down)}
+      upRate={(multi ? history?.upRate : last?.up) ?? null}
+      downRate={(multi ? history?.downRate : last?.down) ?? null}
+      info={
+        multi
+          ? tr(
+              "Скорость за последнюю полную минуту",
+              "Rate in the last full minute",
+            ) +
+            (history
+              ? " · " +
+                tr("Шаг ", "Interval ") +
+                display(history.bucketSeconds / 60, ru) +
+                tr(" мин", " min")
+              : "")
+          : tr("Сетевые интерфейсы сервера", "Panel network interfaces")
+      }
+    />
+  );
+  const rack = (full: boolean) => (
+    <RackTopology
+      ru={ru}
+      nodes={nodes}
+      pools={pools}
+      balancers={snapshot?.balancers ?? []}
+      paused={paused}
+      onNode={open}
+      expanded={full}
+      onExpand={() => expand(!full)}
+    />
+  );
+  const system = (
+    <section className={s.chart}>
+      <div className={s.head}>
+        <h2>{tr("Система", "System")}</h2>
+        <Server size={18} />
+      </div>
+      <dl className={s.facts}>
+        {[
+          ["SharX", status?.panelVersion],
+          ["Xray", status?.xray.state],
+          ["TCP", status?.tcpCount],
+          ["UDP", status?.udpCount],
+          [
+            tr("Время работы", "Uptime"),
+            display((status?.uptime ?? 0) / 3600, ru, 1) + tr(" ч", " h"),
+          ],
+        ].map(([k, v]) => (
+          <div key={k}>
+            <dt>{k}</dt>
+            <dd>{v ?? "—"}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+  const servers = (
+    <NodeList nodes={nodes} history={history} ru={ru} open={open} />
+  );
+  function detail(key: "cpu" | "mem" | "disk" | "latencyMs") {
+    const latency = key === "latencyMs";
+    return (
+      <Chart
+        key={key}
+        ru={ru}
+        mini
+        period={label}
+        times={times}
+        percent={!latency}
+        title={
+          {
+            cpu,
+            mem,
+            disk,
+            latencyMs: tr("Задержка", "Latency"),
+          }[key]
+        }
+        unit={latency ? ms : "%"}
+        lines={[
+          {
+            label: {
+              cpu: "CPU",
+              mem: "RAM",
+              disk,
+              latencyMs: "RTT · p95",
+            }[key],
+            values: latency ? p.map((n) => n.latencyMs) : series(key),
+            current: latency
+              ? (history?.latencyP95Ms ?? null)
+              : network
+                ? (snapshot?.nodesAgg?.[key]?.avg ?? null)
+                : (current?.[key] ?? null),
+            color: latency
+              ? amber
+              : key === "cpu"
+                ? fire
+                : key === "mem"
+                  ? ice
+                  : green,
+          },
+        ]}
+      />
+    );
+  }
+  const localCharts = (
+    <div className={s.details}>
+      {detail("cpu")}
+      {detail("mem")}
+      {detail("disk")}
+    </div>
+  );
+  // Only the adaptive preset substitutes host resources. A network-only
+  // widget added to another board must never display unrelated measurements.
+  const unavailable = (
+    <div className={s.empty}>
+      {tr("Нужен доступ к нодам", "Requires node access")}
+    </div>
+  );
+  const fallback = (host: ReactNode) =>
+    home ? <HostFallback unavailable={unavailable}>{host}</HostFallback> : unavailable;
+  const tiles: Record<string, ReactNode> = {
+    monitor_nodes: network ? nodeCount : fallback(processor),
+    monitor_clients: network ? onlineCount : localClients,
+    monitor_traffic: network ? bytesCard : fallback(storage),
+    monitor_latency: network ? p95 : fallback(ram),
+    monitor_bandwidth: bandwidth,
+    monitor_topology: network ? rack(false) : fallback(system),
+    monitor_servers: network ? servers : fallback(localCharts),
+    monitor_cpu: detail("cpu"),
+    monitor_ram: detail("mem"),
+    monitor_disk: detail("disk"),
+  };
+  if (loading || failed)
+    for (const key of Object.keys(tiles))
+      tiles[key] = (
+        <div className={s.empty}>
+          {failed ? tr("Нет данных", "No data") : <Spinner />}
+        </div>
+      );
+  return (
+    <div className={s.root}>
+      {(home || selected || hasTiles) && header}
+      {failed && hasTiles && (
         <p className={s.notice} role="alert">
           {tr(
             "Не удалось обновить показатели. Проверьте соединение и права доступа.",
             "Unable to load metrics. Check your connection and permissions.",
           )}
         </p>
-      ) : loading ? (
-        <div className={s.empty}>
-          <Spinner />
-        </div>
-      ) : selected && !node ? (
-        <p className={s.notice}>
-          {tr("Нода больше недоступна", "Node is no longer available")}
-        </p>
-      ) : (
-        <>
-          {partial && (
-            <p className={s.notice} role="status">
-              {historyFailed
-                ? tr(
-                    "История временно недоступна",
-                    "History temporarily unavailable",
-                  )
-                : tr(
-                    "Связи балансировщиков временно недоступны",
-                    "Balancer links temporarily unavailable",
-                  )}
-            </p>
-          )}
-          <div className={s.cards}>
-            {network ? (
-              <>
-                <Kpi
-                  icon={Server}
-                  name={tr("Ноды в сети", "Nodes online")}
-                  value={String(online.length)}
-                  unit={"/ " + enabled.length}
-                  series={p.map((n) => n.onlineNodes)}
-                  color={green}
-                  detail={
-                    <span
-                      className={s.state}
-                      data-state={
-                        !enabled.length
-                          ? "unknown"
-                          : enabled.length === online.length
-                            ? "online"
-                            : "warning"
-                      }
-                    >
-                      {!enabled.length
-                        ? tr("Нет активных нод", "No enabled nodes")
-                        : enabled.length === online.length
-                          ? tr("Все доступны", "All available")
-                          : tr("Недоступно · ", "Unavailable · ") +
-                            (enabled.length - online.length)}
-                    </span>
-                  }
-                />
-                <Kpi
-                  icon={Users}
-                  name={clients}
-                  value={display(snapshot?.nodesAgg?.uniqueOnlineClients, ru)}
-                  detail={tr("Уникальные", "Distinct clients")}
-                  series={p.map((n) => n.onlineClients)}
-                  color={ice}
-                />
-                <Kpi
-                  icon={ArrowDownUp}
-                  name={tr("Трафик за ", "Traffic · ") + label}
-                  value={bytes}
-                  unit={unit}
-                  detail={coverage}
-                  series={traffic.total}
-                />
-                {p95}
-              </>
-            ) : (
-              <>
-                <Kpi
-                  icon={Cpu}
-                  name={cpu}
-                  value={display(current?.cpu, ru, 1)}
-                  unit="%"
-                  detail={
-                    node
-                      ? tr("Текущая нагрузка", "Current load")
-                      : "CPU · " + display(status?.cpuCores, ru)
-                  }
-                  series={series("cpu")}
-                />
-                <Kpi
-                  icon={MemoryStick}
-                  name={mem}
-                  value={display(current?.mem, ru, 1)}
-                  unit="%"
-                  detail={
-                    node
-                      ? capacity(current ? node.memUsed : null, node.memTotal)
-                      : capacity(status?.mem.current, status?.mem.total)
-                  }
-                  series={series("mem")}
-                  color={ice}
-                />
-                <Kpi
-                  icon={HardDrive}
-                  name={disk}
-                  value={display(current?.disk, ru, 1)}
-                  unit="%"
-                  detail={
-                    node
-                      ? capacity(current ? node.diskUsed : null, node.diskTotal)
-                      : capacity(status?.disk.current, status?.disk.total)
-                  }
-                  series={series("disk")}
-                  color={green}
-                />
-                {node ? (
-                  p95
-                ) : (
-                  <Kpi
-                    icon={Users}
-                    name={clients}
-                    value={display(last?.online, ru)}
-                    series={session.map((n) => n.online)}
-                    color={amber}
-                    detail={tr("Уникальные", "Distinct clients")}
-                  />
-                )}
-              </>
-            )}
-          </div>
-          <div className={expanded && network ? s.enlarged : s.middle}>
-            <Traffic
-              ru={ru}
-              period={label}
-              times={times}
-              up={multi ? traffic.up : session.map((n) => n.up)}
-              down={multi ? traffic.down : session.map((n) => n.down)}
-              upRate={(multi ? history?.upRate : last?.up) ?? null}
-              downRate={(multi ? history?.downRate : last?.down) ?? null}
-              info={
-                multi
-                  ? tr(
-                      "Скорость за последнюю полную минуту",
-                      "Rate in the last full minute",
-                    ) +
-                    (history
-                      ? " · " +
-                        tr("Шаг ", "Interval ") +
-                        display(history.bucketSeconds / 60, ru) +
-                        tr(" мин", " min")
-                      : "")
-                  : tr("Сетевые интерфейсы сервера", "Panel network interfaces")
-              }
-            />
-            {node ? (
-              <ServerDetail node={node} ru={ru} paused={paused} />
-            ) : network ? (
-              <RackTopology
-                ru={ru}
-                nodes={nodes}
-                pools={pools}
-                balancers={snapshot?.balancers ?? []}
-                paused={paused}
-                onNode={open}
-                expanded={expanded}
-                onExpand={() => expand(!expanded)}
-              />
-            ) : (
-              <section className={s.chart}>
-                <div className={s.head}>
-                  <h2>{tr("Система", "System")}</h2>
-                  <Server size={18} />
-                </div>
-                <dl className={s.facts}>
-                  {[
-                    ["SharX", status?.panelVersion],
-                    ["Xray", status?.xray.state],
-                    ["TCP", status?.tcpCount],
-                    ["UDP", status?.udpCount],
-                    [
-                      tr("Время работы", "Uptime"),
-                      display((status?.uptime ?? 0) / 3600, ru, 1) +
-                        tr(" ч", " h"),
-                    ],
-                  ].map(([k, v]) => (
-                    <div key={k}>
-                      <dt>{k}</dt>
-                      <dd>{v ?? "—"}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </section>
-            )}
-          </div>
-          {network ? (
-            <NodeList nodes={nodes} history={history} ru={ru} open={open} />
-          ) : (
-            <div className={s.details}>
-              {(["cpu", "mem", node ? "latencyMs" : "disk"] as const).map(
-                (key) => {
-                  const latency = key === "latencyMs";
-                  return (
-                    <Chart
-                      key={key}
-                      ru={ru}
-                      mini
-                      period={label}
-                      times={times}
-                      percent={!latency}
-                      title={
-                        {
-                          cpu,
-                          mem,
-                          disk,
-                          latencyMs: tr("Задержка", "Latency"),
-                        }[key]
-                      }
-                      unit={latency ? ms : "%"}
-                      lines={[
-                        {
-                          label: {
-                            cpu: "CPU",
-                            mem: "RAM",
-                            disk,
-                            latencyMs: "RTT · p95",
-                          }[key],
-                          values: latency
-                            ? p.map((n) => n.latencyMs)
-                            : series(key),
-                          current: latency
-                            ? (history?.latencyP95Ms ?? null)
-                            : (current?.[key] ?? null),
-                          color: latency
-                            ? amber
-                            : key === "cpu"
-                              ? fire
-                              : key === "mem"
-                                ? ice
-                                : green,
-                        },
-                      ]}
-                    />
-                  );
-                },
+      )}
+      {hasTiles && partial && (
+        <p className={s.notice} role="status">
+          {historyFailed
+            ? tr(
+                "История временно недоступна",
+                "History temporarily unavailable",
+              )
+            : tr(
+                "Связи балансировщиков временно недоступны",
+                "Balancer links temporarily unavailable",
               )}
+        </p>
+      )}
+      {selected ? (
+        node ? (
+          <>
+            <div className={s.cards}>
+              {processor}
+              {ram}
+              {storage}
+              {p95}
             </div>
-          )}
-          <div className={s.footer}>
-            <Clock3 size={13} />
-            {title} ·{" "}
-            {at ? new Date(at).toLocaleTimeString(ru ? "ru-RU" : "en-GB") : "—"}
-            <span>
-              {multi
-                ? tr(
-                    "Пропуски на графиках означают отсутствие замеров",
-                    "Gaps indicate missing samples",
-                  )
-                : tr("Последние 360 замеров", "Last 360 samples")}
-            </span>
-          </div>
-        </>
+            <div className={s.middle}>
+              {bandwidth}
+              <ServerDetail node={node} ru={ru} paused={paused} />
+            </div>
+            <div className={s.details}>
+              {detail("cpu")}
+              {detail("mem")}
+              {detail("latencyMs")}
+            </div>
+          </>
+        ) : (
+          <p className={s.notice}>
+            {tr("Нода больше недоступна", "Node is no longer available")}
+          </p>
+        )
+      ) : (
+        <MonitorTiles.Provider value={tiles}>{children}</MonitorTiles.Provider>
+      )}
+      {hasTiles && (
+        <div className={s.footer}>
+          <Clock3 size={13} />
+          {title} ·{" "}
+          {at ? new Date(at).toLocaleTimeString(ru ? "ru-RU" : "en-GB") : "—"}
+          <span>
+            {multi
+              ? tr(
+                  "Пропуски на графиках означают отсутствие замеров",
+                  "Gaps indicate missing samples",
+                )
+              : tr("Последние 360 замеров", "Last 360 samples")}
+          </span>
+        </div>
+      )}
+      {expanded && network && (
+        <Modal
+          open
+          onClose={() => expand(false)}
+          width={1050}
+          title={tr("Топология сети", "Network topology")}
+          assistantManual
+        >
+          <div className={s.root}>{rack(true)}</div>
+        </Modal>
       )}
     </div>
   );

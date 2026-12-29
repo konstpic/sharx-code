@@ -50,15 +50,20 @@ export function useMonitor(
   hours: Period,
   nodeId: number | null,
   paused: boolean,
+  enabled: boolean,
 ) {
   const canNodes = useCan("nodes:read"),
     canBalance = useCan("balancers:read");
   const mode = useSample<{ multiNodeMode: boolean }>(
-    canNodes ? "setting/deploymentMode" : "",
+    enabled && canNodes ? "setting/deploymentMode" : "",
     paused,
     60000,
   );
-  const multi = canNodes ? mode.data?.multiNodeMode : false;
+  const multi = !enabled
+    ? undefined
+    : canNodes
+      ? mode.data?.multiNodeMode
+      : false;
   const metrics = useSample<Snapshot>(
     multi ? "api/server/dashboardMetrics" : "",
     paused,

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -21,6 +23,7 @@ import (
 	"github.com/konstpic/sharx-code/v2/xray"
 
 	"github.com/mymmrac/telego"
+	"github.com/mymmrac/telego/telegoapi"
 	th "github.com/mymmrac/telego/telegohandler"
 	tu "github.com/mymmrac/telego/telegoutil"
 	"github.com/valyala/fasthttp"
@@ -476,11 +479,35 @@ func (t *Tgbot) sendMsgToTgbot(ctx context.Context, chatId int64, msg string, re
 		}
 		if _, err := sender.SendMessage(ctx, &params); err != nil {
 			// Telegram request errors may contain the token-bearing URL.
-			logger.Warning("Telegram message delivery failed")
+			logger.Warningf("Telegram message delivery failed (%s)", telegramFailureReason(err))
 		}
 		if n < len(allMessages)-1 {
 			time.Sleep(100 * time.Millisecond)
 		}
+	}
+}
+
+// Do not log request URLs, response text or chat identifiers.
+func telegramFailureReason(err error) string {
+	var apiErr *telegoapi.Error
+	var netErr net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, fasthttp.ErrTimeout):
+		return "timeout"
+	case errors.As(err, &apiErr) && apiErr != nil:
+		if code := apiErr.ErrorCode; code >= 400 && code <= 599 {
+			return fmt.Sprintf("API %d", code)
+		}
+		return "API"
+	case errors.As(err, &netErr):
+		if netErr.Timeout() {
+			return "timeout"
+		}
+		return "network"
+	default:
+		return "unknown"
 	}
 }
 

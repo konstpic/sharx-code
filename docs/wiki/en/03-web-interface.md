@@ -36,7 +36,7 @@ The sign-in screen greets you in the panel language. Use the language selector i
 
 | Item | Route | Description |
 |------|-------|-------------|
-| **Overview** | `/panel/` | Monitoring or personal dashboards |
+| **Overview** | `/panel/` | Personal dashboards and monitoring widgets |
 | **Inbounds** | `/panel/inbounds/` | Inbound management |
 | **Nodes** * | `/panel/nodes/` | Worker servers (Multi-Node only) |
 | ↳ Management | `/panel/nodes/` | Node list and creation |
@@ -59,14 +59,25 @@ The sign-in screen greets you in the panel language. Use the language selector i
 
 ## Dashboard
 
-Open **Overview** with `dashboard:read`. The first time you open it, choose **Use monitoring** or **Keep my layout**. The panel saves each user's choice separately. Both options preserve your layouts, widgets and settings.
+Open **Overview** with `dashboard:read`. The first time you open it, choose **Use monitoring** to open a dashboard based on the **Network overview** preset or **Keep my layout** to stay on the current board. The panel saves each user's choice separately. Both options preserve existing boards and their settings.
 
-- **My dashboards** returns to the builder and sets it as your home page.
-- **Monitoring** in the builder switches back to the overview and saves that choice. Finish editing and save your layout first.
+- Switch boards using the tabs. If you have more than six boards, select one from the list.
+- On a **Network overview** board, **My dashboards** opens the first board that uses a different preset or no preset, if there is one.
+- On a regular board, select **Monitoring** to open your existing **Network overview** with all your edits or create one. If all 12 slots are full, free up a slot before adding a new board. The panel never deletes a board automatically.
+
+On the first save in 2.18.0, the panel creates a personal copy of your dashboards. From then on, edits in an older tab or after downgrading to 2.17.9 stay in the older version. Returning to 2.18.0 opens the new copy.
+
+### Customizing a dashboard
+
+Select **Network overview** under **Presets**. The 12-column grid contains seven tiles. The top row shows node availability, online clients, traffic volume and API latency. Below it are a bandwidth chart, a network diagram and a server table.
+
+Select **Customize dashboard**. Under **Tile catalog → Monitoring**, you'll find ten widgets, including all seven preset tiles plus separate CPU, memory and disk usage charts. Add individual tiles to any board or insert the ready-made set. Metric charts also support **Smooth line** and **Smooth area**.
+
+Drag the tiles into place and resize them. The panel saves each tile's position and size automatically. Wait for **Saved**, then select **Done**.
 
 ### Network monitoring
 
-In Multi-Node mode, users with `nodes:read` see **Network overview**. The summary shows available nodes, distinct online clients, traffic volume and API latency. A client on several nodes counts once in the network total. Balancer links require `balancers:read`.
+In Multi-Node mode, users with `nodes:read` see network-wide metrics. A client on several nodes counts once in the network total. Balancer links require `balancers:read`.
 
 Select a node in the diagram or table to see its traffic, CPU, memory, disk usage and latency. The arrow beside the title returns to the network overview. Both views have a period selector that defaults to 24 hours.
 
@@ -77,7 +88,7 @@ Select a node in the diagram or table to see its traffic, CPU, memory, disk usag
 | 24 hours | 10 minutes |
 | 7 days | 1 hour |
 
-The dashboard requests current metrics every 10 seconds, balancer links every 30 seconds and history once a minute. Select **Refresh · 10 s** to pause automatic updates on this screen. Select **Resume** to restart them. Choosing another node or period while paused loads the requested data once. The panel continues polling nodes in the background.
+The dashboard requests current metrics every 10 seconds, balancer links every 30 seconds and history once a minute. Select **Refresh · 10 s** to pause updates for monitoring tiles only. Other widgets on the same board continue to refresh. Select **Resume** to restart them. Choosing another node or period while paused loads the requested data once. The panel continues polling nodes in the background.
 
 ### Reading the metrics
 

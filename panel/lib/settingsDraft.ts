@@ -8,6 +8,8 @@ export type SettingsDraft = {
   conflicts: Field[];
   // Explicit choices since this save began supersede its submitted values.
   accepted?: Field[];
+  // A successful POST survives cancelled, failed and superseded reads.
+  acknowledged?: Partial<AllSetting>;
 };
 
 export function settingsUpdateQuery(revision?: number) {
@@ -15,7 +17,15 @@ export function settingsUpdateQuery(revision?: number) {
 }
 
 export function startSettingsSubmission(draft: SettingsDraft | null) {
-  return draft?.accepted?.length ? { ...draft, accepted: undefined } : draft;
+  if (!draft?.accepted?.length) return draft;
+  const acknowledged = draft.acknowledged && { ...draft.acknowledged };
+  if (acknowledged) for (const key of draft.accepted) delete acknowledged[key];
+  return { ...draft, accepted: undefined, acknowledged };
+}
+
+export function acknowledgeSettingsSubmission(draft: SettingsDraft, submitted: Partial<AllSetting>): SettingsDraft {
+  // A generated path only supersedes its own field if the last read failed.
+  return { ...draft, acknowledged: { ...draft.acknowledged, ...submitted } };
 }
 
 // Form fields are scalar. Carry local edits across background refreshes, but
@@ -24,7 +34,7 @@ export function mergeSettingsDraft(
   prior: SettingsDraft | null,
   baseline: AllSetting,
   revision?: number,
-  submitted?: Partial<AllSetting>,
+  submitted: Partial<AllSetting> | undefined = prior?.acknowledged,
 ): SettingsDraft {
   if (!prior) return { baseline, form: baseline, revision, conflicts: [] };
   if (prior.revision != null && revision != null && revision < prior.revision) return prior;

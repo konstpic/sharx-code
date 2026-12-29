@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { normalizeAllSetting } from "./allSetting";
 import {
   acceptServerChanges,
+  acknowledgeSettingsSubmission,
   editSettingsDraft,
   mergeSettingsDraft,
   resetSettingsDraft,
@@ -128,4 +129,47 @@ it("reset accepts the conflicting refresh and still reverts unrelated pending ed
   const result = mergeSettingsDraft(reset, { ...edited.form, pageSize: 30 }, 2, edited.form);
   expect(result.form).toEqual({ ...base, pageSize: 30 });
   expect(result.conflicts).toEqual([]);
+});
+
+it("uses the successful POST when an assistant refresh aborts the save reload", () => {
+  const typed = editSettingsDraft(edited, "pageSize", 45);
+  const pending = acknowledgeSettingsSubmission(typed, edited.form);
+  // The cancelled request never merges. The assistant read has no submitted argument.
+  const next = mergeSettingsDraft(pending, { ...edited.form, webPort: 8080 }, 1);
+  expect(next.baseline.pageSize).toBe(50);
+  expect(next.form).toMatchObject({ pageSize: 45, webPort: 8080 });
+  expect(next.conflicts).toEqual([]);
+  expect(next.acknowledged).toBeUndefined();
+});
+
+it("keeps the acknowledgement across stale reads but still detects a concurrent write", () => {
+  const typed = editSettingsDraft({ ...edited, revision: 3 }, "pageSize", 45);
+  const pending = acknowledgeSettingsSubmission(typed, edited.form);
+  const stale = mergeSettingsDraft(pending, base, 2);
+  expect(stale).toBe(pending);
+  const conflict = mergeSettingsDraft(stale, { ...edited.form, pageSize: 30 }, 5);
+  expect(conflict.form.pageSize).toBe(45);
+  expect(conflict.conflicts).toEqual(["pageSize"]);
+  expect(conflict.acknowledged).toBeUndefined();
+  expect(mergeSettingsDraft(conflict, conflict.baseline, 5).conflicts).toEqual(["pageSize"]);
+});
+
+it("merges a generated path after a failed reload without dropping an edit back to the old value", () => {
+  const pending = acknowledgeSettingsSubmission(edited, edited.form);
+  const reverted = editSettingsDraft(pending, "pageSize", base.pageSize);
+  const generated = acknowledgeSettingsSubmission(reverted, { subPath: reverted.form.subPath });
+  const result = mergeSettingsDraft(generated, { ...edited.form, subPath: "/generated/" }, 2);
+  expect(result.form).toMatchObject({ pageSize: 10, subPath: "/generated/" });
+  expect(result.conflicts).toEqual([]);
+});
+
+it("does not revive accepted fields when a second save starts before the first reload succeeds", () => {
+  const conflict = mergeSettingsDraft(edited, { ...base, pageSize: 20 }, 1);
+  const pending = acknowledgeSettingsSubmission(conflict, edited.form);
+  const accepted = acceptServerChanges(pending);
+  const next = startSettingsSubmission(accepted);
+  const refreshed = mergeSettingsDraft(next, { ...edited.form, pageSize: 30 }, 2);
+  expect(refreshed.form.pageSize).toBe(30);
+  expect(refreshed.conflicts).toEqual([]);
+  expect(pending.acknowledged?.pageSize).toBe(50);
 });

@@ -90,6 +90,17 @@ export const ATOMS: readonly AtomDef[] = [
   a("telemt_dc", "Radio", "#a78bfa", "telemt", "widget", 12, 12),
   a("telemt_dc_summary", "Radio", "#a78bfa", "telemt", "stat", 4, 4, { extra: true }),
   a("telemt_dc_dots", "Radio", "#a78bfa", "telemt", "widget", 6, 4, { extra: true }),
+  // Independent, theme-aware monitoring tiles. Their data comes from the shared monitor.
+  a("monitor_nodes", "Server", "var(--accent)", "monitor", "widget", 3, 3, { extra: true }),
+  a("monitor_clients", "Users", "var(--accent)", "monitor", "widget", 3, 3, { extra: true }),
+  a("monitor_traffic", "ArrowLeftRight", "var(--accent)", "monitor", "widget", 3, 3, { extra: true }),
+  a("monitor_latency", "Clock", "var(--accent)", "monitor", "widget", 3, 3, { extra: true }),
+  a("monitor_bandwidth", "Activity", "var(--accent)", "monitor", "widget", 7, 9, { extra: true }),
+  a("monitor_topology", "Network", "var(--accent)", "monitor", "widget", 5, 9, { extra: true }),
+  a("monitor_servers", "Layers", "var(--accent)", "monitor", "widget", 12, 10, { extra: true }),
+  a("monitor_cpu", "Cpu", "var(--accent)", "monitor", "widget", 4, 7, { extra: true }),
+  a("monitor_ram", "MemoryStick", "var(--accent)", "monitor", "widget", 4, 7, { extra: true }),
+  a("monitor_disk", "HardDrive", "var(--accent)", "monitor", "widget", 4, 7, { extra: true }),
   // The v2.6 dashboard cards, one tile each (group "classic", see components/dashboard/classic). Sizes fit the content at 1600 px.
   a("classic_resources", "Activity", "#38bdf8", "classic", "widget", 12, 11, { extra: true, phoneRows: 12 }),
   a("classic_logs", "History", "#38bdf8", "classic", "widget", 3, 6, { extra: true, phoneRows: 4 }),

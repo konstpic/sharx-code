@@ -1,4 +1,4 @@
-import { useState, useRef, useId, useEffect, type ReactNode } from "react";
+import { useState, useRef, useEffect, type ReactNode } from "react";
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -6,93 +6,43 @@ import {
   Clock3,
   type LucideIcon,
 } from "lucide-react";
-import { display, segments, speedUnit, valid, type Value } from "./model";
+import { display, speedUnit, valid, type Value } from "./model";
+import { useMonitorAppearance } from "./MonitorTile";
+import { resolveAccent } from "@/lib/dashboardStyle";
+import { MetricCurve as Area } from "../dashboard/MetricCurve";
 import s from "./monitor.module.css";
 
 type Line = { label: string; color: string; values: Value[]; current: Value };
 const fire = "var(--mon-fire)",
   amber = "var(--mon-amber)";
 
-function Area({
-  values,
-  x,
-  y,
-  floor,
-  color,
-  small,
-}: {
-  values: Value[];
-  x: (i: number) => number;
-  y: (n: number) => number;
-  floor: number;
-  color: string;
-  small?: boolean;
-}) {
-  const id = useId().replace(/:/g, "");
-  return (
-    <>
-      <defs>
-        <linearGradient id={id} x2="0" y2="1">
-          <stop stopColor={color} stopOpacity=".3" />
-          <stop offset="1" stopColor={color} stopOpacity=".005" />
-        </linearGradient>
-      </defs>
-      {segments(values).map((part) => {
-        const first = part[0],
-          last = part[part.length - 1];
-        const d = part
-          .map(({ value, index }, i) => {
-            if (!i) return `M${x(index)} ${y(value)}`;
-            const prev = part[i - 1],
-              dx = (x(index) - x(prev.index)) * 0.36;
-            return `C${x(prev.index) + dx} ${y(prev.value)} ${x(index) - dx} ${y(value)} ${x(index)} ${y(value)}`;
-          })
-          .join(" ");
-        const end = last.index === values.length - 1;
-        return (
-          <g key={first.index}>
-            {part.length > 1 && (
-              <>
-                <path
-                  d={`${d} V${floor} H${x(first.index)} Z`}
-                  fill={`url(#${id})`}
-                />
-                <path
-                  d={d}
-                  stroke={color}
-                  strokeWidth={small ? 1.6 : 2}
-                  strokeLinejoin="round"
-                  strokeLinecap="round"
-                  vectorEffect="non-scaling-stroke"
-                  fill="none"
-                />
-              </>
-            )}
-            {(part.length === 1 || end) && (
-              <g>
-                {end && (
-                  <circle
-                    cx={x(last.index)}
-                    cy={y(last.value)}
-                    r={small ? 4.6 : 6}
-                    fill={color}
-                    opacity=".22"
-                  />
-                )}
-                <circle
-                  cx={x(last.index)}
-                  cy={y(last.value)}
-                  r={end ? 2.9 : 2}
-                  fill={color}
-                  stroke="var(--mon-card)"
-                />
-              </g>
-            )}
-          </g>
-        );
-      })}
-    </>
-  );
+function useCurve() {
+  const settings = useMonitorAppearance();
+  const spark = settings?.style?.spark;
+  const view = settings?.view;
+  return {
+    settings,
+    color: resolveAccent(settings?.style, settings?.color),
+    props: {
+      strokeWidth: spark?.strokeWidth,
+      markers: spark?.markers,
+      fill:
+        view === "smooth" || view === "line"
+          ? false
+          : view === "smoothArea" || view === "area"
+            ? true
+            : spark?.fill,
+      curve: (view === "line" || view === "area"
+        ? "linear"
+        : view === "smooth" || view === "smoothArea"
+          ? "smooth"
+          : spark?.curve === "step"
+            ? "step"
+            : spark?.curve === "linear"
+              ? "linear"
+              : "smooth") as "linear" | "smooth" | "step",
+    },
+  };
 }
 
 export function Spark({
@@ -104,6 +54,7 @@ export function Spark({
   color?: string;
   compact?: boolean;
 }) {
+  const curve = useCurve();
   const known = values.filter(valid);
   if (!known.length) return null;
   const min = Math.min(...known),
@@ -116,8 +67,9 @@ export function Spark({
       preserveAspectRatio="none"
     >
       <Area
+        {...curve.props}
         values={values}
-        color={color}
+        color={curve.color ?? color}
         x={(i) =>
           values.length === 1 ? 64 : 3 + (122 * i) / (values.length - 1)
         }
@@ -146,18 +98,21 @@ export function Kpi({
   series: Value[];
   color?: string;
 }) {
+  const settings = useMonitorAppearance();
   return (
     <section className={s.kpi}>
       <div className={s.metric}>
         <Icon size={16} />
-        {name}
+        {settings?.title || name}
       </div>
       <div className={s.big}>
         {value}
         <span>{value === "—" ? "" : unit}</span>
       </div>
       <div className={s.caption}>{detail}</div>
-      <Spark values={series} color={color} />
+      {settings?.style?.spark?.show !== false && (
+        <Spark values={series} color={color} />
+      )}
     </section>
   );
 }
@@ -190,6 +145,18 @@ export function Chart({
   info?: string;
   throughput?: boolean;
 }) {
+  const curve = useCurve();
+  const settings = curve.settings;
+  title = settings?.title || title;
+  lines = lines.map((l, i) => ({
+    ...l,
+    color:
+      i === 0
+        ? (curve.color ?? l.color)
+        : settings?.style?.accent2
+          ? "var(--mon-amber)"
+          : l.color,
+  }));
   const ref = useRef<HTMLDivElement>(null);
   const [size, resize] = useState([460, 200]);
   const [hover, setHover] = useState<number | null>(null);
@@ -351,6 +318,7 @@ export function Chart({
             {lines.map((l) => (
               <Area
                 key={l.label}
+                {...curve.props}
                 values={l.values}
                 x={x}
                 y={y}

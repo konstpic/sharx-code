@@ -42,6 +42,7 @@ import type { AllSetting } from "@/lib/allSetting";
 import { normalizeAllSetting } from "@/lib/allSetting";
 import {
   acceptServerChanges,
+  acknowledgeSettingsSubmission,
   editSettingsDraft,
   mergeSettingsDraft,
   resetSettingsDraft,
@@ -326,6 +327,8 @@ export function SettingsPage() {
   } | null>(null);
 
   const load = useCallback(async (submitted?: Partial<AllSetting>) => {
+    // The next successful read may be an assistant refresh instead of this request.
+    if (submitted) setDraft((current) => current && acknowledgeSettingsSubmission(current, submitted));
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -339,7 +342,7 @@ export function SettingsPage() {
       }
       const { settingsRevision: version, ...values } = r.obj;
       const incoming = normalizeAllSetting(values);
-      setDraft((current) => mergeSettingsDraft(current, incoming, typeof version === "number" ? version : undefined, submitted));
+      setDraft((current) => mergeSettingsDraft(current, incoming, typeof version === "number" ? version : undefined));
     } catch {
       if (!controller.signal.aborted) toast.error(t("pages.settings.toasts.getSettings"));
     } finally {

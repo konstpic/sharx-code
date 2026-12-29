@@ -1,4 +1,5 @@
-.root {
+.root,
+.embedded {
   --mon-base: var(--bg);
   --mon-card: var(--surface-strong);
   --mon-fg: var(--fg);
@@ -17,27 +18,28 @@
   --gap: 16px;
   --pad: 20px;
   container-type: inline-size;
-  padding: 22px clamp(14px, 2vw, 34px);
+  padding: 0;
   color: var(--mon-fg);
   font-variant-numeric: tabular-nums;
   font-size: 13px;
   max-width: 1920px;
   margin: auto;
 }
-.root button {
+:is(.header, .embedded, .list) button {
   cursor: pointer;
 }
-.root button:disabled {
+:is(.header, .embedded, .list) button:disabled {
   opacity: 0.55;
   cursor: default;
 }
-.root :is(button, input, [tabindex="0"]):focus-visible {
+:is(.header, .embedded, .list)
+  :is(button, input, [tabindex="0"]):focus-visible {
   outline: 2px solid var(--mon-fire);
   outline-offset: -2px;
 }
-.root h1,
-.root h2,
-.root p {
+.header h1,
+.head h2,
+.header p {
   margin: 0;
   color: inherit;
   line-height: 1.35;
@@ -615,5 +617,187 @@
   }
   .kpi {
     padding-inline: 9px;
+  }
+}
+
+/* The grid owns the frame, padding and size of each widget. */
+.embedded {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: auto;
+  container-type: size;
+  --pad: 16px;
+}
+.embedded > section {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+}
+.embedded .list {
+  height: auto;
+  min-height: 100%;
+}
+.embedded .details {
+  margin: 0;
+  height: 100%;
+}
+.embedded .details .chart {
+  min-height: 215px;
+}
+.embedded .chart {
+  min-height: 175px;
+}
+.embedded .graph {
+  min-height: 74px;
+}
+.embedded .kpi {
+  padding: 14px 16px;
+  min-height: 72px;
+}
+.embedded .metric {
+  font-size: 12.5px;
+}
+.embedded .kpi .metric svg {
+  display: inline;
+}
+.embedded .big {
+  font-size: clamp(22px, 9cqw, 31px);
+  margin-top: 7px;
+  line-height: 1.28;
+}
+.embedded .big span {
+  font-size: 12px;
+}
+.embedded .caption {
+  margin-bottom: 0;
+  font-size: 11px;
+}
+.embedded .spark {
+  width: 37%;
+  height: 56%;
+  bottom: 8px;
+  right: 4%;
+  opacity: 1;
+}
+.embedded[data-title-hidden="true"] .kpi > .metric,
+.embedded[data-title-hidden="true"] .head h2 {
+  display: none;
+}
+.embedded[data-title-hidden="true"] .kpi {
+  padding-block: 6px;
+}
+.embedded .facts div {
+  padding: 13px 0;
+}
+.embedded .chart .legend {
+  margin-block: 14px 7px;
+}
+.embedded .chart .head {
+  padding-inline: 0;
+}
+.embedded .head > h2,
+.embedded .kpi .metric {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.embedded .scroll {
+  overflow-x: auto;
+}
+.embedded .list {
+  display: flex;
+  flex-direction: column;
+}
+.embedded .list .scroll {
+  flex: 1;
+}
+@container tile (max-width:265px) {
+  .embedded .kpi {
+    padding: 10px 12px;
+  }
+  .embedded .metric {
+    font-size: 11.5px;
+  }
+  .embedded .kpi .metric svg {
+    display: none;
+  }
+  .embedded .big {
+    margin: 5px 0 0;
+    font-size: 21px;
+  }
+  .embedded .caption {
+    font-size: 10px;
+  }
+  .embedded .spark {
+    width: 100%;
+    height: 25%;
+    bottom: -1px;
+    right: 0;
+  }
+}
+@container tile (max-height:92px) {
+  .embedded .kpi {
+    padding: 6px 11px;
+  }
+  .embedded .big {
+    font-size: 21px;
+    margin: 2px 0;
+  }
+  .embedded .spark {
+    height: 60%;
+    width: 32%;
+    right: 4%;
+    bottom: 4px;
+  }
+}
+@container tile (max-height:275px) {
+  .embedded .chart {
+    padding: 10px 12px;
+  }
+  .embedded .chart .legend {
+    margin-block: 4px;
+  }
+  .embedded .legend strong {
+    font-size: 16px;
+  }
+  .embedded .footnote {
+    display: none;
+  }
+  .embedded .facts div {
+    padding-block: 6px;
+  }
+  .embedded .graph {
+    min-height: 64px;
+  }
+}
+@container tile (max-height:225px) {
+  .embedded .chart .legend {
+    gap: 6px;
+  }
+  .embedded .chart .legend > div {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .embedded .chart .legend strong {
+    font-size: 13px;
+  }
+}
+@container tile (max-width:480px) {
+  .embedded .legend {
+    gap: 12px;
+  }
+  .embedded .legend strong {
+    font-size: 16px;
+  }
+}
+@container tile (min-width:780px) {
+  .embedded .details {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }

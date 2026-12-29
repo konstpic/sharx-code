@@ -7,6 +7,7 @@ import { metricContext } from "@/lib/dashboardDesign";
 import type { CustomPanel, TileSettings } from "@/lib/dashboardBuilder";
 import type { DashboardMetric } from "@/lib/dashboardMetrics";
 import { DashboardDesignEditor } from "../DashboardDesignEditor";
+import { ViewPicker } from "../ViewPicker";
 import type { PanelDraft } from "../DashboardComposer";
 
 /** Tab "Данные": title, metrics, content of free tiles (HTML / embed / text / design), range and levels, initial size. */
@@ -44,6 +45,14 @@ export function DataTab({
         />
       </label>
       <CheckboxField label={t("pages.builder.showTitle")} checked={draft.settings.showTitle !== false} onChange={(e) => settingChange({ showTitle: e.target.checked ? undefined : false })} />
+      {draft.panel.kind === "widget" && draft.panel.widget?.startsWith("monitor_") &&
+        !["monitor_topology","monitor_servers"].includes(draft.panel.widget) && (
+          <div className="space-y-2">
+            <p className="text-xs text-[var(--fg-muted)]">{t("pages.builder.view")}</p>
+            <ViewPicker views={["smoothArea","smooth","area","line"]} value={draft.settings.view === "default" ? "smoothArea" : draft.settings.view}
+              onChange={(view)=>settingChange({view})} color={draft.settings.color} />
+          </div>
+      )}
       {draft.panel.kind !== "embed" && draft.panel.kind !== "widget" ? (
         <div>
           <p className="mb-2 text-xs text-[var(--fg-muted)]">{t("pages.builder.metrics")}</p>

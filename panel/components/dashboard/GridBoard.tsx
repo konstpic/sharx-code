@@ -197,6 +197,7 @@ export function DashboardBuilder({
   const phone = useCallback(
     (id: string) => {
       const def = atomDef(layout.panels.find((x) => x.id === id)?.widget ?? "");
+      if (def?.group === "monitor" && def.w > 3) return { full: true, rows: def.phoneRows ?? def.h };
       return def?.group === "classic" || def?.group === "v271" ? { full: true, rows: def.phoneRows } : undefined;
     },
     [layout.panels],

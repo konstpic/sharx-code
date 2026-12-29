@@ -10,7 +10,7 @@ import { ATOMS, atomDef } from "./dashboardLayout";
 import { dashboardMetrics } from "./dashboardMetrics";
 import { BALANCER_AGG_DEFS, BALANCER_DEFS, NODE_AGG_DEFS, NODE_DEFS, PANEL_DEFS } from "./dashboardMetricsNodes";
 import { normalizeStyle, resolveStyle } from "./dashboardStyle";
-import { layoutConstraints, parseWorkspace, saveActiveBoard, type DashboardWorkspace } from "./dashboardBuilder";
+import { layoutConstraints, parseWorkspace, presetLayout, saveActiveBoard, type DashboardWorkspace } from "./dashboardBuilder";
 
 const t = (k: string) => k;
 const ents = (n: number, p: string) => Array.from({ length: n }, (_, i) => ({ id: i + 1, name: `${p}-${i + 1}` }));
@@ -38,8 +38,8 @@ const entityKnown = (id: string) => {
 };
 
 describe("registry", () => {
-  it("has ~12 presets with unique ids / markers, i18n keys and known tags", () => {
-    expect(PRESETS.length).toBe(12);
+  it("has presets with unique ids / markers, i18n keys and known tags", () => {
+    expect(PRESETS.length).toBe(BOARD_PRESET_IDS.length + 3);
     expect(new Set(PRESETS.map((p) => p.id)).size).toBe(PRESETS.length);
     expect(new Set(PRESETS.map((p) => p.marker)).size).toBe(PRESETS.length);
     for (const p of PRESETS) {
@@ -51,7 +51,7 @@ describe("registry", () => {
       expect(p.preview.length).toBeGreaterThan(0);
       for (const row of p.preview) expect(row.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(12);
     }
-    expect(PRESETS.map((p) => p.id)).toEqual(expect.arrayContaining(["modern", "classic26", "v271", "noc", "minimal", "network", "infra", "clients", "telemt", "neon", "soft", "phone"]));
+    expect(PRESETS.map((p) => p.id)).toEqual(expect.arrayContaining(["monitor", "modern", "classic26", "v271", "noc", "minimal", "network", "infra", "clients", "telemt", "neon", "soft", "phone"]));
     expect(presetByMarker("classic")!.id).toBe("classic26");
     expect(BOARD_PRESET_IDS.every((id) => presetByMarker(id))).toBe(true);
     expect(DEFAULT_DASHBOARD_PRESET).toBe("classic");
@@ -134,6 +134,38 @@ describe("content of the presets", () => {
     expect(presetById("classic26")!.build({}).panels.map((p) => p.id)).toContain("custom-classic-resources");
     expect(presetById("classic26")!.marker).toBe("classic");
     expect(presetById("noc")!.build({}).panels.every((p) => p.id.startsWith(PRESET_ID_PREFIX))).toBe(true);
+  });
+});
+
+describe("network overview", () => {
+  it("uses the same 12-column board for opt-in and the gallery with or without nodes", () => {
+    const entry = presetById("monitor")!;
+    expect(entry.preview).toEqual([[3, 3, 3, 3], [7, 5], [12]]);
+    const layout = presetLayout("monitor");
+    expect(layout).toEqual(presetBoard(entry, CTXS.many, "Network overview", "b").layout);
+    expect(layout).toEqual(presetBoard(entry, CTXS.noPermissions, "Local", "b").layout);
+    expect(layout.panels.map((p) => p.widget)).toEqual([
+      "monitor_nodes", "monitor_clients", "monitor_traffic", "monitor_latency",
+      "monitor_bandwidth", "monitor_topology", "monitor_servers",
+    ]);
+    expect(layout.grid!.map(({ x, y, w, h }) => [x, y, w, h])).toEqual([
+      [0, 0, 3, 3], [3, 0, 3, 3], [6, 0, 3, 3], [9, 0, 3, 3],
+      [0, 3, 7, 9], [7, 3, 5, 9], [0, 12, 12, 10],
+    ]);
+    expect(layout.panels.every((p) => p.kind === "widget" && p.metrics.length === 0)).toBe(true);
+    for (const other of PRESETS.filter((p) => p !== entry)) {
+      expect(other.build(CTXS.many).panels.some((p) => p.widget?.startsWith("monitor_"))).toBe(false);
+    }
+  });
+
+  it("saves an independent copy in Mine without changing the registered preset", () => {
+    const original = presetLayout("monitor");
+    const saved = makeMyPreset("my-monitor", "Network", "", { ...original, grid: original.grid! })!;
+    const restored = myPresetBoard(parseMyPresets(JSON.parse(JSON.stringify([saved])))[0], {}, "copy");
+    expect(restored.preset).toBeUndefined();
+    expect(restored.layout.panels.map((p) => p.widget)).toEqual(original.panels.map((p) => p.widget));
+    restored.layout.panels[0].title = "Renamed";
+    expect(presetLayout("monitor")).toEqual(original);
   });
 });
 

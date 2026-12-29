@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useMonitorAppearance } from "./MonitorTile";
 import {
   ArrowDown,
   ArrowUp,
@@ -83,12 +84,14 @@ export function NodeList({
       </th>
     );
   }
+  const appearance = useMonitorAppearance();
   const find = tr("Поиск ноды", "Search nodes");
   return (
     <section className={s.list}>
       <div className={s.head}>
         <h2>
-          {tr("Состояние нод", "Node health")} <small>{rows.length}</small>
+          {appearance?.title || tr("Состояние нод", "Node health")}{" "}
+          <small>{rows.length}</small>
         </h2>
         <label>
           <Search size={16} />

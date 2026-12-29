@@ -1,5 +1,8 @@
 "use client";
 import { planDashboard } from "@/lib/assistantDashboard";
+import { Monitor } from "./monitor/Monitor";
+import { activateMonitor, switchFromMonitor } from "@/lib/dashboardOptIn";
+import { readWorkspace } from "@/lib/dashboardWorkspaceIO";
 import { createDashboardLayoutSave } from "@/lib/dashboardLayoutSave";
 import { dashboardRequestEvent, type DashboardRequest } from "@/lib/assistantDashboardEvents";
 import { useDashboardMetricsData } from '@/lib/useDashboardMetricsData';
@@ -47,7 +50,7 @@ import {
 import { EntityLogsModal } from "@/components/EntityLogsModal";
 import {
   DASHBOARD_WIDGET_ORDER,
-  parseDashboardWidgets,
+
 } from "@/lib/dashboardLayout";
 import { getUiPref, setUiPref } from "@/lib/uiPrefs";
 
@@ -342,8 +345,9 @@ function entityListsFromMetrics(metrics: DashboardMetric[]) {
 
 type BoardSnapshot = { workspace: DashboardWorkspace; layout: DashboardLayout };
 
-export function DashboardPage({onMonitor, switching}: {onMonitor: () => void; switching:boolean}) {
-  const { t } = useTranslation();
+export function DashboardPage() {
+  const { t, i18n } = useTranslation();
+  const ru = i18n.language.startsWith("ru");
   const canLogs = useCan("logs:read");
   const canXrayOperate = useCan("xray:operate");
   const canBackup = useCan("system:backup");
@@ -409,10 +413,11 @@ export function DashboardPage({onMonitor, switching}: {onMonitor: () => void; sw
   const [samples,setSamples]=useState<Record<string,MetricPoint[]>>({});
   const [layout, setLayout] = useState<DashboardLayout>(()=>presetLayout(DEFAULT_DASHBOARD_PRESET));
   const [layoutReady, setLayoutReady] = useState(false);
+  const [loadAttempt, retryLoad] = useState(0);
   const [layoutEditing, setLayoutEditing] = useState(false);
   const [saveResult, setSaveResult] = useState<(BoardSnapshot & { ok: boolean }) | null>(null);
   const [layoutWriter] = useState(() => createDashboardLayoutSave<BoardSnapshot>(
-    (board) => setUiPref("dashboardLayout", JSON.stringify(saveActiveBoard(board.workspace, board.layout))),
+    (board) => setUiPref("dashboardWorkspace", JSON.stringify(saveActiveBoard(board.workspace, board.layout))),
     (board, ok) => setSaveResult({ ...board, ok }),
   ));
   // Check identity during render so a new edit blocks switching before its effect runs.
@@ -479,22 +484,22 @@ export function DashboardPage({onMonitor, switching}: {onMonitor: () => void; sw
   }, [t]);
 
   useEffect(() => {
+    let current = true;
     (async () => {
       try {
-        await postJson(panel("setting/defaultSettings"));
         const s = await postJson<Record<string, unknown>>(panel("setting/all"));
+        if (!current) return;
         if (s.success && s.obj) {
           const settings = s.obj as { multiNodeMode?: boolean; enableIPv6?: boolean };
           setMulti(Boolean(settings.multiNodeMode));
           setIpv6Enabled(Boolean(settings.enableIPv6));
         }
-        const widgetsRaw = await getUiPref("dashboardWidgets");
-        const storedLayout = await getUiPref("dashboardLayout");
-        // Never autosave the fallback template over a board we could not read.
-        if (storedLayout === null) throw new Error("Cannot read dashboard layout");
-        let enabled:string[]=parseDashboardWidgets(widgetsRaw);
-        if(!storedLayout)enabled=[...new Set([...enabled,"telemt_dc"])];
-        const restored=parseWorkspace(storedLayout,enabled);
+      } catch {
+        // Optional host settings must not prevent opening a personal dashboard.
+      }
+      try {
+        const restored = await readWorkspace();
+        if (!current) return;
         setWorkspace(restored);
         const active=restored.boards.find(b=>b.id===restored.activeId)!;
         // Opening an existing board is not an edit.
@@ -502,13 +507,18 @@ export function DashboardPage({onMonitor, switching}: {onMonitor: () => void; sw
         setLayout(active.layout);
         setLayoutReady(true);
       } catch {
-        /* ignore */
+        if (current) setLayoutReady(false);
       }
+      if (!current) return;
       await pull().catch(() => undefined);
-      await pullDashboardHwidUserAgentStats().catch(() => undefined);
-      setLoading(false);
+      if (current) setLoading(false);
     })();
-  }, [pull, pullDashboardHwidUserAgentStats]);
+    return () => { current = false; };
+  }, [pull, loadAttempt]);
+
+  useEffect(() => {
+    void pullDashboardHwidUserAgentStats().catch(() => undefined);
+  }, [pullDashboardHwidUserAgentStats]);
 
   useEffect(() => {
     if (!ws) return;
@@ -673,8 +683,8 @@ export function DashboardPage({onMonitor, switching}: {onMonitor: () => void; sw
   },[st,t,clientMetrics,samples,resourceMetrics]);
   const extraMetrics=useDashboardMetricsData(t,layout.panels.flatMap(p=>p.metrics),baseMetrics.map(m=>m.id));
   // Prepare changes against the open editor, including unsaved edits; a stale preview must be rebuilt.
-  const currentBoard = React.useRef({ workspace, layout, switching });
-  currentBoard.current = { workspace, layout, switching };
+  const currentBoard = React.useRef({ workspace, layout });
+  currentBoard.current = { workspace, layout };
   const boardMounted = React.useRef(false);
   useEffect(() => {
     boardMounted.current = true;
@@ -702,7 +712,6 @@ export function DashboardPage({onMonitor, switching}: {onMonitor: () => void; sw
             (async () => {
               if (
                 !boardMounted.current ||
-                currentBoard.current.switching ||
                 currentBoard.current.workspace !== workspace ||
                 currentBoard.current.layout !== layout
               )
@@ -720,7 +729,7 @@ export function DashboardPage({onMonitor, switching}: {onMonitor: () => void; sw
               // The builder owns persistence. Report success only when it can be read back.
               for (let attempt = 0; attempt < 12; attempt++) {
                 await new Promise((resolve) => setTimeout(resolve, 300));
-                if ((await getUiPref("dashboardLayout")) === expected) return;
+                if ((await getUiPref("dashboardWorkspace")) === expected) return;
               }
               throw new Error(t("assistant.dashboard.unverified"));
             }),
@@ -780,11 +789,13 @@ export function DashboardPage({onMonitor, switching}: {onMonitor: () => void; sw
       </PageScaffold>
     );
   }
-  if (!st) {
+  if (!st || !layoutReady) {
     return (
       <PageScaffold>
-        <AlertBanner type="error" title={t("noData")} />
-        <Button onClick={onMonitor} disabled={switching}>{t("menu.monitor")}</Button>
+        <AlertBanner type="error" title={layoutReady ? t("noData") : ru
+          ? "Не удалось загрузить макеты. Сохранённые доски не изменены."
+          : "Could not load layouts. Your saved dashboards are unchanged."} />
+        <Button onClick={() => { setLoading(true); retryLoad(n => n + 1); }}>{t("retry")}</Button>
       </PageScaffold>
     );
   }
@@ -1042,26 +1053,35 @@ export function DashboardPage({onMonitor, switching}: {onMonitor: () => void; sw
     toast.success(t('pages.builder.savedToCatalog'));
   };
 
+  const hasMonitor = visiblePanels.some(p => p.widget?.startsWith("monitor_"));
+  const home = activePreset === "monitor";
+  const switchMonitoring = () => {
+    const current = saveActiveBoard(workspace, layout);
+    const next = home ? switchFromMonitor(current) : activateMonitor(current,t("pages.builder.presets.name_monitor"));
+    if (!next) {
+      toast.error(ru?"Уже есть 12 дашбордов. Освободите место в конструкторе, чтобы добавить новый.":"You have 12 dashboards. Free up a slot in the builder first.");
+      return;
+    }
+    const board = next.boards.find(b=>b.id===next.activeId)!;
+    setWorkspace(next);
+    setLayout(board.layout);
+  };
+  const actions = <>
+    {!layoutEditing && (!home || workspace.boards.some(b=>b.preset!=="monitor")) &&
+      <Button onClick={switchMonitoring} disabled={!layoutSaved}>
+        {home ? <LayoutGrid size={16}/> : <Server size={16}/>}
+        {home ? (ru?"Мои дашборды":"My dashboards") : t("menu.monitor")}
+      </Button>}
+    <Button type="button" variant="secondary" onClick={toggleLayoutEditing} className="!gap-2">
+      <LayoutGrid size={16} />
+      {layoutEditing?t("pages.builder.done"):t("pages.index.dashboardCustomize")}
+    </Button>
+    {!home && <SectionHelpModal scene="welcome" titleKey="pages.index.welcomeTitle" paragraphKeys={["pages.index.welcomeText"]} />}
+  </>;
+
   return (
-    <PageScaffold>
-      <PageHeader
-        title={t("menu.dashboard")}
-        accentTitle
-        icon={LayoutDashboard}
-        iconTone="accent"
-        actions={
-          <>
-            {!layoutEditing && <Button onClick={onMonitor} disabled={switching || (layoutReady && !layoutSaved)}>
-              <Server size={16}/>{t("menu.monitor")}
-            </Button>}
-            <Button type="button" variant="secondary" disabled={!layoutReady || switching} onClick={toggleLayoutEditing} className="!gap-2">
-              <LayoutGrid size={16} />
-              {t(layoutEditing?"pages.builder.done":"pages.index.dashboardCustomize")}
-            </Button>
-            <SectionHelpModal scene="welcome" titleKey="pages.index.welcomeTitle" paragraphKeys={["pages.index.welcomeText"]} />
-          </>
-        }
-      />
+    <PageScaffold compact={home}>
+      {!home && <PageHeader title={t("menu.dashboard")} accentTitle icon={LayoutDashboard} iconTone="accent" actions={actions} />}
 
       {spin && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-[var(--bg)]/40 backdrop-blur-sm">
@@ -1080,7 +1100,7 @@ export function DashboardPage({onMonitor, switching}: {onMonitor: () => void; sw
             </Button>
           </div>
         )}
-        <div className="contents" inert={switching || !layoutReady}>
+        <Monitor key={workspace.activeId} home={home} enabled={hasMonitor} editing={layoutEditing} actions={home?actions:null} ru={ru} title={t("menu.monitor")}>
         <DashboardComposer workspace={workspace} editing={layoutEditing} metrics={metrics} layout={layout} draft={panelDraft} onDraft={setPanelDraft} onSave={savePanel} onSwitch={selectBoard}
          onNew={()=>addBoard({id:'board-'+crypto.randomUUID(),name:t('pages.builder.newDashboard'),layout:emptyLayout(),enabled:[]})}
          onDuplicate={()=>addBoard({id:'board-'+crypto.randomUUID(),name:(workspace.boards.find(b=>b.id===workspace.activeId)?.name??'Dashboard')+' · '+t('pages.builder.copy'),layout:structuredClone(layout),enabled:[],...(activePreset?{preset:activePreset}:{})})}
@@ -1099,10 +1119,10 @@ export function DashboardPage({onMonitor, switching}: {onMonitor: () => void; sw
           const def=atomDef(custom.widget??custom.preset??'');
           const label=custom.title||(def?t(def.title):selected[0]?.label)||t('pages.builder.'+custom.kind);
           return <DashboardTile key={custom.id} id={custom.id} label={label} classic={def?.group==='classic'} onEdit={()=>setPanelDraft({panel:structuredClone(custom),settings:{...settings},isNew:false})}>
-            {custom.kind==='metric'?<MetricContent panel={custom} settings={settings} env={atomEnv}/>:custom.kind==='widget'&&custom.widget?<WidgetContent widget={custom.widget} env={atomEnv}/>:<CustomContentPanel panel={custom} metrics={selected}/>}
+            {custom.kind==='metric'?<MetricContent panel={custom} settings={settings} env={atomEnv}/>:custom.kind==='widget'&&custom.widget?<WidgetContent widget={custom.widget} env={atomEnv} settings={settings}/>:<CustomContentPanel panel={custom} metrics={selected}/>}
           </DashboardTile>})}
         </DashboardBuilder>
-        </div>
+        </Monitor>
 
       <Modal
         open={verOpen}

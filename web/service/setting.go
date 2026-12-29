@@ -178,21 +178,23 @@ var defaultValueMap = map[string]string{
 }
 
 var allowedUIPreferenceKeys = map[string]bool{
-	"panelTheme":        true,
-	"panelMenuStyle":    true,
-	"panelLang":         true,
-	"dashboardWidgets":  true,
-	"hideSecAlert":      true,
-	"clientsTablePrefs": true,
-	"dashboardLayout":   true,
-	"dashboardView":     true,
+	"panelTheme":         true,
+	"panelMenuStyle":     true,
+	"panelLang":          true,
+	"dashboardWidgets":   true,
+	"hideSecAlert":       true,
+	"clientsTablePrefs":  true,
+	"dashboardLayout":    true,
+	"dashboardWorkspace": true,
+	"dashboardView":      true,
 }
 
 // userScopedUIPreferenceKeys are stored per panel user (settings key suffix :user:{id}).
 var userScopedUIPreferenceKeys = map[string]bool{
-	"clientsTablePrefs": true,
-	"dashboardLayout":   true,
-	"dashboardView":     true,
+	"clientsTablePrefs":  true,
+	"dashboardLayout":    true,
+	"dashboardWorkspace": true,
+	"dashboardView":      true,
 }
 
 func uiPreferenceStorageKey(logicalKey string, userId int) string {
@@ -718,14 +720,18 @@ func (s *SettingService) GetUIPreferenceForUser(userId int, key string) (string,
 		return "", common.NewErrorf("unsupported UI preference key: %s", key)
 	}
 	storageKey := uiPreferenceStorageKey(key, userId)
-	// Consent is scoped to the signed-in user. Unlike old board layouts,
-	// there is no shared preference to import on first use.
-	if key == "dashboardView" {
+	// Neither preference has a shared value. Import the old layout on read
+	// only until the first workspace save. Older tabs can keep autosaving
+	// dashboardLayout without overwriting boards they cannot represent.
+	if key == "dashboardView" || key == "dashboardWorkspace" {
 		if userId <= 0 {
-			return "", errors.New("dashboard view requires a user")
+			return "", errors.New("dashboard preference requires a user")
 		}
 		record, e := s.getSetting(storageKey)
 		if database.IsNotFound(e) {
+			if key == "dashboardWorkspace" {
+				return s.GetUIPreferenceForUser(userId, "dashboardLayout")
+			}
 			return "", nil
 		}
 		if e != nil {
@@ -771,8 +777,11 @@ func (s *SettingService) SetUIPreferenceForUser(userId int, key string, value st
 	if !allowedUIPreferenceKeys[key] {
 		return common.NewErrorf("unsupported UI preference key: %s", key)
 	}
-	if key == "dashboardView" && (userId <= 0 || (value != "monitor" && value != "boards")) {
-		return errors.New("invalid dashboard view or user")
+	if (key == "dashboardView" || key == "dashboardWorkspace") && userId <= 0 {
+		return errors.New("dashboard preference requires a user")
+	}
+	if key == "dashboardView" && value != "monitor" && value != "boards" {
+		return errors.New("invalid dashboard view")
 	}
 	return s.setString(uiPreferenceStorageKey(key, userId), value)
 }

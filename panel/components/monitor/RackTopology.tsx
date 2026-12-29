@@ -12,6 +12,7 @@ import {
   fresh,
   valid,
 } from "./model";
+import { useMonitorAppearance } from "./MonitorTile";
 import { engineState, rackLayout, rackPages } from "./rackModel";
 import css from "./rack.module.css";
 
@@ -366,6 +367,7 @@ export function RackTopology({
   expanded,
 }: Props) {
   const id = useId();
+  const appearance = useMonitorAppearance();
   const pages = useMemo(() => rackPages(nodes, pools), [nodes, pools]);
   const [selected, setSelected] = useState(0);
   const index = Math.max(0, Math.min(selected, pages.length - 1));
@@ -387,7 +389,9 @@ export function RackTopology({
   return (
     <section className={`${css.card} ${expanded ? css.expanded : ""}`}>
       <div className={css.head}>
-        <h2>{ru ? "Топология сети" : "Network topology"}</h2>
+        <h2 hidden={appearance?.showTitle === false}>
+          {appearance?.title || (ru ? "Топология сети" : "Network topology")}
+        </h2>
         <span
           className={css.summary}
           title={ru ? "Ноды в сети" : "Nodes online"}

@@ -11,9 +11,10 @@ import { ATOMS, atomDef } from "./dashboardLayout";
 import { entityTemplate, type EntityTemplateContext } from "./dashboardMetricsTemplates";
 import { MAX_PANELS, atomPanel, sanitizePanel, sanitizeTile, type TileBundle, type TileRect } from "./dashboardModel";
 
-export type CatalogCategory = "classic" | "v271" | "resources" | "clients" | "network" | "system" | "database" | "cores" | "telemt" | "nodes" | "balancers" | "content" | "mine";
+export type CatalogCategory = "monitor" | "classic" | "v271" | "resources" | "clients" | "network" | "system" | "database" | "cores" | "telemt" | "nodes" | "balancers" | "content" | "mine";
 
 export const CATALOG_CATEGORIES: readonly { id: CatalogCategory; title: string }[] = [
+  { id: "monitor", title: "pages.builder.cat_monitor" },
   { id: "classic", title: "pages.builder.cat_classic" },
   { id: "v271", title: "pages.builder.cat_v271" },
   { id: "resources", title: "pages.builder.cat_resources" },
@@ -103,6 +104,13 @@ const setDef = (id: string, category: CatalogCategory, icon: string, color: stri
   ...(dynamic ? { dynamic } : {}),
 });
 
+/** Shared by the network overview preset and the insertable catalog set. */
+export const MONITOR_ROWS: SetRow[] = [
+  r4(["monitor_nodes", "monitor_clients", "monitor_traffic", "monitor_latency"], 3, 3),
+  { h: 9, tiles: [{ atom: "monitor_bandwidth", w: 7 }, { atom: "monitor_topology", w: 5 }] },
+  { h: 10, tiles: [{ atom: "monitor_servers", w: 12 }] },
+];
+
 const RES_ROWS = [r4(["cpu_gauge", "ram_gauge", "disk_gauge", "swap_gauge"]), { h: 4, tiles: [{ atom: "nodes_availability", w: 4 }, { atom: "load_average", w: 8 }] }, r4(["cpu_history", "memory_history"], 6, 6)];
 /** Rows of the classic v2.6 dashboard (see CLASSIC_ATOM_RECTS in dashboardGrid.ts): every row is 12 columns wide. */
 export const CLASSIC_ROWS: SetRow[] = [
@@ -131,6 +139,7 @@ const NET_ROWS = [r4(["net_up", "net_down", "net_total_sent", "net_total_receive
 
 /** Ready-made sets ("ready-made widgets"). They become ordinary independent tiles. */
 export const CATALOG_SETS: readonly CatalogSet[] = [
+  setDef("monitor", "monitor", "Network", "var(--accent)", MONITOR_ROWS),
   setDef("classic", "classic", "LayoutDashboard", "#38bdf8", CLASSIC_ROWS),
   setDef("v271", "v271", "LayoutDashboard", "#a78bfa", V271_ROWS),
   setDef("resources", "resources", "Activity", "#38bdf8", RES_ROWS),

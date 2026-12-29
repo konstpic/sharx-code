@@ -17,7 +17,8 @@ import {
   dashboardRequestEvent,
   type DashboardRequest,
 } from "@/lib/assistantDashboardEvents";
-import { Monitor } from "./Monitor";
+import { activateMonitor } from "@/lib/dashboardOptIn";
+import { readWorkspace } from "@/lib/dashboardWorkspaceIO";
 
 function Loading() {
   return (
@@ -51,10 +52,7 @@ function Choice() {
   useEffect(() => {
     let active = true;
     void getUiPref("dashboardView").then((value) => {
-      if (active)
-        setView(
-          value === "" ? "ask" : value === "monitor" ? "monitor" : "boards",
-        );
+      if (active) setView(value === "" ? "ask" : "boards");
     });
     return () => {
       active = false;
@@ -65,8 +63,8 @@ function Choice() {
     const handle = (e: Event) =>
       (e as CustomEvent<DashboardRequest>).detail.accept({
         text: ru
-          ? "Откройте «Мои дашборды» для работы с конструктором."
-          : "Open My dashboards to edit boards.",
+          ? "Сначала выберите макет главной страницы."
+          : "First choose a dashboard layout.",
       });
     window.addEventListener(dashboardRequestEvent, handle);
     return () => window.removeEventListener(dashboardRequestEvent, handle);
@@ -75,19 +73,42 @@ function Choice() {
     if (locked.current) return;
     locked.current = true;
     setBusy(true);
-    const saved = await setUiPref("dashboardView", next);
-    if (saved) setView(next);
-    else {
+    try {
+      if (next === "monitor") {
+        const current = await readWorkspace();
+        const updated = activateMonitor(
+          current,
+          t("pages.builder.presets.name_monitor"),
+        );
+        if (!updated) {
+          toast.error(
+            tr(
+              "Уже есть 12 дашбордов. Освободите место в конструкторе, чтобы добавить новый.",
+              "You have 12 dashboards. Free up a slot in the builder first.",
+            ),
+          );
+          return;
+        }
+        if (
+          updated !== current &&
+          !(await setUiPref("dashboardWorkspace", JSON.stringify(updated)))
+        )
+          throw new Error();
+      }
+      if (!(await setUiPref("dashboardView", next))) throw new Error();
+      setView("boards");
+    } catch {
       toast.error(
         tr(
           "Не удалось сохранить выбор главной страницы. Попробуйте ещё раз.",
           "Could not save your dashboard choice. Please try again.",
         ),
       );
-      if (view === "ask" && next === "boards") setView("boards");
+      if (next === "boards") setView("boards");
+    } finally {
+      setBusy(false);
+      locked.current = false;
     }
-    setBusy(false);
-    locked.current = false;
   }
   if (view === "loading") return <Loading />;
   if (view === "ask")
@@ -136,14 +157,14 @@ function Choice() {
           </div>
           <p>
             {tr(
-              "На главной появятся графики трафика и нагрузки. Если у вас есть доступ к нодам, можно будет открыть сервер прямо со схемы сети.",
-              "See traffic and resource charts on your home page. With node access, open any server directly from the network diagram.",
+              "Добавим макет «Обзор сети» с графиками трафика и нагрузки. В конструкторе вы сможете перемещать плитки, менять их размер и вид графиков.",
+              "Add a Network overview layout with traffic and resource charts. Move and resize tiles and choose chart styles in the builder.",
             )}
           </p>
           <p className="text-[var(--fg-muted)]">
             {tr(
-              "Ваши макеты и настройки останутся в разделе «Мои дашборды». Вернуться к ним и конструктору можно в любой момент.",
-              "Your layouts and settings stay in My dashboards. You can return to them and the builder at any time.",
+              "Ваши макеты и настройки сохранятся. Переключаться между дашбордами можно прямо на главной.",
+              "Your layouts and settings are kept. Switch between dashboards on your home page.",
             )}
           </p>
         </div>
@@ -152,16 +173,7 @@ function Choice() {
   return (
     <>
       <SecurityNotice />
-      {view === "boards" ? (
-        <Boards onMonitor={() => void choose("monitor")} switching={busy} />
-      ) : (
-        <Monitor
-          ru={ru}
-          title={t("menu.monitor")}
-          onBoards={() => void choose("boards")}
-          switching={busy}
-        />
-      )}
+      <Boards />
     </>
   );
 }

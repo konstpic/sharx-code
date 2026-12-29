@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { MetricCurve } from "./MetricCurve";
 import { useTranslation } from "react-i18next";
 import { METRIC_VIEWS, type MetricView } from "@/components/dashboard/CustomMetricPanel";
 
@@ -26,6 +27,8 @@ export function ViewThumb({ view }: { view: MetricView | string }) {
         <path d="M4 32 C14 20 20 34 30 22 S46 26 60 10" fill="none" stroke={c} strokeWidth="2" strokeLinecap="round" />
       </>
     ),
+    smooth: <MetricCurve values={[5, 16, 11, 24, 15, 27]} x={(i) => 4 + 11 * i} y={(v) => 36 - v} floor={38} color={c} small fill={false} />,
+    smoothArea: <MetricCurve values={[5, 16, 11, 24, 15, 27]} x={(i) => 4 + 11 * i} y={(v) => 36 - v} floor={38} color={c} small />,
     line: <path d="M4 30 L14 20 L24 26 L36 12 L48 22 L60 8" fill="none" stroke={c} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />,
     area: (
       <>
@@ -110,6 +113,7 @@ export function ViewPicker({ value, onChange, views = METRIC_VIEWS, color }: { v
         return (
           <button
             key={v}
+            title={t("pages.builder." + v, { defaultValue: v })}
             type="button"
             aria-pressed={on}
             onClick={() => onChange(v)}

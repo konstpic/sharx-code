@@ -40,7 +40,7 @@ const DEFAULT_CONSTRAINTS: GridConstraints = { minW: 1, minH: 1, maxW: GRID_COLS
 
 /* ------------------------------------------------------------------ constraints */
 
-export type TileKind = "stat" | "viz" | "chart" | "table" | "content" | "widget" | "action" | "telemt";
+export type TileKind = "monitorPlot" | "monitorServers" | "stat" | "viz" | "chart" | "table" | "content" | "widget" | "action" | "telemt";
 
 /** Min/max size per tile kind (grid units). Gauges and stats are at least 2x3, charts and tables 4x4. */
 export const KIND_CONSTRAINTS: Record<TileKind, GridConstraints> = {
@@ -49,6 +49,8 @@ export const KIND_CONSTRAINTS: Record<TileKind, GridConstraints> = {
   chart: { minW: 4, minH: 4, maxW: 12, maxH: 40 },
   table: { minW: 4, minH: 4, maxW: 12, maxH: 40 },
   content: { minW: 3, minH: 3, maxW: 12, maxH: 60 },
+  monitorPlot: { minW: 4, minH: 6, maxW: 12, maxH: 40 },
+  monitorServers: { minW: 6, minH: 6, maxW: 12, maxH: 60 },
   widget: { minW: 3, minH: 3, maxW: 12, maxH: 40 },
   action: { minW: 2, minH: 2, maxW: 12, maxH: 40 },
   /** Telemt DC card: full width, never smaller than 12x7 (6x5 or more on the 6 column tablet board). */
@@ -57,7 +59,7 @@ export const KIND_CONSTRAINTS: Record<TileKind, GridConstraints> = {
 
 const STAT_VIEWS = new Set(["stat", "hero", "spark", "status"]);
 const VIZ_VIEWS = new Set(["gauge", "semi", "radial", "donut", "progress", "segments", "tank", "split"]);
-const CHART_VIEWS = new Set(["line", "area", "bar"]);
+const CHART_VIEWS = new Set(["line", "area", "bar", "smooth", "smoothArea"]);
 const ATOM_KIND: Record<AtomKind, TileKind> = { stat: "stat", viz: "viz", chart: "chart", table: "table", action: "action", widget: "widget" };
 
 /**
@@ -66,8 +68,11 @@ const ATOM_KIND: Record<AtomKind, TileKind> = { stat: "stat", viz: "viz", chart:
  */
 export function tileKind(id: string, view?: string, panelKind?: string, widget?: string): TileKind {
   const v = view && view !== "default" ? view : undefined;
+  const w = widget ?? id;
+  if (w === "monitor_servers") return "monitorServers";
+  if (w === "monitor_bandwidth" || w === "monitor_topology") return "monitorPlot";
+  if (w === "monitor_cpu" || w === "monitor_ram" || w === "monitor_disk") return "chart";
   if (panelKind === "widget" || widget) {
-    const w = widget ?? id;
     if (w === "telemt_dc") return "telemt";
     const a = atomDef(w);
     return a ? ATOM_KIND[a.kind] : "widget";
@@ -722,7 +727,7 @@ export function defaultAtomGrid(ids?: readonly string[]): GridItem[] {
 /** Which ready-made arrangement a board is built from: the v2.6 look ('classic'), the v2.7.1 dashboard ('v271') or the tile grid of v2.8+ ('modern'). */
 export type DashboardPreset = "classic" | "v271" | "modern" | BoardPresetId;
 /** Ready-made board presets besides the three above (registry: dashboardPresets.ts). Kept here so the marker union and its guard stay in one low-level module. */
-export const BOARD_PRESET_IDS = ["noc", "minimal", "network", "infra", "clients", "telemt", "neon", "soft", "phone"] as const;
+export const BOARD_PRESET_IDS = ["monitor", "noc", "minimal", "network", "infra", "clients", "telemt", "neon", "soft", "phone"] as const;
 export type BoardPresetId = (typeof BOARD_PRESET_IDS)[number];
 /**
  * Arrangement used when the user has NO saved dashboard (fresh install / never customised) and by "Reset layout"
