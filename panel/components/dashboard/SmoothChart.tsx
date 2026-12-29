@@ -7,7 +7,12 @@ import type { ResolvedStyle } from "@/lib/dashboardStyle";
 import { ChartTooltip } from "./viz";
 import { useElementBox } from "./useTileBox";
 import { MetricCurve } from "./MetricCurve";
-import { nearestTime, smoothSeries } from "./smoothSeries";
+import {
+  nearestTime,
+  selectedSampleIndex,
+  smoothSeries,
+  stepSample,
+} from "./smoothSeries";
 
 const clock = new Intl.DateTimeFormat(undefined, {
   hourCycle: "h23",
@@ -36,7 +41,7 @@ export function SmoothChart({
   const clip = useId().replace(/:/g, "");
   const tooltipId = useId();
   const [announce, setAnnounce] = useState(false);
-  const [cursor, setCursor] = useState<number | null>(null);
+  const [selectedAt, setCursor] = useState<number | null>(null);
   const { lines, times, peak } = useMemo(
     () => smoothSeries(metrics, style.spark.window),
     [metrics, style.spark.window],
@@ -86,8 +91,8 @@ export function SmoothChart({
       : left + ((ts - start) / (end - start)) * (right - left);
   const y = (value: number) =>
     bottom - ((value - min) / (max - min)) * (bottom - top);
-  const focus =
-    cursor == null ? null : times[Math.min(cursor, times.length - 1)];
+  const selectedIndex = selectedSampleIndex(times, selectedAt);
+  const focus = selectedIndex == null ? null : times[selectedIndex];
   const rows =
     focus == null
       ? []
@@ -119,7 +124,7 @@ export function SmoothChart({
         tabIndex={0}
         onFocus={() => {
           setAnnounce(true);
-          setCursor(times.length - 1);
+          setCursor(end);
         }}
         onBlur={() => setCursor(null)}
         onKeyDown={(e) => {
@@ -128,14 +133,7 @@ export function SmoothChart({
             e.preventDefault();
             setAnnounce(true);
             setCursor(
-              Math.max(
-                0,
-                Math.min(
-                  times.length - 1,
-                  (cursor ?? times.length - 1) +
-                    (e.key === "ArrowLeft" ? -1 : 1),
-                ),
-              ),
+              stepSample(times, selectedAt, e.key === "ArrowLeft" ? -1 : 1),
             );
           }
         }}
@@ -143,12 +141,9 @@ export function SmoothChart({
           setAnnounce(false);
           const local =
             e.clientX - e.currentTarget.getBoundingClientRect().left;
-          setCursor(
-            nearestTime(
-              times,
-              start + ((local - left) / (right - left)) * (end - start),
-            ),
-          );
+          const target =
+            start + ((local - left) / (right - left)) * (end - start);
+          setCursor(times[nearestTime(times, target)]);
         }}
         onPointerLeave={() => setCursor(null)}
       >

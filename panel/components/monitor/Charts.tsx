@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, type ReactNode } from "react";
+import { useId, useState, useRef, useEffect, type ReactNode } from "react";
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -9,6 +9,7 @@ import {
 import { display, speedUnit, valid, type Value } from "./model";
 import { useMonitorAppearance } from "./MonitorTile";
 import { resolveAccent } from "@/lib/dashboardStyle";
+import { selectedSampleIndex, stepSample } from "../dashboard/smoothSeries";
 import { MetricCurve as Area } from "../dashboard/MetricCurve";
 import s from "./monitor.module.css";
 
@@ -159,7 +160,9 @@ export function Chart({
   }));
   const ref = useRef<HTMLDivElement>(null);
   const [size, resize] = useState([460, 200]);
-  const [hover, setHover] = useState<number | null>(null);
+  const [selectedAt, setSelectedAt] = useState<number | null>(null);
+  const [keyboard, setKeyboard] = useState(false);
+  const descriptionId = useId();
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -193,7 +196,7 @@ export function Chart({
       ? { day: "numeric", month: "short" }
       : { hour: "2-digit", minute: "2-digit", hour12: false },
   );
-  const i = hover != null && hover < times.length ? hover : null;
+  const i = selectedSampleIndex(times, selectedAt);
   const units = (v: Value) => (valid(v) ? unit : "");
   const hasData = lines.some((line) => line.values.some(valid));
   return (
@@ -231,6 +234,9 @@ export function Chart({
         ref={ref}
         tabIndex={hasData ? 0 : -1}
         role="img"
+        aria-describedby={
+          i !== null && hasData && keyboard ? descriptionId : undefined
+        }
         aria-label={
           title +
           " · " +
@@ -248,38 +254,28 @@ export function Chart({
             .join(", ")
         }
         onPointerMove={(e) => {
-          if (hasData)
-            setHover(
-              Math.min(
-                times.length - 1,
-                Math.max(
-                  0,
-                  Math.round(
-                    ((e.clientX -
-                      e.currentTarget.getBoundingClientRect().left -
-                      left) /
-                      (r - left)) *
-                      (times.length - 1),
-                  ),
-                ),
-              ),
-            );
+          if (!hasData || r <= left) return;
+          const local =
+            e.clientX - e.currentTarget.getBoundingClientRect().left - left;
+          const index = Math.round((local / (r - left)) * (times.length - 1));
+          setKeyboard(false);
+          setSelectedAt(
+            times[Math.min(times.length - 1, Math.max(0, index))] ?? null,
+          );
         }}
-        onPointerLeave={() => setHover(null)}
-        onBlur={() => setHover(null)}
-        onFocus={() => setHover(times.length - 1)}
+        onPointerLeave={() => setSelectedAt(null)}
+        onBlur={() => setSelectedAt(null)}
+        onFocus={() => {
+          setKeyboard(true);
+          setSelectedAt(times.at(-1) ?? null);
+        }}
         onKeyDown={(e) => {
-          if (e.key === "Escape") setHover(null);
-          if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
+          if (e.key === "Escape") setSelectedAt(null);
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
             e.preventDefault();
-            setHover(
-              Math.min(
-                times.length - 1,
-                Math.max(
-                  0,
-                  (i ?? times.length - 1) + (e.key === "ArrowLeft" ? -1 : 1),
-                ),
-              ),
+            setKeyboard(true);
+            setSelectedAt(
+              stepSample(times, selectedAt, e.key === "ArrowLeft" ? -1 : 1),
             );
           }
         }}
@@ -384,6 +380,25 @@ export function Chart({
           </div>
         )}
       </div>
+      <span
+        className="sr-only"
+        id={descriptionId}
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {i !== null && hasData && keyboard
+          ? [
+              new Date(times[i]).toLocaleString(locale),
+              ...lines.map((l) =>
+                [
+                  l.label,
+                  display(l.values[i], ru, prec),
+                  units(l.values[i]),
+                ].join(" "),
+              ),
+            ].join(", ")
+          : ""}
+      </span>
       {info && !mini && <div className={s.footnote}>{info}</div>}
     </section>
   );

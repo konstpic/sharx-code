@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { DashboardMetric } from "@/lib/dashboardMetrics";
-import { curvePaths, nearestTime, smoothSeries } from "./smoothSeries";
+import {
+  curvePaths,
+  nearestTime,
+  selectedSampleIndex,
+  smoothSeries,
+  stepSample,
+} from "./smoothSeries";
 
 const metric = (id: string, values: [number, number][]): DashboardMetric => ({
   id,
@@ -50,6 +56,21 @@ describe("smooth dashboard charts", () => {
     expect(model.lines.map((l) => l.values)).toEqual([[], [0], [2, 4]]);
     expect(model.peak).toBe(4);
     expect(smoothSeries([empty], 300).times).toEqual([]);
+  });
+  it("pins a keyboard selection while a rolling history shifts and expires", () => {
+    const times = Array.from({ length: 120 }, (_, i) => (i + 1) * 1000);
+    const selected = times[60];
+    const shifted = [...times.slice(1), 121000];
+    expect(selectedSampleIndex(times, selected)).toBe(60);
+    expect(selectedSampleIndex(shifted, selected)).toBe(59);
+    expect(stepSample(shifted, selected, 1)).toBe(times[61]);
+    expect(stepSample(shifted, selected, -1)).toBe(times[59]);
+    expect(selectedSampleIndex(shifted, times[0])).toBe(0);
+    expect(stepSample(shifted, times[0], -1)).toBe(shifted[0]);
+    expect(stepSample(shifted, times[0], 1)).toBe(shifted[1]);
+    expect(selectedSampleIndex(shifted, null)).toBeNull();
+    expect(selectedSampleIndex([], selected)).toBeNull();
+    expect(stepSample([], selected, 1)).toBeNull();
   });
   it("snaps to a real timestamp including both ends", () => {
     const times = [1, 4, 10];

@@ -46,6 +46,26 @@ export function nearestTime(times: number[], target: number) {
     : low;
 }
 
+// Keep the timestamp while polling shifts the history window. Only snap
+// to the closest remaining sample if the selected timestamp has expired.
+export function selectedSampleIndex(
+  times: number[],
+  selectedAt: number | null,
+) {
+  return selectedAt == null || !times.length
+    ? null
+    : nearestTime(times, selectedAt);
+}
+
+export function stepSample(
+  times: number[],
+  selectedAt: number | null,
+  delta: -1 | 1,
+) {
+  const index = selectedSampleIndex(times, selectedAt) ?? times.length - 1;
+  return times[Math.max(0, Math.min(times.length - 1, index + delta))] ?? null;
+}
+
 export function curvePaths(
   values: Value[],
   x: (index: number) => number,
