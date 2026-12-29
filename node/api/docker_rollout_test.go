@@ -24,9 +24,17 @@ func TestDockerUpdaterTriggerManagedWorker(t *testing.T) {
 	t.Setenv("XUI_DOCKER_UPDATER_TOKEN", "")
 	t.Chdir(t.TempDir()) // keep socket paths within the Unix length limit
 	r := gin.New()
+	r.GET("/status", func(c *gin.Context) { serveDockerUpdaterStatus(c, "guard.sock", "token") })
 	r.POST("/trigger", func(c *gin.Context) { serveDockerUpdaterTrigger(c, "guard.sock", "token") })
 	assertResult := func(want int, code string) {
 		t.Helper()
+		status := httptest.NewRecorder()
+		r.ServeHTTP(status, httptest.NewRequest(http.MethodGet, "/status", nil))
+		var info struct{ Enabled, RolloutManaged bool }
+		if status.Code != http.StatusOK || json.Unmarshal(status.Body.Bytes(), &info) != nil ||
+			info.Enabled != (want == http.StatusOK) || info.RolloutManaged != (code == dockerupdater.RolloutManagedCode) {
+			t.Fatalf("incorrect sidecar status %+v", info)
+		}
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/trigger", nil))
 		var reply struct{ Code string }

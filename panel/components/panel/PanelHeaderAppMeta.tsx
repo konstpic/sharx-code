@@ -35,7 +35,7 @@ export function PanelHeaderAppMeta({ variant = "shell" }: PanelHeaderAppMetaProp
   const { t } = useTranslation();
   const toast = useToast();
   const canUpdate = useCan("system:update");
-  const [rollout, setRollout] = useState<DockerUpdateJob | null>(null);
+  const [existingJob, setExistingJob] = useState<DockerUpdateJob | null>(null);
   const meta = usePublicAppMeta();
   const isLgUp = useIsLgUp();
   const [open, setOpen] = useState(false);
@@ -71,7 +71,7 @@ export function PanelHeaderAppMeta({ variant = "shell" }: PanelHeaderAppMetaProp
   }, [open, variant, canUpdate]);
 
   const onTriggerSidecar = () => {
-    setRollout(null);
+    setExistingJob(null);
     setTriggering(true);
     setOpen(false);
     setReleaseDetailsOpen(false);
@@ -121,7 +121,7 @@ export function PanelHeaderAppMeta({ variant = "shell" }: PanelHeaderAppMetaProp
         <GuardedRollout
           version={meta.latestVersion || meta.version}
           onShow={(job) => {
-            setRollout(job);
+            setExistingJob(job);
             closeModal();
             setUpdateProgressOpen(true);
           }}
@@ -284,7 +284,7 @@ export function PanelHeaderAppMeta({ variant = "shell" }: PanelHeaderAppMetaProp
       <DockerUpdateProgressModal
         open={updateProgressOpen}
         panelVersion={meta.version}
-        rollout={rollout}
+        existingJob={existingJob}
         onClose={() => setUpdateProgressOpen(false)}
       />
     </>

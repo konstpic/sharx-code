@@ -37,7 +37,32 @@ it("acknowledges the submitted field but retains edits made while saving", () =>
   const typed = { ...edited, form: { ...edited.form, pageSize: 45 } };
   const result = mergeSettingsDraft(typed, { ...edited.form, subPath: "/normalized/" }, 1, edited.form);
   expect(result.form).toMatchObject({ pageSize: 45, subPath: "/normalized/" });
+  expect(result.conflicts).toEqual([]);
+});
+
+it("keeps a local revert to the old baseline while the save is in flight", () => {
+  const reverted = { ...edited, form: { ...edited.form, pageSize: base.pageSize } };
+  const result = mergeSettingsDraft(reverted, edited.form, 1, edited.form);
+  expect(result.baseline.pageSize).toBe(50);
+  expect(result.form.pageSize).toBe(10);
+  expect(result.conflicts).toEqual([]);
+});
+
+it("retains a real conflict when the server diverges from the submitted field", () => {
+  const typed = { ...edited, form: { ...edited.form, pageSize: 45 } };
+  const result = mergeSettingsDraft(typed, { ...edited.form, pageSize: 20 }, 2, edited.form);
+  expect(result.baseline.pageSize).toBe(20);
+  expect(result.form.pageSize).toBe(45);
   expect(result.conflicts).toEqual(["pageSize"]);
+});
+
+it("clears a temporary conflict when a refresh preceded the save acknowledgement", () => {
+  const typed = { ...edited, form: { ...edited.form, pageSize: 45 } };
+  const refreshed = mergeSettingsDraft(typed, edited.form, 1);
+  expect(refreshed.conflicts).toEqual(["pageSize"]);
+  const result = mergeSettingsDraft(refreshed, edited.form, 1, edited.form);
+  expect(result.form.pageSize).toBe(45);
+  expect(result.conflicts).toEqual([]);
 });
 
 it("guards revision zero and keeps old servers compatible", () => {

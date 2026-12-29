@@ -27,9 +27,12 @@ export function mergeSettingsDraft(
   const conflicts: Field[] = [];
   for (const key of Object.keys(baseline) as Field[]) {
     const local = prior.form[key];
-    if (local === baseline[key] || local === prior.baseline[key] || local === submitted?.[key]) continue;
+    // An edit back to the old baseline while saving is still a new edit.
+    const sent = submitted?.[key];
+    const reference = sent ?? prior.baseline[key];
+    if (local === baseline[key] || local === reference) continue;
     Object.assign(form, { [key]: local });
-    if (prior.conflicts.includes(key) || baseline[key] !== prior.baseline[key]) {
+    if (baseline[key] !== reference || (sent === undefined && prior.conflicts.includes(key))) {
       conflicts.push(key);
     }
   }

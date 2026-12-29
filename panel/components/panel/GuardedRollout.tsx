@@ -36,14 +36,19 @@ export function GuardedRollout({ version, onShow }: Props) {
 
   useEffect(() => {
     let active = true;
-    Promise.all([getJson<Plan>(panel("api/server/updater/plan")), getJson<DockerUpdateJob | null>(panel("api/server/updater/job"))])
-      .then(([plan, job]) => {
-        if (!active) return;
-        if (plan.success && plan.obj?.multiNode) setWorkers((plan.obj.nodes ?? []).filter((n) => n.enable));
-        if (job.success) setLast(job.obj);
+    getJson<Plan>(panel("api/server/updater/plan"))
+      .then((plan) => {
+        if (active && plan.success && plan.obj?.multiNode) setWorkers((plan.obj.nodes ?? []).filter((n) => n.enable));
       })
       .catch(() => {
         if (active) setError(ru ? "Не удалось получить список нод." : "Could not load worker list.");
+      });
+    getJson<DockerUpdateJob | null>(panel("api/server/updater/job"))
+      .then((job) => {
+        if (active && job.success) setLast(job.obj);
+      })
+      .catch(() => {
+        if (active) setError(ru ? "Не удалось загрузить последнюю задачу." : "Could not load the last job.");
       });
     return () => { active = false; };
   }, [ru]);
@@ -62,11 +67,18 @@ export function GuardedRollout({ version, onShow }: Props) {
     }
   };
 
-  if (!workers.length && !last?.targetVersion && !error) return null;
   const running = last?.state === "running";
+  const skipped = last?.nodes?.filter((node) => node.enable && node.status === "skipped").length ?? 0;
+  const sidecarJob = last && !last.targetVersion ? (
+    <Button type="button" variant="secondary" onClick={() => onShow(last)}>
+      {running ? (ru ? "Ход обновления Watchtower" : "Watchtower progress") : (ru ? "Последняя задача Watchtower" : "Last Watchtower job")}
+      {skipped ? (ru ? ` · пропущено ${skipped}` : ` · skipped ${skipped}`) : null}
+    </Button>
+  ) : null;
+  if (!workers.length && !last?.targetVersion && !error) return sidecarJob;
   const canary = workers.find((w) => w.id === ids[0]);
   const valid = newer(target, "2.18.0");
-  return (
+  const rollout = (
     <details className="rounded-xl border border-[var(--border-strong)] p-4 text-[var(--fg)]" open={running || !!error || undefined}>
       <summary className="cursor-pointer text-sm font-semibold">
         <ShieldCheck className="mx-1 inline size-4 text-[var(--ifm-color-primary)]" aria-hidden />
@@ -133,4 +145,5 @@ export function GuardedRollout({ version, onShow }: Props) {
       </div>
     </details>
   );
+  return <>{sidecarJob}{rollout}</>;
 }

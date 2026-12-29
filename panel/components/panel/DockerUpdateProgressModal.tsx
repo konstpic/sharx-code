@@ -55,7 +55,7 @@ export type DockerUpdateJob = {
 };
 
 type Job = DockerUpdateJob;
-type Props = { open: boolean; panelVersion?: string; rollout?: Job | null; onClose?: () => void };
+type Props = { open: boolean; panelVersion?: string; existingJob?: Job | null; onClose?: () => void };
 
 function hasHttpResponse(err: unknown): number | null {
   if (err && typeof err === "object" && "response" in err) {
@@ -90,7 +90,7 @@ function progressOf(job: Job | null): number {
   return Math.max(3, Math.min(100, Math.round((targetsPart * 0.8 + panelPart * 0.2) * 100)));
 }
 
-export function DockerUpdateProgressModal({ open, panelVersion, rollout, onClose }: Props) {
+export function DockerUpdateProgressModal({ open, panelVersion, existingJob, onClose }: Props) {
   const { t, i18n } = useTranslation();
   const ru = i18n.language.startsWith("ru");
   const [job, setJob] = useState<Job | null>(null);
@@ -116,8 +116,8 @@ export function DockerUpdateProgressModal({ open, panelVersion, rollout, onClose
 
     const finishIfDone = (j: Job): boolean => {
       if (j.state === "running") return false;
-      // The panel image changed — reload to pick up the new UI. Problems stay on screen instead.
-      if (j.state === "done" && j.panel.status === "updated") scheduleReload();
+      // Reload only for a new update started in this dialog. Reopening a saved result is read-only.
+      if (!existingJob && j.state === "done" && j.panel.status === "updated") scheduleReload();
       return true;
     };
 
@@ -127,7 +127,7 @@ export function DockerUpdateProgressModal({ open, panelVersion, rollout, onClose
         const res = await getJson<Job | null>(panel("api/server/updater/job"));
         if (!alive()) return;
         setReconnecting(false);
-        if (rollout && (!res.success || res.obj?.id !== rollout.id)) {
+        if (existingJob && (!res.success || res.obj?.id !== existingJob.id)) {
           setFatal(ru ? "Эта задача больше недоступна." : "This job is no longer available.");
           return;
         }
@@ -153,11 +153,11 @@ export function DockerUpdateProgressModal({ open, panelVersion, rollout, onClose
     };
 
     (async () => {
-      // A rollout is launched by the explicit button click only. Reopening its
+      // An existing job is read-only. Reopening its
       // progress dialog must never launch a new job, even in React Strict Mode.
-      if (rollout) {
-        setJob(rollout);
-        if (!finishIfDone(rollout)) void poll();
+      if (existingJob) {
+        setJob(existingJob);
+        if (!finishIfDone(existingJob)) void poll();
         return;
       }
       // Starting is idempotent on the server: if a job is already running it is returned as is.
@@ -188,10 +188,11 @@ export function DockerUpdateProgressModal({ open, panelVersion, rollout, onClose
       if (timer) window.clearTimeout(timer);
       if (reloadTimer) window.clearTimeout(reloadTimer);
     };
-  }, [open, t, rollout, ru]);
+  }, [open, t, existingJob, ru]);
 
-  const guarded = Boolean(rollout?.targetVersion || job?.targetVersion);
+  const guarded = Boolean(existingJob?.targetVersion || job?.targetVersion);
 
+  const canClose = Boolean(existingJob) || guarded;
   const finished = job != null && job.state !== "running";
   const progress = useMemo(() => (finished ? 100 : progressOf(job)), [job, finished]);
 
@@ -236,13 +237,13 @@ export function DockerUpdateProgressModal({ open, panelVersion, rollout, onClose
   return (
     <Modal
       open={open}
-      onClose={() => { if (guarded) onClose?.(); }}
-      closeOnEscape={guarded}
-      closable={guarded}
+      onClose={() => { if (canClose) onClose?.(); }}
+      closeOnEscape={canClose}
+      closable={canClose}
       title={t("menu.dockerUpdateModalTitle", { defaultValue: "Updating containers" })}
       width={520}
       footer={
-        guarded ? (
+        canClose ? (
           <Button variant="secondary" onClick={onClose}>{ru ? "Закрыть" : "Close"}</Button>
         ) : finished || fatal ? (
           <div className="flex justify-end">
@@ -258,8 +259,8 @@ export function DockerUpdateProgressModal({ open, panelVersion, rollout, onClose
         <p className="text-sm text-[var(--fg-muted)]">
           {guarded ? (
             <>
-              {ru ? "Ноды" : "Workers"} → v{job?.targetVersion ?? rollout?.targetVersion}
-              {" · "}{ru ? "Группа" : "Batch"} {job?.batchSize ?? rollout?.batchSize}
+              {ru ? "Ноды" : "Workers"} → v{job?.targetVersion ?? existingJob?.targetVersion}
+              {" · "}{ru ? "Группа" : "Batch"} {job?.batchSize ?? existingJob?.batchSize}
               {job?.phase === "preflight" ? (ru ? " · Предпроверка" : " · Preflight") : null}
               {job?.phase === "canary" ? (ru ? " · Проверка первой ноды" : " · Canary") : null}
             </>
@@ -284,7 +285,9 @@ export function DockerUpdateProgressModal({ open, panelVersion, rollout, onClose
                 : (ru ? "Все выбранные ноды прошли проверку." : "All selected workers passed their health checks.")
               : hasErrors
               ? t("menu.dockerUpdateFinishedWithErrors", { defaultValue: "Finished with problems — see the failed items below." })
-              : job?.panel.status === "updated"
+              : existingJob
+                ? (ru ? "Обновление завершено." : "Update complete.")
+                : job?.panel.status === "updated"
                 ? t("menu.dockerUpdateFinishedOk", { defaultValue: "Update finished. The page will reload." })
                 : t("menu.dockerUpdateFinishedNoChange", { defaultValue: "Finished — nothing needed a restart." })}
           </p>

@@ -122,6 +122,7 @@ type dockerUpdateEnv interface {
 	MultiNode() bool
 	IsColocated(n *model.Node) bool
 	TriggerNode(ctx context.Context, n *model.Node) error
+	RolloutManaged(ctx context.Context, n *model.Node) (bool, error)
 	ProbeNode(ctx context.Context, n *model.Node) (dockerNodeProbe, error)
 	ListBalancers() ([]*model.Balancer, error)
 	TriggerBalancer(ctx context.Context, b *model.Balancer) error
@@ -442,6 +443,13 @@ func (r *dockerUpdateRunner) run(ctx context.Context, resumed bool) {
 	})
 }
 
+func (r *dockerUpdateRunner) skipRolloutManaged(i int) {
+	r.updateNode(i, func(n *DockerUpdateJobNode) {
+		n.Status = DockerUpdateStepSkipped
+		n.Message = "sharx-rollout"
+	})
+}
+
 // updateOneNode triggers one worker's updater and decides the outcome from observable facts.
 func (r *dockerUpdateRunner) updateOneNode(ctx context.Context, i int, resumed bool) {
 	nodeID := r.snapshotNode(i).ID
@@ -464,6 +472,7 @@ func (r *dockerUpdateRunner) updateOneNode(ctx context.Context, i int, resumed b
 	}
 
 	cur := r.snapshotNode(i)
+	checkManaged := cur.TriggeredAt != 0
 	triggerDone := make(chan error, 1)
 	triggeredAt := r.env.Now()
 	// settleAt: from then on "online, same version, never seen offline" means already up to date.
@@ -498,10 +507,7 @@ func (r *dockerUpdateRunner) updateOneNode(ctx context.Context, i int, resumed b
 			case err := <-triggerDone:
 				triggerDone = nil
 				if errors.Is(err, errRolloutManaged) {
-					r.updateNode(i, func(n *DockerUpdateJobNode) {
-						n.Status = DockerUpdateStepSkipped
-						n.Message = "sharx-rollout"
-					})
+					r.skipRolloutManaged(i)
 					return
 				}
 				triggerErr = err
@@ -528,7 +534,17 @@ func (r *dockerUpdateRunner) updateOneNode(ctx context.Context, i int, resumed b
 		} else {
 			snap := r.snapshotNode(i)
 			changed := probe.Version != "" && snap.VersionBefore != "" && probe.Version != snap.VersionBefore
-			if changed || (snap.SawOffline && probe.Version != "") {
+			// A panel restart may have lost the guard's "skip" response.
+			// Retry a transient status failure within the existing deadline.
+			if checkManaged && !changed {
+				managed, err := r.env.RolloutManaged(ctx, node)
+				if err == nil && managed {
+					r.skipRolloutManaged(i)
+					return
+				}
+				checkManaged = err != nil
+			}
+			if changed || (!checkManaged && snap.SawOffline && probe.Version != "") {
 				msg := ""
 				if !changed {
 					msg = "restarted, version unchanged"
@@ -540,7 +556,7 @@ func (r *dockerUpdateRunner) updateOneNode(ctx context.Context, i int, resumed b
 				})
 				return
 			}
-			if !settleAt.IsZero() && !r.env.Now().Before(settleAt) {
+			if !checkManaged && !settleAt.IsZero() && !r.env.Now().Before(settleAt) {
 				r.updateNode(i, func(n *DockerUpdateJobNode) {
 					n.Status = DockerUpdateStepUpToDate
 					n.VersionAfter = probe.Version
