@@ -21,6 +21,7 @@ import (
 	"github.com/konstpic/sharx-code/v2/mesh/embedded"
 	"github.com/konstpic/sharx-code/v2/node/auth"
 	"github.com/konstpic/sharx-code/v2/util/dockerupdater"
+	"github.com/konstpic/sharx-code/v2/util/netinfo"
 )
 
 const maxApplyBody = 2 << 20 // 2 MiB is far above any real spec
@@ -85,6 +86,9 @@ func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
 		"agentVersion":   config.GetVersion(),
 		"engineVersions": engineVersions(),
 		"status":         s.eng.Status(),
+		// Interface addresses of this host per family; shown in the panel next to
+		// the balancer's IPv4/IPv6 reachability check.
+		"interfaces": netinfo.HostInterfaces(),
 	})
 }
 
