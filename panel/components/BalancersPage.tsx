@@ -840,7 +840,11 @@ function PoolModal({
   const chosen = inbounds.find((i) => i.id === inboundId);
   const udp = isUdpProtocol(chosen?.protocol);
   const engineBlocksUdp = udp && balancer.engine !== "nginx";
-  const failoverSupported = !!chosen && FAILOVER_JSON_PROTOCOLS.has(String(chosen.protocol).toLowerCase());
+  // undefined = inbound metadata is not loaded yet (support unknown); true/false = confirmed.
+  // Only a confirmed unsupported protocol may coerce the stored mode on save.
+  const failoverSupported: boolean | undefined = chosen
+    ? FAILOVER_JSON_PROTOCOLS.has(String(chosen.protocol).toLowerCase())
+    : undefined;
 
   // New pool: members default to the inbound's nodes.
   useEffect(() => {
@@ -871,8 +875,11 @@ function PoolModal({
     setSaving(true);
     const port = Number.parseInt(listenPort, 10) || 0;
     // Failover JSON is only available for protocols the JSON subscription builder
-    // can emit an outbound for; fall back to the plain "balancer only" mode.
-    const effectiveSubMode: SubMode = subMode === "failover" && !failoverSupported ? "replace" : subMode;
+    // can emit an outbound for; fall back to the plain "balancer only" mode only
+    // when the inbound metadata confirms the protocol is unsupported. While the
+    // metadata is still loading (failoverSupported === undefined) keep the stored
+    // mode: the backend validates the protocol anyway.
+    const effectiveSubMode: SubMode = subMode === "failover" && failoverSupported === false ? "replace" : subMode;
     const r = await postJson(
       panel("balancer/pool/save"),
       {
@@ -1020,7 +1027,7 @@ function PoolModal({
           <span className="mb-1.5 block text-xs font-medium text-[var(--fg-muted)]">{t("pages.balancers.subscription", { defaultValue: "What the client gets in the subscription" })}</span>
           <div className="grid gap-2 sm:grid-cols-2">
             {modes
-              .filter((m) => m.id !== "failover" || failoverSupported)
+              .filter((m) => m.id !== "failover" || failoverSupported !== false)
               .map((m) => (
                 <RadioOptionCard
                   key={m.id}
@@ -1035,7 +1042,7 @@ function PoolModal({
                 />
               ))}
           </div>
-          {!failoverSupported ? (
+          {failoverSupported === false ? (
             <p className="mt-2 text-xs text-[var(--fg-subtle)]">
               {t("pages.balancers.subFailoverUnsupported", {
                 defaultValue: "Failover JSON is not available for {{protocol}} inbounds: the JSON subscription cannot build an outbound for this protocol.",
