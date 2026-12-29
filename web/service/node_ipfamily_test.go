@@ -23,6 +23,9 @@ func TestAddressHostPort(t *testing.T) {
 		{"node.example.com:9000", "node.example.com", 9000},
 		{"http://[2a12:bec4::1]:8080", "2a12:bec4::1", 8080},
 		{"https://[2a12:bec4::1]", "2a12:bec4::1", 443},
+		// An explicit but invalid port is rejected (port 0), never the scheme default.
+		{"http://127.0.0.1:65536", "127.0.0.1", 0},
+		{"http://127.0.0.1:0", "127.0.0.1", 0},
 		{"", "", 0},
 	}
 	for _, tc := range cases {
@@ -235,12 +238,17 @@ func TestBalancerPoolBackendFamilySpecIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sp := svc.buildSpecFor(full)
+	sp, eps := svc.buildSpec(full)
 	if len(sp.Pools) != 1 || len(sp.Pools[0].Members) != 1 {
 		t.Fatalf("spec pools = %+v", sp.Pools)
 	}
 	if got := sp.Pools[0].Members[0].Host; got != "2a12:bec4::1" {
 		t.Fatalf("ipv6 backend host = %q, want 2a12:bec4::1", got)
+	}
+	// The applied-endpoint map records exactly what went into the spec (used for
+	// endpoint display and ping-weight matching instead of resolving DNS again).
+	if ep := eps[pool.Id][n.Id]; ep.host != "2a12:bec4::1" || ep.port != 443 {
+		t.Fatalf("endpoint map = %+v, want 2a12:bec4::1:443", ep)
 	}
 	// Switching the pool back to auto keeps the node's primary (IPv4) address.
 	if err := db.Model(&model.BalancerPool{}).Where("id = ?", pool.Id).Update("backend_ip_version", model.IPVersionAuto).Error; err != nil {
@@ -389,5 +397,103 @@ func TestUpdateNodeHealthKeepsIPConfig(t *testing.T) {
 	}
 	if got.IPVersion != model.IPVersionIPv6 || got.AddressIPv6 != "http://[2a12:bec4::9]:8080" {
 		t.Fatalf("health write reverted the IP config: ip_version=%q address_ipv6=%q", got.IPVersion, got.AddressIPv6)
+	}
+}
+
+// TestBalancerBackendOverrideNotReplacedByNodeIPv6 guards the override contract: an
+// explicit member AddressOverride resolves on its own and is never swapped for the
+// node's IPv6 address; the node fallback only applies to members without an override.
+func TestBalancerBackendOverrideNotReplacedByNodeIPv6(t *testing.T) {
+	override := model.BalancerPoolMember{NodeId: 1, NodeAddr: "192.0.2.10", NodeAddrIPv6: "2a12:bec4::1", AddressOverride: "192.0.2.44"}
+	if host, port := balancerBackendFamily(override, 8443, nil, model.IPVersionIPv6); host != "192.0.2.44" || port != 8443 {
+		t.Fatalf("override with ipv6 family = %s:%d, want the override 192.0.2.44:8443", host, port)
+	}
+	if host, _ := balancerBackendFamily(override, 8443, nil, model.IPVersionAuto); host != "192.0.2.44" {
+		t.Fatalf("override with auto = %s", host)
+	}
+	nodeOnly := model.BalancerPoolMember{NodeId: 2, NodeAddr: "192.0.2.10", NodeAddrIPv6: "2a12:bec4::1"}
+	if host, _ := balancerBackendFamily(nodeOnly, 8443, nil, model.IPVersionIPv6); host != "2a12:bec4::1" {
+		t.Fatalf("node member with ipv6 family = %s, want the node IPv6 address", host)
+	}
+}
+
+// TestUpdateNodeAddressIPv6PresenceFlag covers the lost-update fix: address_ipv6 is
+// written only when the request provided the field (presence flag), so a partial
+// update never clears or overwrites a stored IPv6 URL with a stale copy.
+func TestUpdateNodeAddressIPv6PresenceFlag(t *testing.T) {
+	db := testdb.New(t)
+	n := &model.Node{Name: "N1", Address: "http://192.0.2.10:8080", AddressIPv6: "http://[2a12:bec4::9]:8080", IPVersion: model.IPVersionIPv6, Enable: true}
+	if err := db.Create(n).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &NodeService{}
+	// Field omitted (presence flag false): the stored IPv6 URL stays untouched.
+	if err := svc.UpdateNode(&model.Node{Id: n.Id, Name: "N1-renamed"}); err != nil {
+		t.Fatal(err)
+	}
+	var got model.Node
+	if err := db.First(&got, n.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.AddressIPv6 != "http://[2a12:bec4::9]:8080" {
+		t.Fatalf("partial update changed address_ipv6: %q", got.AddressIPv6)
+	}
+	if got.Name != "N1-renamed" || got.IPVersion != model.IPVersionIPv6 {
+		t.Fatalf("partial update: name=%q ip_version=%q", got.Name, got.IPVersion)
+	}
+	// Explicit empty value clears the field.
+	if err := svc.UpdateNode(&model.Node{Id: n.Id, AddressIPv6: "", AddressIPv6Set: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&got, n.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.AddressIPv6 != "" {
+		t.Fatalf("explicit clear kept address_ipv6: %q", got.AddressIPv6)
+	}
+	// Explicit value writes it (trimmed).
+	if err := svc.UpdateNode(&model.Node{Id: n.Id, AddressIPv6: "  http://[2a12:bec4::7]:8080  ", AddressIPv6Set: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&got, n.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.AddressIPv6 != "http://[2a12:bec4::7]:8080" {
+		t.Fatalf("address_ipv6 = %q", got.AddressIPv6)
+	}
+}
+
+// TestBalancerAppliedEndpointReusedForDisplay covers the DNS-consistency fix: the
+// endpoint actually pushed to the agent (cached per balancer on apply) is reused for
+// display instead of resolving the host again.
+func TestBalancerAppliedEndpointReusedForDisplay(t *testing.T) {
+	const balancerId, poolId, nodeId = 424242, 7, 3
+	balancerAppliedEndpoints.Store(balancerId, balancerEndpointMap{poolId: {nodeId: {host: "192.0.2.77", port: 8443}}})
+	t.Cleanup(func() { balancerAppliedEndpoints.Delete(balancerId) })
+	b := &model.Balancer{Id: balancerId, Engine: model.BalancerEngineHAProxy, Pools: []model.BalancerPool{{
+		Id: poolId, InboundId: 1, InboundPort: 443, BackendIPVersion: model.IPVersionIPv6,
+		Members: []model.BalancerPoolMember{{NodeId: nodeId, NodeAddr: "192.0.2.10", NodeAddrIPv6: "2a12:bec4::1", Enable: true}},
+	}}}
+	(&BalancerService{}).PopulateBackendEndpoints(b)
+	m := b.Pools[0].Members[0]
+	if m.BackendHost != "192.0.2.77" || m.BackendPort != 8443 {
+		t.Fatalf("display endpoint = %s:%d, want the applied 192.0.2.77:8443", m.BackendHost, m.BackendPort)
+	}
+	// A member that is not in the applied map falls back to the current configuration.
+	b.Pools[0].Members = append(b.Pools[0].Members, model.BalancerPoolMember{NodeId: 99, NodeAddr: "192.0.2.10", NodeAddrIPv6: "2a12:bec4::2", Enable: true})
+	(&BalancerService{}).PopulateBackendEndpoints(b)
+	if m2 := b.Pools[0].Members[1]; m2.BackendHost != "2a12:bec4::2" {
+		t.Fatalf("fallback endpoint = %s, want the resolved node IPv6 2a12:bec4::2", m2.BackendHost)
+	}
+}
+
+// TestProbeTargetsDropInvalidPort: an explicit out-of-range port must not turn into a
+// probe of port 80/443; the target is dropped.
+func TestProbeTargetsDropInvalidPort(t *testing.T) {
+	if got := probeTargets("http://127.0.0.1:65536"); len(got) != 0 {
+		t.Fatalf("invalid explicit port produced targets: %+v", got)
+	}
+	if got := probeTargets("http://127.0.0.1:65536", "http://127.0.0.1:8080"); len(got) != 1 || got[0].port != 8080 {
+		t.Fatalf("targets = %+v, want only the valid 8080 target", got)
 	}
 }

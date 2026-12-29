@@ -958,7 +958,10 @@ func meshBridge(ctx context.Context, action string, body json.RawMessage) (any, 
 			return nil, e
 		}
 		for _, b := range balancers {
-			out = append(out, map[string]any{"uuid": fmt.Sprint("balancer-", b.Id), "name": fmt.Sprint("balancer-", b.Id), "displayName": b.Name, "address": hostNodeAddress(balancerAgentBaseURL(&b)), "enabled": b.Enable})
+			// Mesh inventory keeps the primary (IPv4) API address: embedded enrollment
+			// rejects IPv6 (mesh/embedded.go); the ip_version preference only affects
+			// panel-to-agent requests (balancerAgentBaseURL).
+			out = append(out, map[string]any{"uuid": fmt.Sprint("balancer-", b.Id), "name": fmt.Sprint("balancer-", b.Id), "displayName": b.Name, "address": hostNodeAddress(b.ApiAddress), "enabled": b.Enable})
 		}
 		return out, nil
 	case "mesh-agent":

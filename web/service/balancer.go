@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -278,7 +279,11 @@ func (s *BalancerService) Delete(id int) error {
 		return e
 	}
 	defer TriggerHostSync()
-	return database.GetDB().Delete(&model.Balancer{}, id).Error
+	if err := database.GetDB().Delete(&model.Balancer{}, id).Error; err != nil {
+		return err
+	}
+	balancerAppliedEndpoints.Delete(id)
+	return nil
 }
 
 // Reorder stores the manual order of balancers.
@@ -542,7 +547,14 @@ func balancerBackendFamily(m model.BalancerPoolMember, inboundPort int, meshAddr
 		port = inboundPort
 	}
 	if !viaMesh {
-		host = resolveBackendFamily(host, m.NodeAddrIPv6, model.NormalizeIPVersion(backendIPVersion))
+		// An explicit member override (AddressOverride) resolves on its own: the node's
+		// IPv6 address is only a fallback for members that use the node address. Mixing
+		// them would send an overridden member to a different (node) listener.
+		nodeV6 := m.NodeAddrIPv6
+		if strings.TrimSpace(m.AddressOverride) != "" {
+			nodeV6 = ""
+		}
+		host = resolveBackendFamily(host, nodeV6, model.NormalizeIPVersion(backendIPVersion))
 	}
 	return host, port
 }
@@ -589,7 +601,42 @@ func pickHostFamily(host, family string) string {
 	if err != nil || len(ips) == 0 {
 		return ""
 	}
-	return ips[0].String()
+	// Stable pick regardless of resolver answer order: the applied spec, endpoint
+	// display and ping-weight matching all rely on the same literal.
+	candidates := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		candidates = append(candidates, ip.String())
+	}
+	sort.Strings(candidates)
+	return candidates[0]
+}
+
+// balancerEndpoint is one member endpoint of the applied spec.
+type balancerEndpoint struct {
+	host string
+	port int
+}
+
+// balancerEndpointMap maps pool id -> node id -> applied backend endpoint.
+type balancerEndpointMap map[int]map[int]balancerEndpoint
+
+// balancerAppliedEndpoints keeps the member endpoints of the last spec successfully
+// pushed to each balancer (balancer id -> balancerEndpointMap). The agent reports
+// exactly these hosts/ports in its live status, so endpoint display and ping
+// auto-weights reuse them instead of resolving DNS again (a different answer order or
+// record set would show another endpoint and break the RTT match).
+var balancerAppliedEndpoints sync.Map
+
+func balancerAppliedEndpoint(balancerId, poolId, nodeId int) (balancerEndpoint, bool) {
+	v, ok := balancerAppliedEndpoints.Load(balancerId)
+	if !ok {
+		return balancerEndpoint{}, false
+	}
+	pools, _ := v.(balancerEndpointMap)
+	if ep, ok := pools[poolId][nodeId]; ok && ep.host != "" {
+		return ep, true
+	}
+	return balancerEndpoint{}, false
 }
 
 // PopulateBackendEndpoints enriches the response without replacing the public
@@ -599,13 +646,28 @@ func (s *BalancerService) PopulateBackendEndpoints(b *model.Balancer) {
 	for _, p := range b.Pools {
 		for i := range p.Members {
 			m := &p.Members[i]
+			// Show the endpoint the agent was actually given (last applied spec); fall
+			// back to resolving the current configuration when the pool or member was
+			// not part of it yet.
+			if ep, ok := balancerAppliedEndpoint(b.Id, p.Id, m.NodeId); ok {
+				m.BackendHost, m.BackendPort = ep.host, ep.port
+				continue
+			}
 			m.BackendHost, m.BackendPort = balancerBackendFamily(*m, p.InboundPort, meshAddresses, p.BackendIPVersion)
 		}
 	}
 }
 
 func (s *BalancerService) buildSpecFor(b *model.Balancer) spec.Spec {
+	sp, _ := s.buildSpec(b)
+	return sp
+}
+
+// buildSpec builds the deployable spec and the member endpoint map of that spec
+// (pool id -> node id -> endpoint actually placed into the spec).
+func (s *BalancerService) buildSpec(b *model.Balancer) (spec.Spec, balancerEndpointMap) {
 	out := spec.Spec{Engine: b.Engine, Pools: []spec.Pool{}}
+	endpoints := balancerEndpointMap{}
 	meshDisabled := meshPoolDisabled()
 	meshAddresses := meshAddressesForBalancer(b.Id)
 	for _, p := range b.Pools {
@@ -629,14 +691,19 @@ func (s *BalancerService) buildSpecFor(b *model.Balancer) spec.Spec {
 				continue
 			}
 			sp.Members = append(sp.Members, spec.Member{Host: host, Port: bport, Weight: m.Weight, Backup: m.Backup})
+			if endpoints[p.Id] == nil {
+				endpoints[p.Id] = map[int]balancerEndpoint{}
+			}
+			endpoints[p.Id][m.NodeId] = balancerEndpoint{host: host, port: bport}
 		}
 		if len(sp.Members) == 0 {
 			logger.Warningf("balancer %d: pool %d has no usable members, not deployed", b.Id, p.Id)
+			delete(endpoints, p.Id)
 			continue
 		}
 		out.Pools = append(out.Pools, sp)
 	}
-	return out
+	return out, endpoints
 }
 
 // ---------- agent communication ----------
@@ -833,7 +900,7 @@ func (s *BalancerService) Apply(id int) error {
 	if err != nil {
 		return err
 	}
-	sp := s.buildSpecFor(b)
+	sp, endpoints := s.buildSpec(b)
 	hash := sp.Hash()
 	db := database.GetDB()
 	cfgLog := balancerLog(b, "config")
@@ -867,6 +934,7 @@ func (s *BalancerService) Apply(id int) error {
 		return errors.New(msg)
 	}
 	cfgLog.Infof("[Balancer: %s] agent applied config %s", b.Name, hash[:12])
+	balancerAppliedEndpoints.Store(id, endpoints)
 	db.Model(&model.Balancer{}).Where("id = ?", id).Updates(map[string]any{"applied_hash": hash, "last_applied_at": time.Now().Unix(), "last_error": ""})
 	_, _ = s.Refresh(id)
 	return nil

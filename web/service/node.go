@@ -308,15 +308,17 @@ func (s *NodeService) UpdateNode(node *model.Node) error {
 		updates["address"] = node.Address
 	}
 	// Dual-stack API addressing: an empty IPVersion means "not provided" (partial
-	// updates from health checks keep the stored value); AddressIPv6 is compared
-	// against the stored value so the operator can clear it from the form.
+	// updates keep the stored value). address_ipv6 is written only when the caller
+	// provided the field (AddressIPv6Set): an omitted field keeps the stored value, an
+	// empty provided value clears it. The requested value is written as is, never
+	// compared against a stored snapshot, so a concurrent save cannot be overwritten.
 	if v := strings.TrimSpace(node.IPVersion); v != "" {
 		if nv := model.NormalizeIPVersion(v); nv != model.NormalizeIPVersion(existingNode.IPVersion) {
 			updates["ip_version"] = nv
 		}
 	}
-	if v6 := strings.TrimSpace(node.AddressIPv6); v6 != strings.TrimSpace(existingNode.AddressIPv6) {
-		updates["address_ipv6"] = v6
+	if node.AddressIPv6Set {
+		updates["address_ipv6"] = strings.TrimSpace(node.AddressIPv6)
 	}
 
 	// Update TLS settings if provided

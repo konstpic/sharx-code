@@ -51,9 +51,13 @@ func addressHostPort(raw string) (string, int) {
 		return "", 0
 	}
 	if p := u.Port(); p != "" {
-		if n, err := strconv.Atoi(p); err == nil && n > 0 && n <= 65535 {
-			return host, n
+		// An explicit port must be valid: an out-of-range explicit port means "invalid
+		// endpoint" (port 0), never the scheme default, which could probe another listener.
+		n, err := strconv.Atoi(p)
+		if err != nil || n <= 0 || n > 65535 {
+			return host, 0
 		}
+		return host, n
 	}
 	if u.Scheme == "https" {
 		return host, 443

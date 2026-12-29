@@ -105,9 +105,15 @@ func (s *BalancerService) RecomputeAutoWeights() {
 			case "load":
 				weight = loadWeight(serverSvc, nodeSvc, m.NodeId)
 			case "ping":
-				// The agent reports the member host it was actually given in the spec
-				// (backend_ip_version resolved), so match the RTT against the same endpoint.
-				host, port := balancerBackendFamily(m, p.InboundPort, meshAddresses, p.BackendIPVersion)
+				// Match the RTT against the endpoint the agent was actually given in the
+				// applied spec; resolve DNS only when the member was not part of it yet.
+				var host string
+				var port int
+				if ep, ok := balancerAppliedEndpoint(p.BalancerId, p.Id, m.NodeId); ok {
+					host, port = ep.host, ep.port
+				} else {
+					host, port = balancerBackendFamily(m, p.InboundPort, meshAddresses, p.BackendIPVersion)
+				}
 				weight = pingWeight(liveStatus, p.Id, host, port)
 			default:
 				continue
