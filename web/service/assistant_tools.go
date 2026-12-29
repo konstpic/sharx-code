@@ -516,6 +516,10 @@ func (a *Assistant) Step(ctx context.Context, actor int, id string, index int) (
 			result.ID, result.Detail, err = executeAssistantRoutingAs(ctx, p.owner, s, Actor{Principal: principal})
 		}
 	} else {
+		if s.Tool == "set_setting" || s.Tool == "set_grafana_endpoint" {
+			// The operator approving the plan can differ from its resource owner.
+			ctx = context.WithValue(ctx, assistantSettingsOperatorKey{}, actor)
+		}
 		result.ID, result.Detail, err = assistantExecute(ctx, p.owner, s)
 	}
 	if err != nil {

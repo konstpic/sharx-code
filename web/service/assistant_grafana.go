@@ -10,7 +10,6 @@ import (
 
 	"github.com/konstpic/sharx-code/v2/database"
 	"github.com/konstpic/sharx-code/v2/database/model"
-	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -57,7 +56,8 @@ func applyGrafanaDraft(ctx context.Context, s AssistantStep) (int, string, error
 	if s.grafanaDraftVersion == "" || (s.Setting != "grafanaLokiUrl" && s.Setting != "grafanaVictoriaMetricsUrl") {
 		return 0, "", errors.New("review the operator-supplied Grafana collector")
 	}
-	err := database.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := withAssistantSettingsRevision(ctx, s.Setting, func(writer *SettingService) error {
+		tx := writer.db()
 		for _, kv := range []model.Setting{{Key: "grafanaEnable", Value: "false"}, {Key: s.Setting, Value: ""}} {
 			if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoNothing: true}).Create(&kv).Error; err != nil {
 				return err
