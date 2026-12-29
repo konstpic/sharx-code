@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 
@@ -114,6 +116,105 @@ func TestBalancerAgentBaseURLIPv6Switch(t *testing.T) {
 	}
 	if b2.ApiAddressIPv6 != "http://[2a12:bec4::2]:8080" {
 		t.Fatalf("api_address_ipv6 = %q", b2.ApiAddressIPv6)
+	}
+}
+
+func TestNodeIPv6WithoutScheme(t *testing.T) {
+	for _, tc := range []struct {
+		mode string
+		tls  bool
+		want string
+	}{
+		{"legacy", false, "http://[::1]:8080"},
+		{"legacy", true, "https://[::1]:8080"},
+		{"pairing", false, "http://[::1]:8080"},
+		{"pairing", true, "https://[::1]:8080"},
+	} {
+		n := &model.Node{AddressIPv6: "[::1]:8080", IPVersion: model.IPVersionIPv6, AuthMode: tc.mode, UseTLS: tc.tls}
+		base := nodeRequestBaseURL(n)
+		if base != tc.want || nodeAPIURL(n, n.AddressIPv6) != tc.want {
+			t.Errorf("%s TLS=%v: request %q, probe %q, want %q", tc.mode, tc.tls, base, nodeAPIURL(n, n.AddressIPv6), tc.want)
+		}
+	}
+}
+
+func TestNodeIPCheckInvalidation(t *testing.T) {
+	db := testdb.New(t)
+	svc := &NodeService{}
+	n := &model.Node{Name: "N", Address: "http://127.0.0.1:1", AddressIPv6: "http://[::1]:1"}
+	if err := db.Create(n).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		edit model.Node
+		keep bool
+	}{
+		{model.Node{Name: "renamed"}, true},
+		{model.Node{AddressIPv6Set: true, AddressIPv6: n.AddressIPv6}, true},
+		{model.Node{AddressIPv6Set: true}, false},
+		{model.Node{Address: "http://127.0.0.1:2"}, false},
+		{model.Node{UseTLS: true}, false},
+	} {
+		if _, err := svc.CheckNodeIP(n); err != nil {
+			t.Fatal(err)
+		}
+		tc.edit.Id = n.Id
+		if err := svc.UpdateNode(&tc.edit); err != nil {
+			t.Fatal(err)
+		}
+		if !tc.keep {
+			// A check that started before the edit must not repopulate the badge.
+			if _, err := svc.CheckNodeIP(n); err == nil {
+				t.Error("accepted a probe of the old node configuration")
+			}
+		}
+		fresh, err := svc.GetNode(n.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (fresh.IPCheck != "") != tc.keep {
+			t.Fatalf("stored ip_check = %q, keep = %v", fresh.IPCheck, tc.keep)
+		}
+		n = fresh
+	}
+}
+
+func TestBalancerIPCheckInvalidation(t *testing.T) {
+	testdb.New(t)
+	svc := &BalancerService{}
+	b := &model.Balancer{Name: "LB", Address: "lb.example.com", ApiAddress: "http://127.0.0.1:1", ApiAddressIPv6: "http://[::1]:1"}
+	if err := svc.Add(b); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"name", "ipv6", "ipv4"} {
+		if _, err := svc.CheckBalancerIP(b); err != nil {
+			t.Fatal(err)
+		}
+		edit := *b
+		switch field {
+		case "name":
+			edit.Name = "renamed"
+		case "ipv6":
+			edit.ApiAddressIPv6 = ""
+		case "ipv4":
+			edit.ApiAddress = "http://127.0.0.1:2"
+		}
+		if err := svc.Update(&edit); err != nil {
+			t.Fatal(err)
+		}
+		if field != "name" {
+			if _, err := svc.CheckBalancerIP(b); err == nil {
+				t.Error("accepted a probe of the old agent configuration")
+			}
+		}
+		fresh, err := svc.Get(b.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (fresh.IPCheck != "") != (field == "name") {
+			t.Fatalf("after changing %s: stored ip_check = %q", field, fresh.IPCheck)
+		}
+		b = fresh
 	}
 }
 
@@ -249,6 +350,31 @@ func TestBalancerPoolBackendFamilySpecIntegration(t *testing.T) {
 	// endpoint display and ping-weight matching instead of resolving DNS again).
 	if ep := eps[pool.Id][n.Id]; ep.host != "2a12:bec4::1" || ep.port != 443 {
 		t.Fatalf("endpoint map = %+v, want 2a12:bec4::1:443", ep)
+	}
+	// The agent accepted the IPv6 spec but its apply response was lost. A
+	// matching status must repair the cached IPv4 target without another push.
+	hash := sp.Hash()
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/status" || r.Method != http.MethodGet {
+			t.Errorf("unexpected agent call %s %s", r.Method, r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"status":{"hash":"` + hash + `"}}`))
+	}))
+	defer agent.Close()
+	if err := db.Model(bal).Update("api_address", agent.URL).Error; err != nil {
+		t.Fatal(err)
+	}
+	balancerAppliedEndpoints.Store(bal.Id, balancerEndpointMap{pool.Id: {n.Id: {host: "192.0.2.10", port: 443}}})
+	defer balancerAppliedEndpoints.Delete(bal.Id)
+	defer func() {
+		balancerLiveMu.Lock()
+		delete(balancerLive, bal.Id)
+		balancerLiveMu.Unlock()
+	}()
+	svc.Reconcile()
+	svc.PopulateBackendEndpoints(full)
+	if got := full.Pools[0].Members[0].BackendHost; got != "2a12:bec4::1" {
+		t.Fatalf("after reconcile: backend host = %q, want the confirmed IPv6 address", got)
 	}
 	// Switching the pool back to auto keeps the node's primary (IPv4) address.
 	if err := db.Model(&model.BalancerPool{}).Where("id = ?", pool.Id).Update("backend_ip_version", model.IPVersionAuto).Error; err != nil {

@@ -263,6 +263,8 @@ func (s *BalancerService) Update(in *model.Balancer) error {
 	return db.Model(&model.Balancer{}).Where("id = ?", in.Id).Updates(map[string]any{
 		"name": in.Name, "address": in.Address, "api_address": in.ApiAddress, "remark": in.Remark,
 		"api_address_ipv6": in.ApiAddressIPv6, "ip_version": in.IPVersion,
+		"ip_check": gorm.Expr("CASE WHEN api_address = ? AND api_address_ipv6 = ? THEN ip_check ELSE '' END",
+			in.ApiAddress, in.ApiAddressIPv6),
 		"engine": in.Engine, "enable": in.Enable, "updated_at": time.Now().Unix(),
 	}).Error
 }
@@ -620,8 +622,8 @@ type balancerEndpoint struct {
 // balancerEndpointMap maps pool id -> node id -> applied backend endpoint.
 type balancerEndpointMap map[int]map[int]balancerEndpoint
 
-// balancerAppliedEndpoints keeps the member endpoints of the last spec successfully
-// pushed to each balancer (balancer id -> balancerEndpointMap). The agent reports
+// balancerAppliedEndpoints keeps the member endpoints of the last spec confirmed
+// by each balancer (balancer id -> balancerEndpointMap). The agent reports
 // exactly these hosts/ports in its live status, so endpoint display and ping
 // auto-weights reuse them instead of resolving DNS again (a different answer order or
 // record set would show another endpoint and break the RTT match).
@@ -890,12 +892,20 @@ func (s *BalancerService) Refresh(id int) (*AgentStatus, error) {
 	return &st, nil
 }
 
+func balancerApplyLock(id int) *sync.Mutex {
+	mu, _ := balancerApplyMu.LoadOrStore(id, &sync.Mutex{})
+	return mu.(*sync.Mutex)
+}
+
 // Apply pushes the current desired spec to the agent.
 func (s *BalancerService) Apply(id int) error {
-	mu, _ := balancerApplyMu.LoadOrStore(id, &sync.Mutex{})
-	mu.(*sync.Mutex).Lock()
-	defer mu.(*sync.Mutex).Unlock()
+	mu := balancerApplyLock(id)
+	mu.Lock()
+	defer mu.Unlock()
+	return s.applyLocked(id)
+}
 
+func (s *BalancerService) applyLocked(id int) error {
 	b, err := s.Get(id)
 	if err != nil {
 		return err
@@ -995,35 +1005,49 @@ func (s *BalancerService) Reconcile() {
 		return
 	}
 	for _, b := range list {
-		st, err := s.Refresh(b.Id)
-		if err != nil {
-			continue
-		}
-		full, err := s.Get(b.Id)
-		if err != nil {
-			continue
-		}
-		want := s.buildSpecFor(full).Hash()
-		if st.Hash == want {
-			continue
-		}
-		balancerLiveMu.Lock()
-		t := balancerTry[b.Id]
-		recent := t.hash == want && time.Since(t.at) < 30*time.Second
-		if !recent {
-			balancerTry[b.Id] = struct {
-				hash string
-				at   time.Time
-			}{want, time.Now()}
-		}
-		balancerLiveMu.Unlock()
-		if recent {
-			continue
-		}
-		balancerLog(&b, "config").Infof("[Balancer: %s] agent runs spec %s but the panel wants %s: re-applying", b.Name, short(st.Hash), short(want))
-		if err := s.Apply(b.Id); err != nil {
-			logger.Warningf("balancer %d (%s): apply failed: %v", b.Id, b.Name, err)
-		}
+		s.reconcileBalancer(&b)
+	}
+}
+
+func (s *BalancerService) reconcileBalancer(b *model.Balancer) {
+	// Serialize the status read and cache update with Apply. A status read
+	// before a newer push must never replace that push's confirmed endpoints.
+	mu := balancerApplyLock(b.Id)
+	if !mu.TryLock() {
+		return
+	}
+	defer mu.Unlock()
+	st, err := s.Refresh(b.Id)
+	if err != nil {
+		return
+	}
+	full, err := s.Get(b.Id)
+	if err != nil {
+		return
+	}
+	sp, endpoints := s.buildSpec(full)
+	want := sp.Hash()
+	if st.Hash == want {
+		// Also covers panel restarts and a lost successful apply response.
+		balancerAppliedEndpoints.Store(b.Id, endpoints)
+		return
+	}
+	balancerLiveMu.Lock()
+	t := balancerTry[b.Id]
+	recent := t.hash == want && time.Since(t.at) < 30*time.Second
+	if !recent {
+		balancerTry[b.Id] = struct {
+			hash string
+			at   time.Time
+		}{want, time.Now()}
+	}
+	balancerLiveMu.Unlock()
+	if recent {
+		return
+	}
+	balancerLog(b, "config").Infof("[Balancer: %s] agent runs spec %s but the panel wants %s: re-applying", b.Name, short(st.Hash), short(want))
+	if err := s.applyLocked(b.Id); err != nil {
+		logger.Warningf("balancer %d (%s): apply failed: %v", b.Id, b.Name, err)
 	}
 }
 

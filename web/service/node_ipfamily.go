@@ -226,12 +226,20 @@ func (s *NodeService) CheckNodeIP(node *model.Node) (*NodeIPCheck, error) {
 	check.IPv6 = probeFamilyTargets(ctx, reversedProbeTargets(targets), model.IPVersionIPv6)
 
 	raw, _ := json.Marshal(check)
-	node.IPCheck = string(raw)
 	if db := database.GetDB(); db != nil && node.Id > 0 {
-		if err := db.Model(&model.Node{}).Where("id = ?", node.Id).Update("ip_check", string(raw)).Error; err != nil {
-			return nil, err
+		// A save while the TCP probes were running invalidates this result.
+		tx := db.Model(&model.Node{}).
+			Where("id = ? AND address = ? AND address_ipv6 = ? AND use_tls = ? AND auth_mode = ?",
+				node.Id, node.Address, node.AddressIPv6, node.UseTLS, node.AuthMode).
+			Update("ip_check", string(raw))
+		if tx.Error != nil {
+			return nil, tx.Error
+		}
+		if tx.RowsAffected == 0 {
+			return nil, &NodeIPCheckError{"node target changed during IP check, reload and retry"}
 		}
 	}
+	node.IPCheck = string(raw)
 	return check, nil
 }
 
@@ -303,11 +311,20 @@ func (s *BalancerService) CheckBalancerIP(b *model.Balancer) (*NodeIPCheck, erro
 	check.IPv6 = probeFamilyTargets(ctx, reversedProbeTargets(targets), model.IPVersionIPv6)
 
 	raw, _ := json.Marshal(check)
-	b.IPCheck = string(raw)
 	if db := database.GetDB(); db != nil && b.Id > 0 {
-		if err := db.Model(&model.Balancer{}).Where("id = ?", b.Id).Update("ip_check", string(raw)).Error; err != nil {
-			return nil, err
+		q := db.Model(&model.Balancer{}).
+			Where("id = ? AND api_address = ? AND api_address_ipv6 = ?", b.Id, b.ApiAddress, b.ApiAddressIPv6)
+		if strings.TrimSpace(b.ApiAddress) == "" {
+			q = q.Where("address = ?", b.Address)
+		}
+		tx := q.Update("ip_check", string(raw))
+		if tx.Error != nil {
+			return nil, tx.Error
+		}
+		if tx.RowsAffected == 0 {
+			return nil, &NodeIPCheckError{"balancer target changed during IP check, reload and retry"}
 		}
 	}
+	b.IPCheck = string(raw)
 	return check, nil
 }

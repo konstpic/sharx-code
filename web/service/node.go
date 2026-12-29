@@ -220,6 +220,15 @@ func nodeRequestBaseURL(n *model.Node) string {
 	if raw == "" {
 		return ""
 	}
+	// Parse host:port as an authority. Without a scheme url.Parse rejects
+	// bracketed IPv6 and mistakes a DNS hostname followed by ':' for a scheme.
+	if !strings.Contains(raw, "://") {
+		scheme := "http://"
+		if n.UseTLS {
+			scheme = "https://"
+		}
+		raw = scheme + raw
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return raw
@@ -227,26 +236,12 @@ func nodeRequestBaseURL(n *model.Node) string {
 	trim := func(s string) string { return strings.TrimRight(s, "/") }
 
 	if n.IsPairingMode() {
-		if u.Scheme == "" {
-			u, _ = url.Parse("http://" + raw)
-		}
 		return trim(u.String())
 	}
-	if n.UseTLS {
-		if u.Scheme == "" || u.Scheme == "http" {
-			if u.Scheme == "" {
-				u, _ = url.Parse("https://" + raw)
-			} else {
-				u.Scheme = "https"
-			}
-		}
-		return trim(u.String())
-	}
-	if u.Scheme == "https" {
+	if n.UseTLS && u.Scheme == "http" {
+		u.Scheme = "https"
+	} else if !n.UseTLS && u.Scheme == "https" {
 		u.Scheme = "http"
-	}
-	if u.Scheme == "" {
-		u, _ = url.Parse("http://" + raw)
 	}
 	return trim(u.String())
 }
@@ -323,6 +318,11 @@ func (s *NodeService) UpdateNode(node *model.Node) error {
 
 	// Update TLS settings if provided
 	updates["use_tls"] = node.UseTLS
+	// Compare against the row being updated, not an earlier read. Omitted
+	// addresses are unchanged, and an unrelated edit keeps the last check.
+	updates["ip_check"] = gorm.Expr(
+		"CASE WHEN (? OR address = ?) AND (? OR address_ipv6 = ?) AND use_tls = ? THEN ip_check ELSE '' END",
+		node.Address == "", node.Address, !node.AddressIPv6Set, strings.TrimSpace(node.AddressIPv6), node.UseTLS)
 	if node.CertPath != "" {
 		updates["cert_path"] = node.CertPath
 	}
