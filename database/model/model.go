@@ -48,6 +48,19 @@ func IsXrayInboundProtocol(p Protocol) bool {
 	return !IsSidecarProtocol(p)
 }
 
+// ProtocolSupportsJSONOutbound reports whether the JSON subscription builder can
+// emit a client outbound for the protocol (mirrors sub.SubJsonService.genProtocolOutbound).
+// The failover pool mode relies on that builder for both the balancer primary and
+// the direct reserves, so it is offered only for these protocols: WireGuard,
+// AmneziaWG, Telemt, Tun, HTTP and Tunnel inbounds cannot use it.
+func ProtocolSupportsJSONOutbound(p Protocol) bool {
+	switch NormalizeProtocol(p) {
+	case VMESS, VLESS, Trojan, Shadowsocks, Masque, Mixed, Hysteria, Hysteria2:
+		return true
+	}
+	return false
+}
+
 // IsHysteria returns true for both "hysteria" and "hysteria2" (imports may use the v2 literal).
 func IsHysteria(p Protocol) bool {
 	return p == Hysteria || p == Hysteria2
