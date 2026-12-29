@@ -99,6 +99,10 @@ func TestTelemtReleaseBinary(t *testing.T) {
 	if err := ValidateTelemtInbound(in); err != nil {
 		t.Fatal(err)
 	}
+	in.Settings = `{"telemt":{"params":{"server.client_mss":"1200","server.client_mss_bulk":"1400","server.client_mss_prefix":"full"}}}`
+	if err := validateTelemtCandidate(in); err != nil {
+		t.Fatalf("3.5.18 catalog: %v", err)
+	}
 	if err := checkTelemtSource(bin, []byte("[server\n")); err == nil || !strings.Contains(err.Error(), "configuration rejected") {
 		t.Fatalf("malformed TOML should fail validation, got %v", err)
 	}

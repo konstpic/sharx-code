@@ -59,8 +59,7 @@ func restoreRevision(c *gin.Context) {
 	}
 	failed := false
 	if row.ProfileID != nil {
-		ids, e := (&service.XrayCoreConfigProfileService{}).GetNodesForProfile(*row.ProfileID)
-		failed = e != nil || (&service.XrayService{}).ApplyWorkerConfigToNodeIDs(ids) != nil
+		failed = (&service.XrayService{}).SyncRestoredProfile(*row.ProfileID) != nil
 	}
 	jsonObj(c, gin.H{"syncFailed": failed}, nil)
 }

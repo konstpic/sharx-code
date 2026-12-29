@@ -22,7 +22,8 @@ func TestConfigRevisionTemplate(t *testing.T) {
 	if r, e := ListConfigRevisions(1, 0); e != nil || len(r) != 0 {
 		t.Fatal("unrelated setting recorded", e)
 	}
-	for _, v := range []string{"{}", "{\"outbounds\":[]}"} {
+	const initial = `{"log":{"loglevel":"info"}}`
+	for _, v := range []string{initial, initial, `{"outbounds":[]}`} {
 		if err := SaveTemplateAs(a, v); err != nil {
 			t.Fatal(err)
 		}
@@ -32,7 +33,7 @@ func TestConfigRevisionTemplate(t *testing.T) {
 		t.Fatal("unexpected list", e, len(rows))
 	}
 	r, e := GetConfigRevision(1, rows[0].ID)
-	if e != nil || r.Previous != "{}" || r.Replacement != r.Current || r.CurrentHash == "" {
+	if e != nil || r.Previous != initial || r.Replacement != r.Current || r.CurrentHash == "" {
 		t.Fatal("missing details", e)
 	}
 	if err := SaveTemplateAs(a, "{\"inbounds\":[]}"); err != nil {
@@ -52,7 +53,7 @@ func TestConfigRevisionTemplate(t *testing.T) {
 	if e != nil || len(rows) != 3 || rows[0].RestoredFrom == nil || *rows[0].RestoredFrom != r.ID {
 		t.Fatal("restore untracked", e)
 	}
-	if current, e := (&SettingService{}).GetXrayConfigTemplate(); e != nil || current != "{}" {
+	if current, e := (&SettingService{}).GetXrayConfigTemplate(); e != nil || current != initial {
 		t.Fatal("restore failed", e)
 	}
 }
@@ -96,5 +97,25 @@ func TestConfigRevisionProfile(t *testing.T) {
 	}
 	if rows, e := ListConfigRevisions(1, 0); e != nil || len(rows) > 0 {
 		t.Fatal("history of deleted profile", e)
+	}
+}
+
+func TestConfigRevisionWorkerSync(t *testing.T) {
+	db := testdb.New(t)
+	svc := XrayService{}
+	if err := svc.SyncRestoredProfile(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Node{Name: "disabled", Enable: false}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Node{}).Where("name=?", "disabled").Update("enable", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.pushWorkerConfig([]int{1, 98765}, true); err == nil {
+		t.Fatal("missing node silently ignored")
+	}
+	if err := svc.pushWorkerConfig([]int{1, 98765}, false); err != nil {
+		t.Fatal("normal sync policy changed", err)
 	}
 }

@@ -17,6 +17,8 @@ DECLARE
     next_config TEXT;
 BEGIN
     IF TG_TABLE_NAME = 'settings' THEN
+        -- The installation creates a placeholder before seeding the actual template.
+        IF btrim(OLD.value) IN ('', '{}') THEN RETURN NEW; END IF;
         prior := OLD.value;
         next_config := NEW.value;
     ELSE

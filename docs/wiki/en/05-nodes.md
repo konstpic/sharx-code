@@ -198,7 +198,7 @@ A node can have two API addresses: the primary **Node address** (e.g. `http://1.
 
 The address clients see in subscriptions does not change — it is still the primary node address (or the host from the binding).
 
-**IPv4/IPv6 check.** The **Check IPv4/IPv6** button in the node form probes the node API over both families: it resolves the A/AAAA records of the host (or uses the IP literals given), TCP-connects to the API port and measures the latency. The result is stored on the node and shown next to the address in the node list as **IPv4 ✓/✗** and **IPv6 ✓/✗** badges; the form shows the dialed address and latency or the error text.
+**IPv4/IPv6 check.** Requires `nodes:read` and `nodes:diagnose`. The **Check IPv4/IPv6** button in the node form probes the node API over both families: it resolves the A/AAAA records of the host (or uses the IP literals given), TCP-connects to the API port and measures the latency. The result is stored on the node and shown next to the address in the node list as **IPv4 ✓/✗** and **IPv6 ✓/✗** badges; the form shows the dialed address and latency or the error text.
 
 **Server interface addresses.** The node worker reports its interface addresses (IPv4 and IPv6, excluding loopback and link-local) in `GET /api/v1/status` (key `interfaces`); the panel shows them in the node form as **Server IPv4** / **Server IPv6**. The values are bare IP literals, while the IPv6 API address field expects a URL: when copying one, add the scheme, square brackets and the API port — e.g. `http://[2001:db8::1]:8080`.
 

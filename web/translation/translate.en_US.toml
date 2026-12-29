@@ -5206,6 +5206,7 @@ auth = "Single sign-on"
 orgs = "Organizations"
 
 [rbac.action]
+diagnose = "Run diagnostics"
 read = "View"
 manage = "Manage"
 create = "Create"
@@ -5219,6 +5220,8 @@ database = "Raw database"
 systemUpdate = "Update & restart"
 
 [rbac.hint]
+nodes_diagnose = "Probe saved node API endpoints and run health checks. IP checks also require node read access."
+balancers_diagnose = "Probe the balancer API over IPv4 and IPv6. Requires balancer read access."
 auth_manage = "Add identity providers and role rules. Whoever controls these controls who can become an administrator: only administrators can grant it."
 auth_read = "Lists providers, rules and linked accounts (never the client secrets)."
 inbounds_read = "Inbound settings contain client credentials (UUIDs, passwords, keys)."

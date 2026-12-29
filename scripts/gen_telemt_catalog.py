@@ -106,6 +106,7 @@ MANAGED = {
 # CONFIG_PARAMS.ru.md tag diff (wildcard vhosts / wildcard limits / decoy DNS timeout / recurring
 # quota periods in 3.5.15; WEB retry jitter in 3.5.16).
 SINCE = {
+    "server.client_mss_prefix": "3.5.18",
     "web.vhosts.base_path": "3.5.9", "web.debug.sideband": "3.5.9",
     "web.allow_wildcard_hosts": "3.5.15",
     "web.limits.wildcard.max_rules": "3.5.15",
@@ -131,6 +132,7 @@ MULTI = {
 }
 # Descriptions the docs keep in prose below the table instead of in a per-key block.
 DESC_EXTRA = {
+    "server.client_mss_prefix": "Часть начального ответа, для которой применяется client_mss. Требует Linux и client_mss_bulk. Изменение требует перезапуска Telemt.",
     "web.carrier": "Транспорт WEB. Если carriers отсутствует или равен false, carrier задаёт единственный режим. "
                    "Native-клиент без метаданных (в т.ч. Telegram iOS) всегда использует именно carrier; текущий iOS поддерживает только https.",
     "web.carriers": "false: auto-negotiation и обучение выключены, работает только carrier. Непустой массив включает стартовый перебор "
@@ -150,7 +152,7 @@ DESC_EXTRA = {
 }
 # Keys whose upstream inline description exists but must yield to DESC_EXTRA (the operator-facing
 # wording has to state that SharX cannot render this shape).
-DESC_OVERRIDE = {"web.vhosts.hosts"}
+DESC_OVERRIDE = {"web.vhosts.hosts", "server.client_mss_prefix"}
 CONTAINER_TYPES = {"Table", "Table[]", "Таблица", "таблица", "массив таблиц"}
 
 # These released fields are described outside the configuration reference tables.
@@ -189,6 +191,8 @@ for s, rs in rows.items():
             desc = (strip_md(md.group(1)) if md else "") or desc
             example = me.group(1).strip() if me else ""
         pid = s + "." + key if s else key
+        if pid == "server.client_mss_prefix":
+            valid = 'Строка. Допустимы "full", "server-hello" или число байт от 1 до 65535. Пустая строка равнозначна "full".'
         if pid in DESC_OVERRIDE:
             desc = DESC_EXTRA[pid]
         else:

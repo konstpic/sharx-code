@@ -7,12 +7,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/konstpic/sharx-code/v2/web/rbac"
+	"github.com/konstpic/sharx-code/v2/web/service"
 )
 
 func TestDiagnosticsPermissionAndRevisionAccess(t *testing.T) {
@@ -94,5 +96,44 @@ func TestCoreReleaseCacheAndVersions(t *testing.T) {
 	cache.list(client)
 	if len(rows) != 5 || tr.n.Load() != 5 || rows[0].Notes != "notes" || rows[2].Latest != "" || rows[3].Latest != "v1.2.3" {
 		t.Fatal("release filtering or caching failed")
+	}
+}
+
+func TestConfigRevisionOverHTTP(t *testing.T) {
+	e := newHTTPEnv(t)
+	user := e.as(e.user("revision-editor", e.role(rbac.XrayRead, rbac.AuditRead, rbac.XrayUpdate).Id))
+	if err := service.ResetTemplateAs(e.admin); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SaveTemplateAs(e.admin, `{"log":{"loglevel":"debug"}}`); err != nil {
+		t.Fatal(err)
+	}
+	code, data := user.do("GET", "/panel/xray/history", nil)
+	rows, ok := data["obj"].([]any)
+	if code != 200 || !ok || len(rows) == 0 {
+		t.Fatal("history list")
+	}
+	first := rows[0].(map[string]any)
+	for _, key := range []string{"previous", "current", "replacement", "currentHash"} {
+		if _, ok := first[key]; ok {
+			t.Fatal("sensitive content in list", key)
+		}
+	}
+	path := "/panel/xray/history/" + strconv.Itoa(int(first["id"].(float64)))
+	code, data = user.do("GET", path, nil)
+	if code != 200 {
+		t.Fatal("preview", code)
+	}
+	input := map[string]any{"currentHash": data["obj"].(map[string]any)["currentHash"]}
+	code, data = user.do("POST", path+"/restore", input)
+	if code != 200 || data["success"] != true {
+		t.Fatal("restore", code)
+	}
+	if code, _ := user.do("POST", path+"/restore", input); code != 409 {
+		t.Fatal("stale restore", code)
+	}
+	rowsAfter, err := service.ListConfigRevisions(1, 0)
+	if err != nil || len(rowsAfter) == 0 || rowsAfter[0].Actor != "revision-editor" {
+		t.Fatal("incorrect restore actor", err)
 	}
 }

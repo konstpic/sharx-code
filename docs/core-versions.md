@@ -1,10 +1,10 @@
 # Ядра в сборке SharX
 
-Сверка от 22 декабря 2026 года для SharX v2.17.0. В таблице приведены версии сборки из репозитория. Закреплённая администратором версия работающей ноды может отличаться.
+Сверка от 30 декабря 2026 года для SharX v2.18.0. В таблице приведены версии сборки из репозитория. Закреплённая администратором версия работающей ноды может отличаться.
 
 | Компонент | Версия | Изменения |
 | --- | --- | --- |
-| Telemt | 3.5.17 | Каталог из 446 записей включает справочник релиза и три дополнительных ключа из загрузчика TOML. В редакторе доступны web.carrier_method (post, put), web.conveyor и web.vhosts.decoy.resolve (never, startup для http_upstream). Учитывается минимальная версия ноды. [Релиз](https://github.com/telemt/telemt/releases/tag/3.5.17) |
+| Telemt | 3.5.18 | В каталоге 447 параметров. Для `server.client_mss_prefix` нужна нода с Telemt 3.5.18 или новее. [Релиз](https://github.com/telemt/telemt/releases/tag/3.5.18) |
 | Xray-core | v26.12.22 | В редакторе инбаундов доступны MASQUE и TUN. Поддерживается передача заголовков XHTTP в ссылках по выбору администратора. [Релиз](https://github.com/XTLS/Xray-core/releases/tag/v26.12.22) |
 | amneziawg-go | v3.1.20261221 | Панель и нода собирают userspace-ядро из тега. Формат существующих профилей сохраняется. SharX не включает Relay Path. [Изменения ядра](https://github.com/amnezia-vpn/amneziawg-go/compare/v3.1.20261116...v3.1.20261221) |
 | awg | v3.1.20260812 | Отдельный тег инструментов для чтения и применения .conf. Профили поддерживают PersistentKeepalive с интервалом или диапазоном, параметры AWG 3.1 RandomTrailers и DisableCookies. [Релиз инструментов](https://github.com/amnezia-vpn/amneziawg-tools/releases/tag/v3.1.20260812) |
@@ -21,5 +21,5 @@
 
 ## Примечания
 
-- Telemt main dac7aeee расширяет серверную конфигурацию параметром client_mss_prefix и меняет повторные попытки получения TLS-профиля. [Сравнение с релизом](https://github.com/telemt/telemt/compare/3.5.17...dac7aeeeda55)
+- В 3.5.18 изменился график повторной загрузки отсутствующих TLS-профилей. [Сравнение версий](https://github.com/telemt/telemt/compare/3.5.17...3.5.18)
 - При сборке из Git через `make` версия берётся из тега. Проверьте её командой `/app/bin/amneziawg-go --version`. Если в постоянном томе ноды уже есть исполняемый файл, запуск нового образа сохраняет его. [Сборка ядра](https://github.com/amnezia-vpn/amneziawg-go/blob/v3.1.20261221/Makefile)
