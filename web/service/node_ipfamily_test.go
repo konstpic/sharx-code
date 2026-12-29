@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -587,6 +588,25 @@ func TestUpdateNodeAddressIPv6PresenceFlag(t *testing.T) {
 	if got.AddressIPv6 != "http://[2a12:bec4::7]:8080" {
 		t.Fatalf("address_ipv6 = %q", got.AddressIPv6)
 	}
+	// ip_version is written whenever provided, including a value equal to the earlier read.
+	if err := svc.UpdateNode(&model.Node{Id: n.Id, IPVersion: model.IPVersionIPv4}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&got, n.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.IPVersion != model.IPVersionIPv4 {
+		t.Fatalf("ip_version = %q, want ipv4", got.IPVersion)
+	}
+	if err := svc.UpdateNode(&model.Node{Id: n.Id, IPVersion: model.IPVersionIPv6}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.First(&got, n.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.IPVersion != model.IPVersionIPv6 {
+		t.Fatalf("ip_version = %q, want ipv6", got.IPVersion)
+	}
 }
 
 // TestBalancerAppliedEndpointReusedForDisplay covers the DNS-consistency fix: the
@@ -621,5 +641,62 @@ func TestProbeTargetsDropInvalidPort(t *testing.T) {
 	}
 	if got := probeTargets("http://127.0.0.1:65536", "http://127.0.0.1:8080"); len(got) != 1 || got[0].port != 8080 {
 		t.Fatalf("targets = %+v, want only the valid 8080 target", got)
+	}
+}
+
+// TestMeshAddressChangeInvalidatesIPCheck covers the mesh "node-ip" bridge: when the
+// mesh reports a new host IP, the node/balancer address is rewritten directly (outside
+// UpdateNode/Update), so the stored IP probe must be cleared in the same write.
+func TestMeshAddressChangeInvalidatesIPCheck(t *testing.T) {
+	db := testdb.New(t)
+	if err := (&SettingService{}).SetMultiNodeMode(true); err != nil {
+		t.Fatal(err)
+	}
+	// Balancer
+	b := &model.Balancer{Name: "LB", Address: "192.0.2.30", ApiAddress: "http://192.0.2.30:8080", ApiAddressIPv6: "http://[2a12:bec4::30]:8080", IPVersion: model.IPVersionIPv6, IPCheck: `{"at":1}`, Engine: model.BalancerEngineHAProxy, Enable: true}
+	if err := db.Create(b).Error; err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]any{"uuid": fmt.Sprintf("balancer-%d", b.Id), "oldAddress": "192.0.2.30", "address": "192.0.2.40"})
+	out, err := meshBridge(context.Background(), "node-ip", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := out.(map[string]bool); !ok || !m["ok"] {
+		t.Fatalf("balancer node-ip result = %v", out)
+	}
+	var gotB model.Balancer
+	if err := db.First(&gotB, b.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if gotB.IPCheck != "" {
+		t.Fatalf("balancer ip_check was not cleared on mesh address change: %q", gotB.IPCheck)
+	}
+	if hostNodeAddress(gotB.ApiAddress) != "192.0.2.40" {
+		t.Fatalf("balancer api_address = %q", gotB.ApiAddress)
+	}
+
+	// Node
+	n := &model.Node{Name: "N1", Address: "http://192.0.2.50:8080", AddressIPv6: "http://[2a12:bec4::50]:8080", IPVersion: model.IPVersionIPv6, IPCheck: `{"at":1}`, Enable: true}
+	if err := db.Create(n).Error; err != nil {
+		t.Fatal(err)
+	}
+	payload2, _ := json.Marshal(map[string]any{"uuid": fmt.Sprintf("node-%d", n.Id), "oldAddress": "192.0.2.50", "address": "192.0.2.60"})
+	out, err = meshBridge(context.Background(), "node-ip", payload2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := out.(map[string]bool); !ok || !m["ok"] {
+		t.Fatalf("node node-ip result = %v", out)
+	}
+	var gotN model.Node
+	if err := db.First(&gotN, n.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if gotN.IPCheck != "" {
+		t.Fatalf("node ip_check was not cleared on mesh address change: %q", gotN.IPCheck)
+	}
+	if hostNodeAddress(gotN.Address) != "192.0.2.60" {
+		t.Fatalf("node address = %q", gotN.Address)
 	}
 }

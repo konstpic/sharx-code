@@ -1101,7 +1101,9 @@ func meshBridge(ctx context.Context, action string, body json.RawMessage) (any, 
 				if e != nil {
 					return e
 				}
-				updates := map[string]any{"api_address": address}
+				// The address changed outside Update(): invalidate the saved IP probe in
+				// the same write so the panel never shows a check of the previous target.
+				updates := map[string]any{"api_address": address, "ip_check": ""}
 				if b.Address == q.Old {
 					updates["address"] = q.Address
 				}
@@ -1141,7 +1143,10 @@ func meshBridge(ctx context.Context, action string, body json.RawMessage) (any, 
 				if e != nil {
 					return e
 				}
-				result := tx.Model(&model.Node{}).Where("id = ? AND address = ?", id, n.Address).Update("address", address)
+				// The address changed outside UpdateNode(): clear the saved IP probe in the
+				// same write so a check of the previous target cannot be shown for the new one.
+				result := tx.Model(&model.Node{}).Where("id = ? AND address = ?", id, n.Address).
+					Updates(map[string]any{"address": address, "ip_check": ""})
 				if result.Error != nil {
 					return result.Error
 				}
