@@ -1462,8 +1462,31 @@ func (s *SettingService) SetHwidMode(mode string) error {
 	return s.setString("hwidMode", mode)
 }
 
+// validateFailoverProbeSettings rejects failover JSON probe interval/timeout
+// values that Xray cannot parse. Xray reads them with time.ParseDuration, so a
+// bare number like "60" would make every failover JSON subscription fail to load
+// on the client. Empty means "use the built-in default"; otherwise the value must
+// be a Go duration with a unit (e.g. "60s").
+func validateFailoverProbeSettings(allSetting *entity.AllSetting) error {
+	for _, probe := range []struct{ key, value string }{
+		{"subJsonFailoverProbeInterval", allSetting.SubJsonFailoverProbeInterval},
+		{"subJsonFailoverProbeTimeout", allSetting.SubJsonFailoverProbeTimeout},
+	} {
+		if v := strings.TrimSpace(probe.value); v != "" {
+			if _, err := time.ParseDuration(v); err != nil {
+				return common.NewErrorf("%s: %q is not a valid duration (add a unit, e.g. 60s)", probe.key, probe.value)
+			}
+		}
+	}
+	return nil
+}
+
 func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting) error {
 	if err := allSetting.CheckValid(); err != nil {
+		return err
+	}
+
+	if err := validateFailoverProbeSettings(allSetting); err != nil {
 		return err
 	}
 
