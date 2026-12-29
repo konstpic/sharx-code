@@ -50,6 +50,7 @@ func (a *NodeController) initRouter(g *gin.RouterGroup) {
 	g.POST("/update/:id", a.updateNode)
 	g.POST("/del/:id", a.deleteNode)
 	g.POST("/check/:id", a.checkNode)
+	g.POST("/check-ip/:id", a.checkNodeIP)
 	g.POST("/checkAll", a.checkAllNodes)
 	g.POST("/reload/:id", a.reloadNode)
 	g.POST("/reloadAll", a.reloadAllNodes)
@@ -313,6 +314,11 @@ func (a *NodeController) updateNode(c *gin.Context) {
 
 	// Create node with only provided fields
 	node := &model.Node{Id: id}
+	// address_ipv6 is updated only when the request provides it (an empty value
+	// clears it): start from the stored value so partial updates keep it.
+	if existing, gerr := a.nodeService.GetNode(id); gerr == nil && existing != nil {
+		node.AddressIPv6 = existing.AddressIPv6
+	}
 	var jsonEnable *bool
 
 	// Try to parse as JSON first (for API calls)
@@ -326,6 +332,13 @@ func (a *NodeController) updateNode(c *gin.Context) {
 			}
 			if addressVal, ok := jsonData["address"].(string); ok && addressVal != "" {
 				node.Address = addressVal
+			}
+			// Dual-stack API addressing (see nodes.ip_version / nodes.address_ipv6).
+			if v, ok := jsonData["addressIpv6"].(string); ok {
+				node.AddressIPv6 = v
+			}
+			if v, ok := jsonData["ipVersion"].(string); ok && v != "" {
+				node.IPVersion = v
 			}
 			// TLS settings
 			if useTlsVal, ok := jsonData["useTls"].(bool); ok {
@@ -362,6 +375,12 @@ func (a *NodeController) updateNode(c *gin.Context) {
 		}
 		if address := c.PostForm("address"); address != "" {
 			node.Address = address
+		}
+		if v, ok := c.GetPostForm("addressIpv6"); ok {
+			node.AddressIPv6 = v
+		}
+		if v, ok := c.GetPostForm("ipVersion"); ok && v != "" {
+			node.IPVersion = v
 		}
 		// TLS settings
 		node.UseTLS = c.PostForm("useTls") == "true" || c.PostForm("useTls") == "on"
@@ -665,6 +684,28 @@ func (a *NodeController) checkNode(c *gin.Context) {
 	}
 
 	jsonMsgObj(c, "Node health check completed", node, nil)
+}
+
+// checkNodeIP probes the node API address over IPv4 and IPv6 (A/AAAA or the
+// stored literals), TCP-connecting to the API port, and stores the result on
+// the node (ip_check). Used by the "Check IPv4/IPv6" button in the node form.
+func (a *NodeController) checkNodeIP(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		jsonMsg(c, "Invalid node ID", err)
+		return
+	}
+	node, err := a.nodeService.GetNode(id)
+	if err != nil || node == nil {
+		jsonMsg(c, "Failed to get node", err)
+		return
+	}
+	res, err := a.nodeService.CheckNodeIP(node)
+	if err != nil {
+		jsonMsg(c, "IP check failed", err)
+		return
+	}
+	jsonMsgObj(c, "IP check completed", res, nil)
 }
 
 // checkAllNodes checks the health of all nodes.

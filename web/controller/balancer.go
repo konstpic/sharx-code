@@ -32,6 +32,7 @@ func NewBalancerController(g *gin.RouterGroup, nodes *service.NodeService) *Bala
 	g.POST("/pool/del/:id", a.delPool)
 	g.POST("/apply/:id", a.apply)
 	g.POST("/refresh/:id", a.refresh)
+	g.POST("/check-ip/:id", a.checkIP)
 	g.GET("/metrics/:id", a.metrics)
 	g.POST("/log-level/:id", a.setLogLevel)
 	g.POST("/ssh-install/:id", a.sshInstall)
@@ -49,6 +50,26 @@ func (a *BalancerController) view(b *model.Balancer) balancerView {
 		a.svc.PopulateBackendEndpoints(b)
 	}
 	return balancerView{Balancer: b, Live: live}
+}
+
+// checkIP probes the balancer agent API address over IPv4 and IPv6 (A/AAAA or the
+// stored literals) and stores the result on the balancer (ip_check).
+func (a *BalancerController) checkIP(c *gin.Context) {
+	id, ok := balancerID(c)
+	if !ok {
+		return
+	}
+	b, err := a.svc.Get(id)
+	if err != nil || b == nil {
+		jsonMsg(c, "Failed to load balancer", err)
+		return
+	}
+	res, err := a.svc.CheckBalancerIP(b)
+	if err != nil {
+		jsonMsg(c, "IP check failed", err)
+		return
+	}
+	jsonMsgObj(c, "IP check completed", res, nil)
 }
 
 func balancerID(c *gin.Context) (int, bool) {
