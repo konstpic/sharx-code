@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/konstpic/sharx-code/v2/database"
@@ -206,6 +207,15 @@ func (s *SubJsonService) GetJson(subId string, host string, c *gin.Context) (str
 }
 
 func (s *SubJsonService) getConfig(inbound *model.Inbound, client model.Client, host string, warned map[int]struct{}) []json_util.RawMessage {
+	if inbound == nil {
+		return nil
+	}
+	// GetJson reuses the same inbound pointer for every client sharing the SubID.
+	// Work on a per-client copy: the endpoint loop below mutates Listen/Port, and a
+	// previous client's last endpoint must not become the next client's origPort
+	// (failover reserves default to the inbound port).
+	perClient := *inbound
+	inbound = &perClient
 	var newJsonArray []json_util.RawMessage
 	// origPort is the inbound's own port; the endpoint loop below reuses
 	// inbound.Listen/Port, so failover lookups must not depend on the mutated values.
@@ -534,6 +544,20 @@ const (
 	failoverProbeDestination    = "https://www.gstatic.com/generate_204"
 )
 
+// failoverProbeDuration returns v when it is a valid Go/Xray duration (a number
+// with a unit, e.g. "60s"), otherwise the built-in fallback. Xray parses the
+// observatory interval and timeout with time.ParseDuration; a bare number would
+// make the generated config unloadable.
+func failoverProbeDuration(v, fallback string) string {
+	if v == "" {
+		return fallback
+	}
+	if _, err := time.ParseDuration(v); err != nil {
+		return fallback
+	}
+	return v
+}
+
 // buildFailoverConfig renders the single Xray JSON config for one failover pool entry.
 // The config contains the balancer as outbound "proxy", the pool's eligible direct
 // nodes as "reserve-N-end" outbounds (the "-end" terminator keeps Xray's prefix
@@ -650,12 +674,11 @@ func (s *SubJsonService) buildFailoverConfig(inbound *model.Inbound, client mode
 				if d != "" {
 					probeDest = d
 				}
-				if i != "" {
-					probeInterval = i
-				}
-				if t != "" {
-					probeTimeout = t
-				}
+				// Xray parses interval/timeout with time.ParseDuration: a stored value
+				// without a unit must never reach the generated config (the settings
+				// save path rejects it too, this is a last line of defense).
+				probeInterval = failoverProbeDuration(i, probeInterval)
+				probeTimeout = failoverProbeDuration(t, probeTimeout)
 			}
 		}
 		newConfigJson["burstObservatory"] = map[string]any{

@@ -701,3 +701,104 @@ func TestFailoverMixedModeKeepsOtherPools(t *testing.T) {
 		t.Fatalf("append pool outbounds = %v", outboundTags(second))
 	}
 }
+
+// TestFailoverProbeDuration guards the observatory overrides: Xray parses the
+// probe interval and timeout with time.ParseDuration, so a stored value without
+// a unit (e.g. "60") must fall back to the built-in default instead of reaching
+// the generated config.
+func TestFailoverProbeDuration(t *testing.T) {
+	if got := failoverProbeDuration("30s", failoverObservatoryInterval); got != "30s" {
+		t.Fatalf("valid duration = %q, want 30s", got)
+	}
+	if got := failoverProbeDuration("1m30s", failoverObservatoryTimeout); got != "1m30s" {
+		t.Fatalf("valid duration = %q, want 1m30s", got)
+	}
+	for _, bad := range []string{"", "60", "10", "abc", "60 seconds"} {
+		if got := failoverProbeDuration(bad, failoverObservatoryInterval); got != failoverObservatoryInterval {
+			t.Fatalf("invalid duration %q -> %q, want default %q", bad, got, failoverObservatoryInterval)
+		}
+	}
+}
+
+// TestFailoverProbeOverridesFromSettings covers the configurable probe: the
+// subJsonFailoverProbe* settings override destination/interval/timeout, and an
+// invalid stored duration falls back to the default.
+func TestFailoverProbeOverridesFromSettings(t *testing.T) {
+	db := testdb.New(t)
+	set := func(key, value string) {
+		t.Helper()
+		if err := db.Model(&model.Setting{}).Where("key = ?", key).Updates(map[string]any{"value": value}).Error; err != nil {
+			t.Fatal(err)
+		}
+		var n int64
+		db.Model(&model.Setting{}).Where("key = ?", key).Count(&n)
+		if n == 0 {
+			if err := db.Create(&model.Setting{Key: key, Value: value}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	set("subJsonFailoverProbeDestination", "https://probe.example.com/204")
+	set("subJsonFailoverProbeInterval", "30s")
+	set("subJsonFailoverProbeTimeout", "5s")
+
+	inbound := failoverTestInbound()
+	svc := NewSubJsonService("", "", "", "", "", NewPanelSubService("example.org"))
+	baseStream := svc.streamData(inbound.StreamSettings)
+	delete(baseStream, "externalProxy")
+	entry := service.BalancerFailoverEntry{Address: "lb.example.com", Port: 443, Name: "LB", PoolId: 7}
+	raw := svc.buildFailoverConfig(inbound, failoverTestClient(), entry, []AddressPort{{Address: "10.0.0.1", Port: 8443}}, baseStream, nil, "DE", nil)
+	cfg := decodeFailoverConfig(t, raw)
+	ping := cfg.BurstObservatory["pingConfig"].(map[string]any)
+	if ping["destination"] != "https://probe.example.com/204" || ping["interval"] != "30s" || ping["timeout"] != "5s" {
+		t.Fatalf("pingConfig = %v", ping)
+	}
+
+	// A stored value without a unit must not break the generated config.
+	set("subJsonFailoverProbeInterval", "60")
+	set("subJsonFailoverProbeTimeout", "10")
+	raw = svc.buildFailoverConfig(inbound, failoverTestClient(), entry, []AddressPort{{Address: "10.0.0.1", Port: 8443}}, baseStream, nil, "DE", nil)
+	cfg = decodeFailoverConfig(t, raw)
+	ping = cfg.BurstObservatory["pingConfig"].(map[string]any)
+	if ping["interval"] != failoverObservatoryInterval || ping["timeout"] != failoverObservatoryTimeout {
+		t.Fatalf("invalid stored duration must fall back to defaults, pingConfig = %v", ping)
+	}
+	if ping["destination"] != "https://probe.example.com/204" {
+		t.Fatalf("destination should still be the override, pingConfig = %v", ping)
+	}
+}
+
+// TestFailoverGetConfigCopiesInbound guards sharing one inbound pointer between
+// the clients of a subscription: getConfig must not mutate the caller's inbound
+// (Port/Listen), otherwise the next client's failover reserves default to the
+// previous client's last endpoint port.
+func TestFailoverGetConfigCopiesInbound(t *testing.T) {
+	f := newFailoverFixture(t)
+	// Append pool on a different listen port (9443) — the ordinary endpoint loop
+	// assigns the endpoint port to inbound.Port while rendering it.
+	bal2 := &model.Balancer{Name: "APPEND", Address: "203.0.113.7", Engine: model.BalancerEngineHAProxy, Enable: true}
+	if err := f.db.Create(bal2).Error; err != nil {
+		t.Fatal(err)
+	}
+	appendPool := &model.BalancerPool{BalancerId: bal2.Id, InboundId: f.inbound.Id, ListenPort: 9443, Algorithm: model.BalancerAlgoRoundRobin, SubEnabled: true, SubMode: model.BalancerSubAppend, AutoMembers: true, Enable: true}
+	if err := f.db.Create(appendPool).Error; err != nil {
+		t.Fatal(err)
+	}
+	jsonSvc := NewSubJsonService("", "", "", "", "", NewPanelSubService("example.org"))
+	portBefore := f.inbound.Port
+
+	first := jsonSvc.getConfig(f.inbound, failoverTestClient(), "example.org", map[int]struct{}{})
+	if f.inbound.Port != portBefore {
+		t.Fatalf("getConfig mutated the caller's inbound.Port: %d -> %d", portBefore, f.inbound.Port)
+	}
+	second := jsonSvc.getConfig(f.inbound, failoverTestClient(), "example.org", map[int]struct{}{})
+	for i, cfgs := range [][]byte{first[0], second[0]} {
+		cfg := decodeFailoverConfig(t, cfgs)
+		if addr, port := outboundAddressPort(outboundByTag(cfg, "reserve-1-end")); addr != "10.0.0.1" || port != float64(portBefore) {
+			t.Fatalf("run %d: reserve-1-end = %s:%v, want 10.0.0.1:%d (must not inherit the append endpoint port)", i+1, addr, port, portBefore)
+		}
+		if addr, port := outboundAddressPort(outboundByTag(cfg, "proxy")); addr != "157.228.187.86" || port != 443 {
+			t.Fatalf("run %d: proxy = %s:%v, want 157.228.187.86:443", i+1, addr, port)
+		}
+	}
+}
