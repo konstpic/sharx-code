@@ -157,6 +157,20 @@ The pool mode **Failover JSON (balancer + direct nodes)** gives a client with a 
 3. Send the **complete updated object** as the JSON body of `POST panel/setting/update`, without the response wrapper. This operation replaces settings, so a partial object can reset unrelated fields. If someone else has changed settings, fetch a fresh copy first.
 4. Check `success`, read the settings back and refresh a client’s JSON subscription. For a profile with reserves, verify the three values under `burstObservatory.pingConfig`.
 
+### IPv4 / IPv6: agent address, pool backend and checks
+
+**Panel → agent address.** The balancer form accepts an optional **IPv6 agent API address** (`http://[2a12:...]:8080`) and the **Panel → agent address** switch chooses the family the panel uses to call the agent API (config apply, status, metrics, logs): **Auto (main address)**, **IPv4** (the primary address) or **IPv6** (the IPv6 API address is required). The public address clients connect to does not change.
+
+**IPv4/IPv6 check.** The **Check IPv4/IPv6** button in the balancer form probes the agent API over both families (A/AAAA records of the host or the given IP literals, TCP connect to the API port, latency); the result is stored on the balancer. The agent reports its server interface addresses (IPv4 and IPv6) in `GET /api/v1/status` (key `interfaces`); the panel shows them as **Server IPv4** / **Server IPv6**.
+
+**Pool backend: IPv4 or IPv6.** The **Balancer → node address** switch in the pool form selects the address family the balancer uses to reach the pool members:
+
+- **Auto (node address)** — the existing behaviour: the node address (or Mesh / per-member override);
+- **IPv4** — the panel resolves the node host to an IPv4 literal (A record) and puts it into the HAProxy/nginx configuration;
+- **IPv6** — the panel puts the IPv6 literal: the node's IPv6 address (IPv6 API address field) or the AAAA record of its host.
+
+When the host has no address of the selected family, the original host is kept (the pool keeps working). IPv6 literals are written bracketed in the engine configs (`[2a12:...]:port`). The live pool status still shows whether the port is listening and backend up/down with latency. The pool bind is unchanged: HAProxy listens on `:port` (IPv4 and IPv6), nginx on `listen port` (IPv4).
+
 ## Limitations
 
 - **Client IP.** Without PROXY protocol the nodes see the balancer's address: IP limits, sessions and geography on the nodes show it. PROXY protocol is enabled on the pool, but the inbound must accept it (`acceptProxyProtocol`); direct connections to that port then stop working. Use it with the "balancer only" setup.
