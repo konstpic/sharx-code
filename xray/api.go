@@ -95,6 +95,11 @@ func ValidateInboundConfigJSON(inbound []byte) error {
 
 // AddInbound adds a new inbound configuration to the Xray core via gRPC.
 func (x *XrayAPI) AddInbound(inbound []byte) error {
+	return x.AddInboundForVersion(inbound, "")
+}
+
+// AddInboundForVersion encodes the receiver for the running core, including pinned older releases.
+func (x *XrayAPI) AddInboundForVersion(inbound []byte, version string) error {
 	client := *x.HandlerServiceClient
 
 	conf := new(conf.InboundDetourConfig)
@@ -106,6 +111,10 @@ func (x *XrayAPI) AddInbound(inbound []byte) error {
 	config, err := conf.Build()
 	if err != nil {
 		logger.Debug("Failed to build inbound Detur:", err)
+		return err
+	}
+	config.ReceiverSettings, err = inboundReceiverForVersion(config.ReceiverSettings, version)
+	if err != nil {
 		return err
 	}
 	inboundConfig := command.AddInboundRequest{Inbound: config}

@@ -108,13 +108,28 @@ if [ -n "$TELEMT_ARCH_DL" ]; then
 fi
 
 # AmneziaWG-go + awg (userspace sidecar; build from source — no release tarball).
+build_amneziawg_go() (
+    # Use the builder toolchain even if the upstream module targets an older Go.
+    builder_go="$(go env GOVERSION)" || exit 1
+    cd "$1" || exit 1
+    # Keep the upstream checkout and its version stamp clean. Pin patched
+    # modules for the bundled release only, leaving custom refs untouched.
+    if [ "$AMNEZIAWG_GO_REF" = v3.1.20261221 ]; then
+        cp go.mod .git/sharx.mod && cp go.sum .git/sharx.sum || exit 1
+        export GOFLAGS="-modfile=$PWD/.git/sharx.mod"
+        export GOTOOLCHAIN="$builder_go"
+        go get golang.org/x/crypto@v0.61.0 golang.org/x/net@v0.65.0 || exit 1
+    fi
+    make
+)
+
 AMNEZIAWG_GO_REF="${AMNEZIAWG_GO_REF:-v3.1.20261221}"
 AMNEZIAWG_TOOLS_REF="${AMNEZIAWG_TOOLS_REF:-v3.1.20260812}"
 if command -v git >/dev/null 2>&1 && command -v make >/dev/null 2>&1; then
     echo "DockerInit: building amneziawg-go (${AMNEZIAWG_GO_REF})..."
     AWG_GO_TMP="$(mktemp -d)"
     if git clone --depth 1 --branch "${AMNEZIAWG_GO_REF}" https://github.com/amnezia-vpn/amneziawg-go.git "${AWG_GO_TMP}" \
-        && make -C "${AWG_GO_TMP}" \
+        && build_amneziawg_go "${AWG_GO_TMP}" \
         && cp "${AWG_GO_TMP}/amneziawg-go" build/bin/amneziawg-go \
         && chmod +x build/bin/amneziawg-go; then
         echo "DockerInit: amneziawg-go -> build/bin/amneziawg-go"

@@ -774,7 +774,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 					if err1 != nil {
 						logger.Debug("Unable to marshal inbound config:", err1)
 					} else {
-						err1 = api.AddInbound(inboundJson)
+						err1 = api.AddInboundForVersion(inboundJson, p.GetVersion())
 						if err1 == nil {
 							logger.Debug("New inbound added by api:", inbound.Tag)
 						} else {
@@ -1342,7 +1342,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 				if err2 != nil {
 					logger.Debug("Unable to marshal updated inbound config:", err2)
 					needRestart = true
-				} else if err2 = api.AddInbound(inboundJson); err2 == nil {
+				} else if err2 = api.AddInboundForVersion(inboundJson, p.GetVersion()); err2 == nil {
 					logger.Debug("Updated inbound added by api:", oldInbound.Tag)
 				} else {
 					logger.Debug("Unable to update inbound by api:", err2)
