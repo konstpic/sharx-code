@@ -39,6 +39,7 @@ import (
 	telemtinstall "github.com/konstpic/sharx-code/v2/telemt/install"
 	"github.com/konstpic/sharx-code/v2/util/dockerupdater"
 	"github.com/konstpic/sharx-code/v2/util/finalmask"
+	"github.com/konstpic/sharx-code/v2/util/netinfo"
 	corexray "github.com/konstpic/sharx-code/v2/xray"
 )
 
@@ -699,6 +700,9 @@ func (s *Server) status(c *gin.Context) {
 		status["telemtWebVhostCount"] = 0
 	}
 	status["sharxVersion"] = config.GetVersion()
+	// Interface addresses of this host per family; the panel shows them next to the
+	// node's IPv4/IPv6 reachability check so the operator can pick the address to use.
+	status["interfaces"] = netinfo.HostInterfaces()
 	for k, v := range hostMetricsForStatusJSON() {
 		status[k] = v
 	}
