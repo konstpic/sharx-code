@@ -69,6 +69,8 @@ func (a *SettingController) initRouter(g *gin.RouterGroup) {
 		jsonObj(c, gin.H{"multiNodeMode": on}, err)
 	})
 	g.POST("/all", a.getAllSetting)
+	g.GET("/failover-probe", a.getFailoverProbe)
+	g.POST("/failover-probe", a.updateFailoverProbe)
 	g.POST("/defaultSettings", a.getDefaultSettings)
 	g.POST("/update", a.updateSetting)
 	g.POST("/updateUser", a.updateUser)

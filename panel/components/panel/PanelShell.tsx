@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
   BookOpen,
   Bug,
   Waypoints,
@@ -190,6 +191,12 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
         label: t("menu.dashboard"),
       },
       {
+        key: p("panel/diagnostics"),
+        href: linkP("panel/diagnostics"),
+        icon: <Activity className="size-[18px] shrink-0 opacity-90" />,
+        label: t("menu.diagnostics"),
+      },
+      {
         key: p("panel/network-map"),
         href: linkP("panel/network-map"),
         icon: <Waypoints className="size-[18px] shrink-0 opacity-90" />,
@@ -245,6 +252,7 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
     // The menu shows only what the role may open. This is convenience: every endpoint behind a page checks the permission too.
     const NAV_PERM: Record<string, string> = {
       [p("panel/")]: "dashboard:read",
+      [p("panel/diagnostics")]: "dashboard:read",
       [p("panel/network-map")]: "inbounds:read|nodes:read",
       [p("panel/inbounds")]: "inbounds:read",
       [p("panel/groups")]: "groups:read",
@@ -274,6 +282,7 @@ export function PanelShell({ children }: { children: React.ReactNode }) {
     const u = routePath(pathname || "");
     const icons: Record<string, NavNode["icon"]> = {
       [p("panel/")]: LayoutDashboard,
+      [p("panel/diagnostics")]: Activity,
       [p("panel/network-map")]: Waypoints,
       [p("panel/inbounds")]: User,
       [p("panel/groups")]: Building2,

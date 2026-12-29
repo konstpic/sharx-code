@@ -87,6 +87,7 @@ type Status struct {
 		ErrorMsg string       `json:"errorMsg"`
 		Version  string       `json:"version"`
 	} `json:"telemt"`
+	AmneziaWGCount int `json:"amneziawgCount"`
 	// PanelVersion is the SharX panel release (embedded at build from config/version).
 	PanelVersion string `json:"panelVersion"`
 	// PanelUptime is seconds since the panel process started (not local Xray).
@@ -829,6 +830,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 		status.Telemt.Count = 0
 		status.Telemt.Version = ""
 	} else {
+		status.AmneziaWGCount = getPanelAmneziaWg().RunningCount()
 		tc := LocalTelemtSidecarCount()
 		status.Telemt.Count = tc
 		if tc > 0 {

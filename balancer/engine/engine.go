@@ -151,6 +151,9 @@ func (m *Manager) applyResolved(ctx context.Context, desired, s spec.Spec, refre
 	case unchanged:
 		err = commit()
 	default:
+		if err := m.checkNewIPv6Listeners(s); err != nil {
+			return m.failLocked(err)
+		}
 		err = m.activateLocked(ctx, s.Engine, text, commit)
 	}
 	if err != nil {
@@ -160,6 +163,46 @@ func (m *Manager) applyResolved(ctx context.Context, desired, s spec.Spec, refre
 	m.lastErr, m.appliedAt = "", time.Now()
 	warnKeepalive(s)
 	logConfig.Infof("apply: config applied engine=%s pools=%d spec=%s %s", s.Engine, len(s.Pools), panelHash[:12], describePools(s))
+	return nil
+}
+
+// Engine config tests do not bind ports and reload signals are asynchronous.
+// Before replacing a working configuration, check new IPv6 sockets. Sockets
+// already owned by this engine must stay open while it reloads.
+func (m *Manager) checkNewIPv6Listeners(s spec.Spec) error {
+	type listener struct {
+		proto string
+		port  int
+	}
+	active := map[listener]bool{}
+	if m.cmd != nil {
+		for _, p := range m.cur.Pools {
+			if p.DualStack {
+				active[listener{p.Proto, p.ListenPort}] = true
+			}
+		}
+	}
+	for _, p := range s.Pools {
+		if !p.DualStack || active[listener{p.Proto, p.ListenPort}] {
+			continue
+		}
+		addr := net.JoinHostPort("::", strconv.Itoa(p.ListenPort))
+		var err error
+		if p.Proto == spec.ProtoUDP {
+			var c net.PacketConn
+			if c, err = net.ListenPacket("udp6", addr); err == nil {
+				err = c.Close()
+			}
+		} else {
+			var l net.Listener
+			if l, err = net.Listen("tcp6", addr); err == nil {
+				err = l.Close()
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("pool %d: cannot bind IPv6 %s listener %s: %w", p.ID, p.Proto, addr, err)
+		}
+	}
 	return nil
 }
 
@@ -384,25 +427,27 @@ type PoolStatus struct {
 	Proto string `json:"proto"`
 	// Listening is whether the listener really accepts connections on the port (false = the bind failed, e.g. the port is
 	// taken by another program). nil for UDP, where this cannot be probed.
-	Listening *bool          `json:"listening"`
-	Members   []MemberStatus `json:"members"`
+	Listening     *bool          `json:"listening"`
+	ListeningIPv6 *bool          `json:"listeningIpv6,omitempty"`
+	Members       []MemberStatus `json:"members"`
 }
 
 // Status is what the agent reports to the panel.
 type Status struct {
-	Engine    string       `json:"engine"`
-	Running   bool         `json:"running"`
-	Hash      string       `json:"hash"`
-	AppliedAt int64        `json:"appliedAt"`
-	LastError string       `json:"lastError"`
-	Pools     []PoolStatus `json:"pools"`
-	Diag      Diag         `json:"diag"`
+	DualStackSupported bool         `json:"dualStackSupported"`
+	Engine             string       `json:"engine"`
+	Running            bool         `json:"running"`
+	Hash               string       `json:"hash"`
+	AppliedAt          int64        `json:"appliedAt"`
+	LastError          string       `json:"lastError"`
+	Pools              []PoolStatus `json:"pools"`
+	Diag               Diag         `json:"diag"`
 }
 
 // Status probes the backends and reads engine statistics.
 func (m *Manager) Status() Status {
 	m.mu.Lock()
-	st := Status{Engine: m.engine, Running: m.cmd != nil, Hash: m.hash, LastError: m.lastErr}
+	st := Status{DualStackSupported: true, Engine: m.engine, Running: m.cmd != nil, Hash: m.hash, LastError: m.lastErr}
 	if !m.appliedAt.IsZero() {
 		st.AppliedAt = m.appliedAt.Unix()
 	}
@@ -419,6 +464,11 @@ func (m *Manager) Status() Status {
 		ps := PoolStatus{ID: p.ID, Port: p.ListenPort, Proto: p.Proto}
 		if p.Proto == spec.ProtoTCP && st.Running {
 			l := probeTCP("127.0.0.1", p.ListenPort)
+			if p.DualStack {
+				v6 := probeTCP("::1", p.ListenPort)
+				ps.ListeningIPv6 = &v6
+				l = l && v6
+			}
 			ps.Listening = &l
 		}
 		for i, mem := range p.Members {

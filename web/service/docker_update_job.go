@@ -40,6 +40,12 @@ const (
 
 // DockerUpdateJobNode is one worker in the update job.
 type DockerUpdateJobNode struct {
+	RequireMesh   bool   `json:"requireMesh,omitempty"`
+	RequireEtcd   bool   `json:"requireEtcd,omitempty"`
+	RequireXray   bool   `json:"requireXray,omitempty"`
+	RequireTelemt int    `json:"requireTelemt,omitempty"`
+	RequireAWG    int    `json:"requireAwg,omitempty"`
+	RequireWeb    int    `json:"requireWeb,omitempty"`
 	ID            int    `json:"id"`
 	Name          string `json:"name"`
 	Enable        bool   `json:"enable"`
@@ -76,16 +82,19 @@ type DockerUpdateJobPanel struct {
 
 // DockerUpdateJob is the persisted state of one update run.
 type DockerUpdateJob struct {
-	ID         string                    `json:"id"`
-	State      string                    `json:"state"`
-	Phase      string                    `json:"phase"`
-	MultiNode  bool                      `json:"multiNode"`
-	StartedAt  int64                     `json:"startedAt"`
-	UpdatedAt  int64                     `json:"updatedAt"`
-	FinishedAt int64                     `json:"finishedAt"`
-	Panel      DockerUpdateJobPanel      `json:"panel"`
-	Nodes      []DockerUpdateJobNode     `json:"nodes"`
-	Balancers  []DockerUpdateJobBalancer `json:"balancers"`
+	TargetVersion string                    `json:"targetVersion,omitempty"`
+	BatchSize     int                       `json:"batchSize,omitempty"`
+	Message       string                    `json:"message,omitempty"`
+	ID            string                    `json:"id"`
+	State         string                    `json:"state"`
+	Phase         string                    `json:"phase"`
+	MultiNode     bool                      `json:"multiNode"`
+	StartedAt     int64                     `json:"startedAt"`
+	UpdatedAt     int64                     `json:"updatedAt"`
+	FinishedAt    int64                     `json:"finishedAt"`
+	Panel         DockerUpdateJobPanel      `json:"panel"`
+	Nodes         []DockerUpdateJobNode     `json:"nodes"`
+	Balancers     []DockerUpdateJobBalancer `json:"balancers"`
 }
 
 func stepFinal(s string) bool {
@@ -148,8 +157,10 @@ func defaultDockerUpdateTiming() dockerUpdateTiming {
 }
 
 type dockerUpdateRunner struct {
-	env    dockerUpdateEnv
-	timing dockerUpdateTiming
+	startMu sync.Mutex
+	saveMu  sync.Mutex
+	env     dockerUpdateEnv
+	timing  dockerUpdateTiming
 
 	mu      sync.Mutex
 	job     *DockerUpdateJob
@@ -179,7 +190,9 @@ func cloneJob(j *DockerUpdateJob) *DockerUpdateJob {
 }
 
 // update mutates the job under the lock and persists the result.
-func (r *dockerUpdateRunner) update(fn func(j *DockerUpdateJob)) {
+func (r *dockerUpdateRunner) update(fn func(j *DockerUpdateJob)) error {
+	r.saveMu.Lock()
+	defer r.saveMu.Unlock()
 	r.mu.Lock()
 	fn(r.job)
 	r.job.UpdatedAt = r.env.Now().UnixMilli()
@@ -187,11 +200,13 @@ func (r *dockerUpdateRunner) update(fn func(j *DockerUpdateJob)) {
 	r.mu.Unlock()
 	if err := r.env.Save(snap); err != nil {
 		logger.Warningf("docker update job: persist: %v", err)
+		return err
 	}
+	return nil
 }
 
-func (r *dockerUpdateRunner) updateNode(i int, fn func(n *DockerUpdateJobNode)) {
-	r.update(func(j *DockerUpdateJob) { fn(&j.Nodes[i]) })
+func (r *dockerUpdateRunner) updateNode(i int, fn func(n *DockerUpdateJobNode)) error {
+	return r.update(func(j *DockerUpdateJob) { fn(&j.Nodes[i]) })
 }
 
 func (r *dockerUpdateRunner) updateBalancer(i int, fn func(b *DockerUpdateJobBalancer)) {
@@ -216,6 +231,8 @@ func (r *dockerUpdateRunner) Snapshot() *DockerUpdateJob {
 
 // Start begins a new job unless one is already running (then that one is returned).
 func (r *dockerUpdateRunner) Start() (*DockerUpdateJob, error) {
+	r.startMu.Lock()
+	defer r.startMu.Unlock()
 	r.mu.Lock()
 	if r.running && r.job != nil {
 		c := cloneJob(r.job)
@@ -289,6 +306,8 @@ func (r *dockerUpdateRunner) Start() (*DockerUpdateJob, error) {
 
 // Resume continues a job that was interrupted by a panel restart.
 func (r *dockerUpdateRunner) Resume() {
+	r.startMu.Lock()
+	defer r.startMu.Unlock()
 	j, err := r.env.Load()
 	if err != nil || j == nil || j.State != DockerUpdateJobRunning {
 		return
@@ -325,6 +344,10 @@ func (r *dockerUpdateRunner) run(ctx context.Context, resumed bool) {
 	}()
 
 	base := r.Snapshot()
+	if base.TargetVersion != "" || base.BatchSize != 0 {
+		r.runRollout(ctx, base)
+		return
+	}
 	multi := base.MultiNode
 	if multi && !resumed {
 		r.update(func(j *DockerUpdateJob) { j.Phase = "prep" })

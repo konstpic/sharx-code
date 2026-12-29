@@ -52,6 +52,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/status", s.auth(s.status))
 	mux.HandleFunc("GET /api/v1/metrics", s.auth(s.metrics))
 	mux.HandleFunc("POST /api/v1/apply", s.auth(s.apply))
+	// Old agents silently discard unknown JSON fields. A distinct route fails
+	// closed if an operator downgrades the agent with dual-stack pools enabled.
+	mux.HandleFunc("POST /api/v1/apply-dual-stack", s.auth(s.apply))
 	mux.HandleFunc("GET /api/v1/logs", s.auth(s.logs))
 	mux.HandleFunc("POST /api/v1/log-level", s.auth(s.setLogLevel))
 	mux.HandleFunc("GET /api/v1/docker-updater", s.auth(s.dockerUpdaterStatus))

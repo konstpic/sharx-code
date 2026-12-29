@@ -1188,14 +1188,11 @@ func (s *SettingService) GetSubJsonFinalMask() (string, error) {
 // fills them in. Deployments where Google's endpoint is unreachable can point
 // the probe at their own 204 endpoint or change the cadence.
 func (s *SettingService) GetSubJsonFailoverProbe() (destination, interval, timeout string) {
-	read := func(key string) string {
-		setting, err := s.getSetting(key)
-		if err != nil || setting == nil {
-			return ""
-		}
-		return strings.TrimSpace(setting.Value)
+	probe, _ := s.ReadFailoverProbe()
+	if !validFailoverDestination(probe.Destination) {
+		probe.Destination = ""
 	}
-	return read("subJsonFailoverProbeDestination"), read("subJsonFailoverProbeInterval"), read("subJsonFailoverProbeTimeout")
+	return probe.Destination, probe.Interval, probe.Timeout
 }
 
 func (s *SettingService) GetSubProviderID() (string, error) {
@@ -1462,19 +1459,22 @@ func (s *SettingService) SetHwidMode(mode string) error {
 	return s.setString("hwidMode", mode)
 }
 
-// validateFailoverProbeSettings rejects failover JSON probe interval/timeout
+// validateFailoverProbeSettings rejects invalid probe URLs and interval/timeout
 // values that Xray cannot parse. Xray reads them with time.ParseDuration, so a
 // bare number like "60" would make every failover JSON subscription fail to load
 // on the client. Empty means "use the built-in default"; otherwise the value must
 // be a Go duration with a unit (e.g. "60s").
 func validateFailoverProbeSettings(allSetting *entity.AllSetting) error {
+	if !validFailoverDestination(strings.TrimSpace(allSetting.SubJsonFailoverProbeDestination)) {
+		return common.NewError("subJsonFailoverProbeDestination must be an HTTP(S) URL without credentials or a fragment")
+	}
 	for _, probe := range []struct{ key, value string }{
 		{"subJsonFailoverProbeInterval", allSetting.SubJsonFailoverProbeInterval},
 		{"subJsonFailoverProbeTimeout", allSetting.SubJsonFailoverProbeTimeout},
 	} {
 		if v := strings.TrimSpace(probe.value); v != "" {
-			if _, err := time.ParseDuration(v); err != nil {
-				return common.NewErrorf("%s: %q is not a valid duration (add a unit, e.g. 60s)", probe.key, probe.value)
+			if d, err := time.ParseDuration(v); err != nil || d <= 0 {
+				return common.NewErrorf("%s must be a positive duration with a unit, e.g. 60s", probe.key)
 			}
 		}
 	}

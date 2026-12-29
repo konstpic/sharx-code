@@ -9,7 +9,9 @@ import { Button, Modal, useToast } from "@/components/ui";
 import { getJson } from "@/lib/api";
 import { panel } from "@/lib/paths";
 import { suggestedDockerUpdateCommand, usePublicAppMeta } from "@/lib/usePublicAppMeta";
-import { DockerUpdateProgressModal } from "@/components/panel/DockerUpdateProgressModal";
+import { useCan } from "@/lib/rbac";
+import { GuardedRollout } from "./GuardedRollout";
+import { DockerUpdateProgressModal, type DockerUpdateJob } from "@/components/panel/DockerUpdateProgressModal";
 
 type PanelHeaderAppMetaProps = {
   /** Slightly tighter styles on the login page */
@@ -32,6 +34,8 @@ function useIsLgUp() {
 export function PanelHeaderAppMeta({ variant = "shell" }: PanelHeaderAppMetaProps) {
   const { t } = useTranslation();
   const toast = useToast();
+  const canUpdate = useCan("system:update");
+  const [rollout, setRollout] = useState<DockerUpdateJob | null>(null);
   const meta = usePublicAppMeta();
   const isLgUp = useIsLgUp();
   const [open, setOpen] = useState(false);
@@ -46,7 +50,7 @@ export function PanelHeaderAppMeta({ variant = "shell" }: PanelHeaderAppMetaProp
   };
 
   useEffect(() => {
-    if (!open || variant === "login") {
+    if (!open || variant === "login" || !canUpdate) {
       setUpdaterEnabled(null);
       return;
     }
@@ -64,9 +68,10 @@ export function PanelHeaderAppMeta({ variant = "shell" }: PanelHeaderAppMetaProp
     return () => {
       cancelled = true;
     };
-  }, [open, variant]);
+  }, [open, variant, canUpdate]);
 
   const onTriggerSidecar = () => {
+    setRollout(null);
     setTriggering(true);
     setOpen(false);
     setReleaseDetailsOpen(false);
@@ -112,7 +117,17 @@ export function PanelHeaderAppMeta({ variant = "shell" }: PanelHeaderAppMetaProp
   const mainColumn = (
     <div className="space-y-4 text-sm leading-relaxed text-[var(--fg-muted)]">
       <p>{t("menu.updateModalIntro")}</p>
-      {variant === "shell" && updaterEnabled ? (
+      {open && variant === "shell" && canUpdate ? (
+        <GuardedRollout
+          version={meta.latestVersion || meta.version}
+          onShow={(job) => {
+            setRollout(job);
+            closeModal();
+            setUpdateProgressOpen(true);
+          }}
+        />
+      ) : null}
+      {variant === "shell" && canUpdate && updaterEnabled ? (
         <div className="space-y-3 rounded-xl border border-[var(--border-strong)] bg-[var(--ifm-color-primary)]/6 p-4 text-[var(--fg)]">
           <p className="text-sm font-semibold text-[var(--fg)]">{t("menu.updateSidecarTitle")}</p>
           <p className="text-xs leading-relaxed text-[var(--fg-muted)]">{t("menu.updateSidecarDesc")}</p>
@@ -266,7 +281,12 @@ export function PanelHeaderAppMeta({ variant = "shell" }: PanelHeaderAppMetaProp
         </Modal>
       ) : null}
 
-      <DockerUpdateProgressModal open={updateProgressOpen} panelVersion={meta.version} />
+      <DockerUpdateProgressModal
+        open={updateProgressOpen}
+        panelVersion={meta.version}
+        rollout={rollout}
+        onClose={() => setUpdateProgressOpen(false)}
+      />
     </>
   );
 }

@@ -45,11 +45,17 @@ func nginx(s spec.Spec) string {
 			// reuseport: the kernel pins one client 4-tuple to one worker. Without it all workers read the same socket,
 			// so one client flow is split into several upstream sessions (observed: 10 sessions on 2 backends).
 			fmt.Fprintf(&b, "        listen %d udp reuseport;\n", p.ListenPort)
+			if p.DualStack {
+				fmt.Fprintf(&b, "        listen [::]:%d udp reuseport ipv6only=on;\n", p.ListenPort)
+			}
 			b.WriteString("        proxy_timeout 10m;\n")
 		} else {
 			// so_keepalive: probe a silent client after 60s, every 15s, 4 misses, so a vanished client (no FIN/RST) is
 			// dropped in about two minutes instead of holding the session until proxy_timeout.
 			fmt.Fprintf(&b, "        listen %d so_keepalive=60s:15s:4;\n", p.ListenPort)
+			if p.DualStack {
+				fmt.Fprintf(&b, "        listen [::]:%d so_keepalive=60s:15s:4 ipv6only=on;\n", p.ListenPort)
+			}
 			b.WriteString("        proxy_socket_keepalive on;\n")
 			b.WriteString("        proxy_timeout 1h;\n")
 			if p.ProxyProtocol {

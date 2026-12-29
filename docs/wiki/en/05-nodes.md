@@ -12,6 +12,21 @@ Moving dots show the direction of traffic using changes in byte counters. Dashed
 
 Clients mode shows per-node totals and lets you select a single client. It requires read access to both nodes and clients. The map falls back to polling if the WebSocket disconnects.
 
+### Reading the map
+
+Select a node in **Topology** to open **Traffic**. The stacked columns show bytes per interval for the entire node. Choose a period from 15 minutes to 90 days. Hover over a column for the upload and download totals. Grey marks a missing measurement. An empty interval with a measurement means zero bytes. The latest interval can still grow.
+
+The address strip lists the most recent API probe with its timestamp, interface addresses reported by the worker and, for a selected pool, the backends and TCP latency reported by the balancer. These measurements do not identify a client's IP or prove which connection carried a packet. Opening the map does not start a new IP probe.
+
+**Mesh links** shows directional probe RTT and packet loss. Read the path in the last column separately, since a direct probe can fail while transit remains available. Filter by a node to include links where it acts as transit. Click a linked node to focus its branch. **Route changes** keeps the last 100 observed transit changes in the controller's data directory. A missing agent report starts a new baseline. A direct route can still be unhealthy. Older controllers leave the history empty.
+
+**Capacity** requires both dashboard and node read permissions. Select a row's node to inspect its branch. The map shows online nodes with recent health checks, ordered by severity. It refreshes the estimates every 30 seconds. The warnings appear on the map only.
+
+- Usage of 80% triggers a warning and 95% is critical. An early warning also appears when the disk or a non-resetting quota may fill within 24 hours, or the link within 5 minutes.
+- The quota estimate uses the last five minutes of traffic. It projects up to 30 days assuming no reset. A scheduled reset day is shown next to the limit.
+- Disk growth uses at least ten minutes of recent measurements and projects up to seven days. The link estimate uses combined receive and transmit rates against the configured bandwidth and requires at least five samples while the map is open.
+- A dash means no supported measurement or configured limit. The map hides estimates when data is missing or the growth trend is unreliable.
+
 ## What Is a Node
 
 A **node** is a remote server with a SharX worker and Xray that processes client traffic. The panel manages nodes centrally: sends configuration, checks status, collects statistics.

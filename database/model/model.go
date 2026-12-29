@@ -965,6 +965,8 @@ type BalancerPool struct {
 	HealthCheck   bool   `json:"healthCheck" gorm:"column:health_check"`
 	SubEnabled    bool   `json:"subEnabled" gorm:"column:sub_enabled"`
 	SubMode       string `json:"subMode" gorm:"column:sub_mode"`
+	// FrontendIPVersion controls the public listener, independently of the backend.
+	FrontendIPVersion string `json:"frontendIpVersion" gorm:"column:frontend_ip_version;default:ipv4"`
 	// BackendIPVersion selects the address family the balancer uses to reach the pool
 	// members: auto (existing behaviour: node address / mesh / override), ipv4 or ipv6.
 	BackendIPVersion string `json:"backendIpVersion" gorm:"column:backend_ip_version;default:auto"`

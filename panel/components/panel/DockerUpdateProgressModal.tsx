@@ -41,7 +41,10 @@ type JobBalancer = {
   message?: string;
 };
 
-type Job = {
+export type DockerUpdateJob = {
+  targetVersion?: string;
+  batchSize?: number;
+  message?: string;
   id: string;
   state: "running" | "done" | "failed";
   phase: string;
@@ -51,7 +54,8 @@ type Job = {
   balancers: JobBalancer[] | null;
 };
 
-type Props = { open: boolean; panelVersion?: string };
+type Job = DockerUpdateJob;
+type Props = { open: boolean; panelVersion?: string; rollout?: Job | null; onClose?: () => void };
 
 function hasHttpResponse(err: unknown): number | null {
   if (err && typeof err === "object" && "response" in err) {
@@ -82,11 +86,13 @@ function progressOf(job: Job | null): number {
   const panelPart = panelDone ? 1 : job.panel.status === "triggering" ? 0.5 : 0;
   if (targets.length === 0) return Math.round((panelDone ? 1 : job.panel.status === "triggering" ? 0.6 : 0.1) * 100);
   const targetsPart = targets.reduce((a, n) => a + weight(n.status), 0) / targets.length;
+  if (job.targetVersion) return Math.max(3, Math.round(targetsPart * 100));
   return Math.max(3, Math.min(100, Math.round((targetsPart * 0.8 + panelPart * 0.2) * 100)));
 }
 
-export function DockerUpdateProgressModal({ open, panelVersion }: Props) {
-  const { t } = useTranslation();
+export function DockerUpdateProgressModal({ open, panelVersion, rollout, onClose }: Props) {
+  const { t, i18n } = useTranslation();
+  const ru = i18n.language.startsWith("ru");
   const [job, setJob] = useState<Job | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [fatal, setFatal] = useState<string | null>(null);
@@ -121,6 +127,10 @@ export function DockerUpdateProgressModal({ open, panelVersion }: Props) {
         const res = await getJson<Job | null>(panel("api/server/updater/job"));
         if (!alive()) return;
         setReconnecting(false);
+        if (rollout && (!res.success || res.obj?.id !== rollout.id)) {
+          setFatal(ru ? "Эта задача больше недоступна." : "This job is no longer available.");
+          return;
+        }
         if (res.success && res.obj) {
           setJob(res.obj);
           if (finishIfDone(res.obj)) return;
@@ -143,6 +153,13 @@ export function DockerUpdateProgressModal({ open, panelVersion }: Props) {
     };
 
     (async () => {
+      // A rollout is launched by the explicit button click only. Reopening its
+      // progress dialog must never launch a new job, even in React Strict Mode.
+      if (rollout) {
+        setJob(rollout);
+        if (!finishIfDone(rollout)) void poll();
+        return;
+      }
       // Starting is idempotent on the server: if a job is already running it is returned as is.
       for (let attempt = 0; attempt < 5; attempt++) {
         try {
@@ -171,7 +188,9 @@ export function DockerUpdateProgressModal({ open, panelVersion }: Props) {
       if (timer) window.clearTimeout(timer);
       if (reloadTimer) window.clearTimeout(reloadTimer);
     };
-  }, [open, t]);
+  }, [open, t, rollout, ru]);
+
+  const guarded = Boolean(rollout?.targetVersion || job?.targetVersion);
 
   const finished = job != null && job.state !== "running";
   const progress = useMemo(() => (finished ? 100 : progressOf(job)), [job, finished]);
@@ -191,6 +210,7 @@ export function DockerUpdateProgressModal({ open, panelVersion }: Props) {
       case "error":
         return t("menu.dockerUpdateStepError", { defaultValue: "Failed" });
       case "skipped":
+        if (guarded) return ru ? "Пропущено" : "Skipped";
         return t("menu.dockerUpdateStepSkipped", { defaultValue: "Skipped (disabled)" });
       default:
         return s;
@@ -215,13 +235,15 @@ export function DockerUpdateProgressModal({ open, panelVersion }: Props) {
   return (
     <Modal
       open={open}
-      onClose={() => {}}
-      closeOnEscape={false}
-      closable={false}
+      onClose={() => { if (guarded) onClose?.(); }}
+      closeOnEscape={guarded}
+      closable={guarded}
       title={t("menu.dockerUpdateModalTitle", { defaultValue: "Updating containers" })}
       width={520}
       footer={
-        finished || fatal ? (
+        guarded ? (
+          <Button variant="secondary" onClick={onClose}>{ru ? "Закрыть" : "Close"}</Button>
+        ) : finished || fatal ? (
           <div className="flex justify-end">
             <Button variant="primary" className="!gap-2" onClick={() => window.location.reload()}>
               <RefreshCw size={15} />
@@ -233,14 +255,21 @@ export function DockerUpdateProgressModal({ open, panelVersion }: Props) {
     >
       <div className="space-y-4">
         <p className="text-sm text-[var(--fg-muted)]">
-          {t("menu.dockerUpdateOverallHint", { defaultValue: "Worker nodes are updated first, then the panel restarts." })}
+          {guarded ? (
+            <>
+              {ru ? "Ноды" : "Workers"} → v{job?.targetVersion ?? rollout?.targetVersion}
+              {" · "}{ru ? "Группа" : "Batch"} {job?.batchSize ?? rollout?.batchSize}
+              {job?.phase === "preflight" ? (ru ? " · Предпроверка" : " · Preflight") : null}
+              {job?.phase === "canary" ? (ru ? " · Проверка первой ноды" : " · Canary") : null}
+            </>
+          ) : t("menu.dockerUpdateOverallHint", { defaultValue: "Worker nodes are updated first, then the panel restarts." })}
         </p>
 
         <LinearProgress percent={progress} strokeColor="var(--ifm-color-primary)" />
 
         {reconnecting && !finished ? (
           <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
-            {t("menu.dockerUpdateReconnecting", {
+            {guarded ? (ru ? "Повторное подключение…" : "Reconnecting…") : t("menu.dockerUpdateReconnecting", {
               defaultValue: "The panel is restarting — reconnecting. The update keeps running on the server; no action needed.",
             })}
           </p>
@@ -248,7 +277,11 @@ export function DockerUpdateProgressModal({ open, panelVersion }: Props) {
         {fatal ? <p className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">{fatal}</p> : null}
         {finished ? (
           <p className={`rounded-lg border px-3 py-2 text-xs ${hasErrors ? "border-rose-500/30 bg-rose-500/10 text-rose-300" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"}`}>
-            {hasErrors
+            {guarded
+              ? hasErrors
+                ? job?.message || (ru ? "Обновление остановлено" : "Update stopped")
+                : (ru ? "Все выбранные ноды прошли проверку." : "All selected workers passed their health checks.")
+              : hasErrors
               ? t("menu.dockerUpdateFinishedWithErrors", { defaultValue: "Finished with problems — see the failed items below." })
               : job?.panel.status === "updated"
                 ? t("menu.dockerUpdateFinishedOk", { defaultValue: "Update finished. The page will reload." })
@@ -256,29 +289,31 @@ export function DockerUpdateProgressModal({ open, panelVersion }: Props) {
           </p>
         ) : null}
 
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg-muted)]/30 px-3 py-2.5">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <Server className="size-4 shrink-0 text-[var(--ifm-color-primary)]" aria-hidden />
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-[var(--fg-muted)]">{t("menu.dockerUpdatePanelLabel", { defaultValue: "Panel" })}</div>
-                <div className="truncate text-sm font-medium text-[var(--fg)]">
-                  SharX{" "}
-                  {job && (job.panel.versionAfter || job.panel.versionBefore)
-                    ? `v${versionText(job.panel.versionBefore, job.panel.versionAfter)}`
-                    : panelVersion
-                      ? `v${panelVersion}`
-                      : ""}
+        {!guarded ? (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg-muted)]/30 px-3 py-2.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <Server className="size-4 shrink-0 text-[var(--ifm-color-primary)]" aria-hidden />
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[var(--fg-muted)]">{t("menu.dockerUpdatePanelLabel", { defaultValue: "Panel" })}</div>
+                  <div className="truncate text-sm font-medium text-[var(--fg)]">
+                    SharX{" "}
+                    {job && (job.panel.versionAfter || job.panel.versionBefore)
+                      ? `v${versionText(job.panel.versionBefore, job.panel.versionAfter)}`
+                      : panelVersion
+                        ? `v${panelVersion}`
+                        : ""}
+                  </div>
                 </div>
               </div>
+              <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--fg-muted)]">
+                <StepIcon status={panelStatus} />
+                <span className="max-w-[12rem] truncate">{panelLabel}</span>
+              </div>
             </div>
-            <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--fg-muted)]">
-              <StepIcon status={panelStatus} />
-              <span className="max-w-[12rem] truncate">{panelLabel}</span>
-            </div>
+            {job?.panel.message ? <p className="px-1 text-xs text-[var(--fg-muted)]">{job.panel.message}</p> : null}
           </div>
-          {job?.panel.message ? <p className="px-1 text-xs text-[var(--fg-muted)]">{job.panel.message}</p> : null}
-        </div>
+        ) : null}
 
         {job?.multiNode ? (
           <div className="space-y-2">
@@ -287,10 +322,10 @@ export function DockerUpdateProgressModal({ open, panelVersion }: Props) {
             </div>
             {nodes.length > 0 ? (
               <ul className="max-h-56 space-y-1.5 overflow-y-auto rounded-lg border border-[var(--border)] p-2">
-                {nodes.map((node) => (
+                {nodes.map((node, i) => (
                   <li key={node.id} className="flex items-start justify-between gap-3 rounded-md px-2 py-2 hover:bg-[var(--bg-muted)]/40">
                     <div className="min-w-0">
-                      <div className="truncate text-sm text-[var(--fg)]">{node.name}</div>
+                      <div className="truncate text-sm text-[var(--fg)]">{node.name}{guarded && i === 0 ? (ru ? " · Первая" : " · Canary") : null}</div>
                       {versionText(node.versionBefore, node.versionAfter) ? (
                         <div className="truncate font-mono text-[11px] text-[var(--fg-subtle)]">{versionText(node.versionBefore, node.versionAfter)}</div>
                       ) : null}

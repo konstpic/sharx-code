@@ -150,18 +150,17 @@ The pool mode **Failover JSON (balancer + direct nodes)** gives a client with a 
 
 **PROXY protocol.** A direct client cannot send the header required by an inbound with `acceptProxyProtocol` enabled. Choose balancer-only mode for that listener. If the requirement changes after a failover pool was saved, refreshed subscriptions omit its reserve chain.
 
-**Changing the health check.** These settings apply to all failover profiles. The panel has no dedicated controls for them. Use the settings API with an administrator session and the same base path as the panel.
+**Changing the health check.** Open **Balancers → JSON Failover probe**. These settings apply to all failover pools. Viewing them requires `settings:read` and saving them also requires `settings:update`. Clients run the check after refreshing their subscription. The URL is visible to subscribers, so keep secrets out of it.
 
-1. Send `POST panel/setting/all` and check that `success` is true. Keep the entire `obj` locally. It may contain secrets. Stop if the response is incomplete or redacted.
-2. Edit only `subJsonFailoverProbeDestination` (an HTTP or HTTPS URL that returns 204 for HEAD), `subJsonFailoverProbeInterval` (for example `60s`) and `subJsonFailoverProbeTimeout` (for example `10s`). Include time units. An empty string restores the default for that field.
-3. Send the **complete updated object** as the JSON body of `POST panel/setting/update`, without the response wrapper. This operation replaces settings, so a partial object can reset unrelated fields. If someone else has changed settings, fetch a fresh copy first.
-4. Check `success`, read the settings back and refresh a client’s JSON subscription. For a profile with reserves, verify the three values under `burstObservatory.pingConfig`.
+By default the client sends HEAD to `https://www.gstatic.com/generate_204` every `60s` with a `10s` timeout. You can use your own HTTP(S) endpoint that responds with 204. Omit credentials and URL fragments. Use positive durations with units such as `1m30s` and `8s`. Clear a field to restore its default.
+
+For automation, use `GET panel/setting/failover-probe` and `POST panel/setting/failover-probe` relative to the panel base path. The JSON fields are `destination`, `interval` and `timeout`. Send just the changed fields, for example `{"timeout":"8s"}`. An empty string resets one field. An invalid value rejects the entire change. Check `success` and inspect `burstObservatory.pingConfig` in a profile with reserves after refreshing the subscription.
 
 ### IPv4 / IPv6: agent address, pool backend and checks
 
 **Panel → agent address.** The balancer form accepts an optional **IPv6 agent API address** (`http://[2a12:...]:8080`) and the **Panel → agent address** switch chooses the family the panel uses to call the agent API (config apply, status, metrics, logs): **Auto (main address)**, **IPv4** (the primary address) or **IPv6** (the IPv6 API address is required). The public address clients connect to does not change.
 
-**IPv4/IPv6 check.** The **Check IPv4/IPv6** button in the balancer form probes the agent API over both families (A/AAAA records of the host or the given IP literals, TCP connect to the API port, latency); the result is stored on the balancer. The agent reports its server interface addresses (IPv4 and IPv6) in `GET /api/v1/status` (key `interfaces`); the panel shows them as **Server IPv4** / **Server IPv6**.
+**IPv4/IPv6 check.** Running a check requires `balancers:diagnose`. The **Check IPv4/IPv6** button in the balancer form probes the agent API over both families (A/AAAA records of the host or the given IP literals, TCP connect to the API port, latency); the result is stored on the balancer. The agent reports its server interface addresses (IPv4 and IPv6) in `GET /api/v1/status` (key `interfaces`); the panel shows them as **Server IPv4** / **Server IPv6**.
 
 **Pool backend: IPv4 or IPv6.** The **Balancer → node address** switch in the pool form selects the address family the balancer uses to reach the pool members:
 
@@ -171,7 +170,9 @@ The pool mode **Failover JSON (balancer + direct nodes)** gives a client with a 
 
 A per-member address override takes priority and resolves on its own, without falling back to the node’s IPv6 API URL. Otherwise, when the node and balancer share a Mesh address, the balancer uses the overlay directly. Selecting IPv6 leaves an IPv4 Mesh route in place.
 
-IPv6 literals are written bracketed in the engine configs (`[2a12:...]:port`). The live pool status still shows whether the port is listening and backend up/down with latency. Backend family selection does not change the frontend listener: the pool bind is unchanged and IPv4-only in both engines — HAProxy `bind :port` (an omitted bind address is all IPv4, `0.0.0.0`; IPv6 would need `[::]`), nginx `listen port` (IPv4). IPv6 clients can reach the pool only when the engine listens on IPv6.
+**Client listener.** New and existing pools listen on IPv4 by default. To accept clients over both families, update the balancer agent to 2.18.0 or later and refresh its status. In the pool form choose **Client listener → IPv4 + IPv6**. The engine adds a separate IPv6 socket on the same port for TCP with HAProxy or TCP and UDP with nginx. Check that the host has a routable IPv6 address, the IPv6 firewall allows the port and the balancer hostname’s A and AAAA records point to the right server. The panel leaves DNS unchanged.
+
+The agent API, backend and client listener families are independent. In the pool API, `frontendIpVersion` accepts `ipv4` or `dual`. When editing a pool, omitting `frontendIpVersion` or `backendIpVersion` preserves its current value. The agent checks TCP locally over both families. Verify public reachability and UDP delivery from a client device. Switch pools back to IPv4 before downgrading the agent.
 
 ## Limitations
 

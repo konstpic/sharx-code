@@ -234,6 +234,7 @@ export function NodesPage() {
   const canUpdate = useCan("nodes:update");
   const canDelete = useCan("nodes:delete");
   const canOperate = useCan("nodes:operate");
+  const canDiagnose = useCan("nodes:diagnose");
   const canLogs = useCan("logs:read");
   const toast = useToast();
   const ws = usePanelWebSocket();
@@ -1234,7 +1235,7 @@ export function NodesPage() {
   );
 
   const runIPCheck = async () => {
-    if (editId == null) return;
+    if (!canDiagnose || editId == null) return;
     const seq = ++ipCheckSeq.current;
     setIpChecking(true);
     try {
@@ -2950,7 +2951,7 @@ export function NodesPage() {
               <span className="flex items-center gap-1 font-medium text-[var(--fg)]">
                 {t("pages.nodes.ipReachability", { defaultValue: "IPv4 / IPv6 reachability" })}
               </span>
-              <Button
+              {canDiagnose ? <Button
                 variant="secondary"
                 type="button"
                 disabled={addressDirty || editId == null}
@@ -2958,8 +2959,9 @@ export function NodesPage() {
                 onClick={() => void runIPCheck()}
               >
                 {t("pages.nodes.checkIp", { defaultValue: "Check IPv4/IPv6" })}
-              </Button>
+              </Button> : null}
             </div>
+            {ipCheck?.at ? <time className="text-[var(--fg-muted)]">{new Date(ipCheck.at * 1000).toLocaleString()}</time> : null}
             {addressDirty ? (
               <p className="mt-1 text-[var(--fg-subtle)]">
                 {t("pages.nodes.ipCheckSaveFirst", {

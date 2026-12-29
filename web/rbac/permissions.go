@@ -53,18 +53,20 @@ const (
 	MeshRead    = "mesh:read"
 	MeshOperate = "mesh:operate"
 
-	NodesRead    = "nodes:read"
-	NodesCreate  = "nodes:create"
-	NodesUpdate  = "nodes:update"
-	NodesDelete  = "nodes:delete"
-	NodesOperate = "nodes:operate"
-	NodesSecret  = "nodes:secret"
+	NodesRead     = "nodes:read"
+	NodesDiagnose = "nodes:diagnose"
+	NodesCreate   = "nodes:create"
+	NodesUpdate   = "nodes:update"
+	NodesDelete   = "nodes:delete"
+	NodesOperate  = "nodes:operate"
+	NodesSecret   = "nodes:secret"
 
-	BalancersRead    = "balancers:read"
-	BalancersCreate  = "balancers:create"
-	BalancersUpdate  = "balancers:update"
-	BalancersDelete  = "balancers:delete"
-	BalancersOperate = "balancers:operate"
+	BalancersRead     = "balancers:read"
+	BalancersDiagnose = "balancers:diagnose"
+	BalancersCreate   = "balancers:create"
+	BalancersUpdate   = "balancers:update"
+	BalancersDelete   = "balancers:delete"
+	BalancersOperate  = "balancers:operate"
 
 	XrayRead    = "xray:read"
 	XrayUpdate  = "xray:update"
@@ -155,12 +157,14 @@ var catalogue = []Permission{
 	p(MeshRead, "infrastructure", false),
 	p(MeshOperate, "infrastructure", true),
 	p(NodesRead, "infrastructure", false),
+	p(NodesDiagnose, "infrastructure", false),
 	p(NodesCreate, "infrastructure", true), // SSH provisioning takes server credentials
 	p(NodesUpdate, "infrastructure", false),
 	p(NodesDelete, "infrastructure", false),
 	p(NodesOperate, "infrastructure", false),
 	p(NodesSecret, "infrastructure", true), // the pairing secret lets a server join the panel
 	p(BalancersRead, "infrastructure", false),
+	p(BalancersDiagnose, "infrastructure", false),
 	p(BalancersCreate, "infrastructure", true),
 	p(BalancersUpdate, "infrastructure", false),
 	p(BalancersDelete, "infrastructure", false),

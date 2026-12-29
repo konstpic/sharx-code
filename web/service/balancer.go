@@ -419,9 +419,9 @@ func (s *BalancerService) SavePool(p *model.BalancerPool, members []model.Balanc
 	}
 	// The panel cannot reassign an existing pool. Validate its stored binding
 	// before using caller-supplied metadata or replacing any member rows.
+	var stored model.BalancerPool
 	if p.Id != 0 {
-		var stored model.BalancerPool
-		if err := db.Select("inbound_id").Where("balancer_id = ?", p.BalancerId).First(&stored, p.Id).Error; err != nil {
+		if err := db.Select("inbound_id", "frontend_ip_version").Where("balancer_id = ?", p.BalancerId).First(&stored, p.Id).Error; err != nil {
 			return nil, err
 		}
 		if stored.InboundId != p.InboundId {
@@ -439,7 +439,34 @@ func (s *BalancerService) SavePool(p *model.BalancerPool, members []model.Balanc
 	p.Algorithm = normalizePoolAlgo(p.Algorithm)
 	p.WeightMode = normalizeWeightMode(p.WeightMode)
 	p.SubMode = model.NormalizeBalancerSubMode(p.SubMode)
-	p.BackendIPVersion = model.NormalizeIPVersion(p.BackendIPVersion)
+	// Older clients omit these selectors. Only write a provided selector during
+	// updates, so concurrent saves cannot overwrite an omitted field.
+	hasBackend := strings.TrimSpace(p.BackendIPVersion) != ""
+	if hasBackend || p.Id == 0 {
+		p.BackendIPVersion = model.NormalizeIPVersion(p.BackendIPVersion)
+	}
+	p.FrontendIPVersion = strings.ToLower(strings.TrimSpace(p.FrontendIPVersion))
+	switch p.FrontendIPVersion {
+	case "":
+		if p.Id == 0 {
+			p.FrontendIPVersion = model.IPVersionIPv4
+		}
+	case model.IPVersionIPv4:
+	case "dual":
+		if stored.FrontendIPVersion == "dual" {
+			break
+		}
+		// Check the installed agent before persisting a listener it cannot serve.
+		st, err := s.Refresh(bal.Id)
+		if err != nil {
+			return nil, fmt.Errorf("cannot verify IPv6 listener support: %w", err)
+		}
+		if !st.DualStackSupported {
+			return nil, errors.New("update the balancer agent to 2.18.0 or newer to enable IPv6 listeners")
+		}
+	default:
+		return nil, errors.New("invalid frontendIpVersion: expected ipv4 or dual")
+	}
 	if p.SubMode == model.BalancerSubFailover {
 		if err := validateFailoverInbound(&ib); err != nil {
 			return nil, err
@@ -485,14 +512,20 @@ func (s *BalancerService) SavePool(p *model.BalancerPool, members []model.Balanc
 				return err
 			}
 		} else {
+			changes := map[string]any{
+				"listen_port": p.ListenPort, "algorithm": p.Algorithm, "proxy_protocol": p.ProxyProtocol,
+				"health_check": p.HealthCheck, "sub_enabled": p.SubEnabled, "sub_mode": p.SubMode,
+				"auto_members": p.AutoMembers, "enable": p.Enable, "weight_mode": p.WeightMode, "updated_at": now,
+			}
+			if hasBackend {
+				changes["backend_ip_version"] = p.BackendIPVersion
+			}
+			if p.FrontendIPVersion != "" {
+				changes["frontend_ip_version"] = p.FrontendIPVersion
+			}
 			result := tx.Model(&model.BalancerPool{}).
 				Where("id = ? AND balancer_id = ? AND inbound_id = ?", p.Id, p.BalancerId, ib.Id).
-				Updates(map[string]any{
-					"listen_port": p.ListenPort, "algorithm": p.Algorithm, "proxy_protocol": p.ProxyProtocol,
-					"health_check": p.HealthCheck, "sub_enabled": p.SubEnabled, "sub_mode": p.SubMode,
-					"backend_ip_version": p.BackendIPVersion,
-					"auto_members":       p.AutoMembers, "enable": p.Enable, "weight_mode": p.WeightMode, "updated_at": now,
-				})
+				Updates(changes)
 			if result.Error != nil {
 				return result.Error
 			}
@@ -736,6 +769,7 @@ func (s *BalancerService) buildSpec(b *model.Balancer) (spec.Spec, balancerEndpo
 		sp := spec.Pool{
 			ID: p.Id, Name: p.InboundRemark, ListenPort: port, Proto: p.Transport, Algorithm: p.Algorithm,
 			ProxyProtocol: p.ProxyProtocol, HealthCheck: p.HealthCheck,
+			DualStack: p.FrontendIPVersion == "dual",
 		}
 		for _, m := range p.Members {
 			if !m.Enable || m.NodeStatus == "disabled" || meshDisabled[fmt.Sprint("pool-", p.Id)][fmt.Sprint("node-", m.NodeId)] {
@@ -774,17 +808,19 @@ type agentStatusResp struct {
 
 // AgentStatus is the parsed part of the agent status the panel keeps and shows.
 type AgentStatus struct {
-	Engine    string `json:"engine"`
-	Running   bool   `json:"running"`
-	Hash      string `json:"hash"`
-	AppliedAt int64  `json:"appliedAt"`
-	LastError string `json:"lastError"`
-	Pools     []struct {
-		ID        int    `json:"id"`
-		Port      int    `json:"port"`
-		Proto     string `json:"proto"`
-		Listening *bool  `json:"listening"`
-		Members   []struct {
+	DualStackSupported bool   `json:"dualStackSupported"`
+	Engine             string `json:"engine"`
+	Running            bool   `json:"running"`
+	Hash               string `json:"hash"`
+	AppliedAt          int64  `json:"appliedAt"`
+	LastError          string `json:"lastError"`
+	Pools              []struct {
+		ID            int    `json:"id"`
+		Port          int    `json:"port"`
+		Proto         string `json:"proto"`
+		Listening     *bool  `json:"listening"`
+		ListeningIPv6 *bool  `json:"listeningIpv6,omitempty"`
+		Members       []struct {
 			Host     string `json:"host"`
 			Port     int    `json:"port"`
 			Up       *bool  `json:"up"`
@@ -975,7 +1011,14 @@ func (s *BalancerService) applyLocked(id int) error {
 		return err
 	}
 	body, _ := json.Marshal(sp)
-	resp, err := s.agentRequest(b, http.MethodPost, "/api/v1/apply", body)
+	path := "/api/v1/apply"
+	for _, p := range sp.Pools {
+		if p.DualStack {
+			path = "/api/v1/apply-dual-stack"
+			break
+		}
+	}
+	resp, err := s.agentRequest(b, http.MethodPost, path, body)
 	if err != nil {
 		cfgLog.Errorf("[Balancer: %s] config %s not delivered, agent unreachable: %v", b.Name, hash[:12], err)
 		db.Model(&model.Balancer{}).Where("id = ?", id).Updates(map[string]any{"last_error": "agent unreachable: " + err.Error(), "status": "offline"})
@@ -989,6 +1032,9 @@ func (s *BalancerService) applyLocked(id int) error {
 		}
 		_ = json.Unmarshal(raw, &e)
 		msg := e.Error
+		if path == "/api/v1/apply-dual-stack" && resp.StatusCode == http.StatusNotFound {
+			msg = "dual-stack listeners require balancer agent 2.18.0 or newer"
+		}
 		if msg == "" {
 			msg = fmt.Sprintf("agent returned %d", resp.StatusCode)
 		}

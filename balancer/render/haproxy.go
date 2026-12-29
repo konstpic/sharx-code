@@ -33,6 +33,10 @@ func haproxy(s spec.Spec) string {
 		}
 		fmt.Fprintf(&b, "\nfrontend fe_%d\n", p.ID)
 		fmt.Fprintf(&b, "    bind :%d\n", p.ListenPort)
+		if p.DualStack {
+			// Keep the existing IPv4 socket and explicitly prevent IPv4-mapped binds.
+			fmt.Fprintf(&b, "    bind [::]:%d v6only\n", p.ListenPort)
+		}
 		fmt.Fprintf(&b, "    default_backend be_%d\n", p.ID)
 		fmt.Fprintf(&b, "\nbackend be_%d\n", p.ID)
 		switch p.Algorithm {

@@ -67,6 +67,18 @@ The home page shows:
 
 Data updates in real time via WebSocket.
 
+## Diagnostics
+
+Open **Diagnostics** with `dashboard:read` and click **Refresh** for a fresh snapshot. Node, balancer and Mesh details require read access to each section. The time under the server name shows the last agent poll. The TCP result has its own timestamp. A manual probe requires read access and `nodes:diagnose` or `balancers:diagnose`, with a ten-second cooldown per target. An open TCP port shows reachability from the panel. Test a client session separately.
+
+With `settings:read` the panel shows local panel and subscription certificate expiration dates and warns 30 days before expiry. Check TLS termination on external proxies separately.
+
+**Updates** compares reported versions, standard Docker image versions and upstream releases. Opening Diagnostics checks the public GitHub API. The panel caches results for an hour or 15 minutes on failure. Refresh or reopen after expiry to check again. AmneziaWG-go uses tags. A dash means no runtime version was reported. See [host preparation](../../worker-rollout.md) before starting a staged worker update from the version menu.
+
+**Xray history** requires `audit:read` and `xray:read`. Starting in 2.18.0 it retains up to 30 JSON changes per profile and template, with actor, timestamp and changed paths. The database stores complete versions including any secrets. Restrict access to history and backups. Removing a profile also removes its history.
+
+Restore additionally requires `xray:update`. Review the second comparison against the live configuration. Restore reverts to the version **before** the selected change and leaves node assignments, name and default flag intact. The panel sends a restored profile to assigned nodes. Restart Xray separately to apply a template. Restore creates its own history entry. On conflict, refresh and compare again.
+
 ## Settings (Tabs)
 
 | Tab | Contents |

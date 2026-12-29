@@ -66,6 +66,8 @@ func NewServerController(g *gin.RouterGroup) *ServerController {
 func (a *ServerController) initRouter(g *gin.RouterGroup) {
 
 	g.GET("/status", a.status)
+	g.GET("/certificates", a.certificates)
+	g.GET("/core-releases", coreReleases)
 	g.GET("/dashboardMetrics", a.dashboardMetrics)
 	g.GET("/updater", a.dockerUpdaterStatus)
 	g.GET("/updater/plan", a.dockerUpdaterPlan)
@@ -75,6 +77,7 @@ func (a *ServerController) initRouter(g *gin.RouterGroup) {
 	g.POST("/updater/panel/trigger", a.dockerUpdaterPanelTrigger)
 	g.POST("/updater/trigger", a.dockerUpdaterTrigger)
 	g.POST("/updater/job/start", a.dockerUpdaterJobStart)
+	g.POST("/updater/job/rollout", a.dockerRolloutStart)
 	g.GET("/updater/job", a.dockerUpdaterJob)
 	g.GET("/cpuHistory/:bucket", a.getCpuHistoryBucket)
 	g.GET("/memHistory/:bucket", a.getMemHistoryBucket)
@@ -330,6 +333,27 @@ func (a *ServerController) dockerUpdaterJobStart(c *gin.Context) {
 	tg := service.Tgbot{}
 	if tg.IsRunning() && job != nil && job.Phase == "prep" {
 		tg.NotifyPanelAction("Docker update job started (workers first, then the panel)", "", getRemoteIp(c))
+	}
+	jsonObj(c, job, nil)
+}
+
+// Separate endpoint so a cached UI cannot accidentally trigger the legacy all-container update on an old panel.
+func (a *ServerController) dockerRolloutStart(c *gin.Context) {
+	var request service.DockerRolloutOptions
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 8192))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF {
+		jsonMsg(c, I18nWeb(c, "pages.settings.dockerUpdaterTriggerError"), fmt.Errorf("invalid worker rollout request"))
+		return
+	}
+	job, err := service.StartDockerRollout(request)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.settings.dockerUpdaterTriggerError"), err)
+		return
+	}
+	tg := service.Tgbot{}
+	if tg.IsRunning() {
+		tg.NotifyPanelAction(fmt.Sprintf("Worker rollout %s started (v%s, canary #%d, %d selected)", job.ID, job.TargetVersion, job.Nodes[0].ID, len(job.Nodes)), "", getRemoteIp(c))
 	}
 	jsonObj(c, job, nil)
 }

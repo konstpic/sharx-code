@@ -198,6 +198,7 @@ func (s *Server) Start() error {
 		api.POST("/geofile/rollback/:fileName", s.rollbackGeofile)
 		api.GET("/docker-updater", s.dockerUpdaterStatus)
 		api.POST("/docker-updater/trigger", s.dockerUpdaterTrigger)
+		api.POST("/docker-updater/rollout", s.dockerRollout)
 	}
 
 	s.httpServer = &http.Server{

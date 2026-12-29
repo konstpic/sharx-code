@@ -221,7 +221,8 @@ func (s *NodeService) CheckNodeIP(node *model.Node) (*NodeIPCheck, error) {
 	if len(targets) > 0 {
 		port = targets[0].port
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
 	check := &NodeIPCheck{At: time.Now().Unix(), Port: port}
 	check.IPv4 = probeFamilyTargets(ctx, targets, model.IPVersionIPv4)
 	check.IPv6 = probeFamilyTargets(ctx, reversedProbeTargets(targets), model.IPVersionIPv6)
@@ -303,7 +304,8 @@ func (s *BalancerService) CheckBalancerIP(b *model.Balancer) (*NodeIPCheck, erro
 	if len(targets) > 0 {
 		port = targets[0].port
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
 	check := &NodeIPCheck{At: time.Now().Unix(), Port: port}
 	check.IPv4 = probeFamilyTargets(ctx, targets, model.IPVersionIPv4)
 	check.IPv6 = probeFamilyTargets(ctx, reversedProbeTargets(targets), model.IPVersionIPv6)
