@@ -142,13 +142,20 @@ The pool mode **Failover JSON (balancer + direct nodes)** gives a client with a 
 - bundle scheme — pool members whose node host (`placement`) is part of the client's bundle; the address and port come from that host;
 - legacy assembly — pool members whose node binding has "include in subscription" set (`include_in_subscription = true`); the published address/port from the binding, otherwise the node address and the inbound port.
 
-Hidden nodes (`include_in_subscription = false`, or no node host in the bundle) are **never published as reserves**: making a node visible in the subscription is the explicit opt-in. Pool members without a node binding for the inbound cannot be reserves — they are skipped with a warning in the log. A pool with no eligible reserves degrades to the balancer alone (no reserve chain, no observatory).
+**Hiding a reserve.** Without bundles, clear `include_in_subscription` on the node binding. With bundles, hide or remove the placement host from every enabled bundle that delivers it to the client. A customized host can stay enabled when you clear the binding flag. Check the client’s effective host list after editing. If no eligible members remain, the JSON profile contains just the balancer, without a reserve chain or observatory.
 
 **Reserve tags.** Reserves are tagged `reserve-N-end`, not `reserve-N`: Xray selects outbounds by tag prefix, so the selector `reserve-1` also matched `reserve-10` (with ten reserves traffic was split between the first and the tenth). The `-end` terminator keeps every selector unambiguous for any member count.
 
 **Protocols.** The mode is available only for protocols the JSON subscription builder can emit an outbound for: VMess, VLESS, Trojan, Shadowsocks, Masque, Mixed, Hysteria, Hysteria2. For WireGuard, AmneziaWG, Telemt, Tun, HTTP and Tunnel the panel does not offer the option and the balancer service rejects saving a pool with this mode.
 
-**Probe reachability.** When `https://www.gstatic.com/generate_204` is unreachable from the client's network, override the destination, interval and timeout with the `subJsonFailoverProbeDestination`, `subJsonFailoverProbeInterval` and `subJsonFailoverProbeTimeout` settings (empty values keep the defaults). Rebuild the client's JSON subscription afterwards.
+**PROXY protocol.** A direct client cannot send the header required by an inbound with `acceptProxyProtocol` enabled. Choose balancer-only mode for that listener. If the requirement changes after a failover pool was saved, refreshed subscriptions omit its reserve chain.
+
+**Changing the health check.** These settings apply to all failover profiles. The panel has no dedicated controls for them. Use the settings API with an administrator session and the same base path as the panel.
+
+1. Send `POST panel/setting/all` and check that `success` is true. Keep the entire `obj` locally. It may contain secrets. Stop if the response is incomplete or redacted.
+2. Edit only `subJsonFailoverProbeDestination` (an HTTP or HTTPS URL that returns 204 for HEAD), `subJsonFailoverProbeInterval` (for example `60s`) and `subJsonFailoverProbeTimeout` (for example `10s`). Include time units. An empty string restores the default for that field.
+3. Send the **complete updated object** as the JSON body of `POST panel/setting/update`, without the response wrapper. This operation replaces settings, so a partial object can reset unrelated fields. If someone else has changed settings, fetch a fresh copy first.
+4. Check `success`, read the settings back and refresh a client’s JSON subscription. For a profile with reserves, verify the three values under `burstObservatory.pingConfig`.
 
 ## Limitations
 

@@ -170,6 +170,12 @@ func ensureHysteriaDefaultALPN(stream map[string]any) {
 	ts["alpn"] = []any{"h3"}
 }
 
+// The panel lifts the current stream flag and the legacy TCP flag to the inbound.
+func panelAcceptProxyProtocol(stream map[string]any) bool {
+	tcp, _ := stream["tcpSettings"].(map[string]any)
+	return stream["acceptProxyProtocol"] == true || tcp["acceptProxyProtocol"] == true
+}
+
 // extractAcceptProxyProtocol reads the panel-stored acceptProxyProtocol from streamSettings JSON.
 // The field can live at the top level of streamSettings (added by the panel for all transports)
 // or inside tcpSettings (legacy location). The top-level key is stripped from the returned JSON
@@ -182,21 +188,8 @@ func extractAcceptProxyProtocol(streamJSON string) (accept bool, cleanedJSON str
 	if err := json.Unmarshal([]byte(streamJSON), &stream); err != nil {
 		return false, streamJSON
 	}
-	// Top-level key (all transports).
-	if v, ok := stream["acceptProxyProtocol"]; ok {
-		if b, isBool := v.(bool); isBool {
-			accept = b
-		}
-		delete(stream, "acceptProxyProtocol")
-	}
-	// Legacy: tcpSettings.acceptProxyProtocol (TCP transport only).
-	if !accept {
-		if tcp, ok := stream["tcpSettings"].(map[string]any); ok {
-			if b, ok := tcp["acceptProxyProtocol"].(bool); ok && b {
-				accept = true
-			}
-		}
-	}
+	accept = panelAcceptProxyProtocol(stream)
+	delete(stream, "acceptProxyProtocol")
 	if out, err := json.Marshal(stream); err == nil {
 		cleanedJSON = string(out)
 	} else {

@@ -124,8 +124,34 @@ type InboundOption = {
   remark: string;
   protocol: string;
   port: number;
+  streamSettings?: string;
   nodeBindings?: { nodeId: number; nodeName?: string }[];
 };
+
+// Keep the picker aligned with validateFailoverInbound. The pool's own
+// proxyProtocol switch only controls traffic sent by the balancer.
+function requiresProxyHeader(raw?: string): boolean {
+  if (!raw) return false;
+  try {
+    const stream = JSON.parse(raw);
+    if (stream?.acceptProxyProtocol === true || stream?.tcpSettings?.acceptProxyProtocol === true ||
+        stream?.sockopt?.acceptProxyProtocol === true) return true;
+    switch (String(stream?.network ?? "").toLowerCase()) {
+      case "":
+      case "tcp":
+      case "raw":
+        return stream?.rawSettings?.acceptProxyProtocol === true;
+      case "ws":
+      case "websocket":
+        return stream?.wsSettings?.acceptProxyProtocol === true;
+      case "httpupgrade":
+        return stream?.httpupgradeSettings?.acceptProxyProtocol === true;
+    }
+  } catch {
+    // The API validates the stored listener even when the client cannot read it.
+  }
+  return false;
+}
 
 const BALANCER_WATCHTOWER_PORT = 8082;
 
@@ -840,11 +866,14 @@ function PoolModal({
   const chosen = inbounds.find((i) => i.id === inboundId);
   const udp = isUdpProtocol(chosen?.protocol);
   const engineBlocksUdp = udp && balancer.engine !== "nginx";
+  const needsProxyHeader = requiresProxyHeader(chosen?.streamSettings);
   // undefined = inbound metadata is not loaded yet (support unknown); true/false = confirmed.
   // Only a confirmed unsupported protocol may coerce the stored mode on save.
   const failoverSupported: boolean | undefined = chosen
-    ? FAILOVER_JSON_PROTOCOLS.has(String(chosen.protocol).toLowerCase())
+    ? !needsProxyHeader && FAILOVER_JSON_PROTOCOLS.has(String(chosen.protocol).toLowerCase())
     : undefined;
+
+  const effectiveSubMode: SubMode = subMode === "failover" && failoverSupported === false ? "replace" : subMode;
 
   // New pool: members default to the inbound's nodes.
   useEffect(() => {
@@ -874,12 +903,6 @@ function PoolModal({
     }
     setSaving(true);
     const port = Number.parseInt(listenPort, 10) || 0;
-    // Failover JSON is only available for protocols the JSON subscription builder
-    // can emit an outbound for; fall back to the plain "balancer only" mode only
-    // when the inbound metadata confirms the protocol is unsupported. While the
-    // metadata is still loading (failoverSupported === undefined) keep the stored
-    // mode: the backend validates the protocol anyway.
-    const effectiveSubMode: SubMode = subMode === "failover" && failoverSupported === false ? "replace" : subMode;
     const r = await postJson(
       panel("balancer/pool/save"),
       {
@@ -1034,7 +1057,7 @@ function PoolModal({
                   name="submode"
                   heading={m.head}
                   description={m.desc}
-                  checked={m.on ? subEnabled && subMode === m.mode : !subEnabled}
+                  checked={m.on ? subEnabled && effectiveSubMode === m.mode : !subEnabled}
                   onChange={() => {
                     setSubEnabled(m.on);
                     if (m.on) setSubMode(m.mode);
@@ -1042,7 +1065,13 @@ function PoolModal({
                 />
               ))}
           </div>
-          {failoverSupported === false ? (
+          {needsProxyHeader ? (
+            <p className="mt-2 text-xs text-[var(--fg-subtle)]">
+              {t("pages.balancers.subFailoverProxyHeader", {
+                defaultValue: "This inbound requires a PROXY protocol header. Direct clients cannot provide it, so JSON failover is unavailable.",
+              })}
+            </p>
+          ) : failoverSupported === false ? (
             <p className="mt-2 text-xs text-[var(--fg-subtle)]">
               {t("pages.balancers.subFailoverUnsupported", {
                 defaultValue: "Failover JSON is not available for {{protocol}} inbounds: the JSON subscription cannot build an outbound for this protocol.",

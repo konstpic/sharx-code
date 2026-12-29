@@ -907,8 +907,104 @@ func TestFailoverBundleLinksHideOnlyReserveMembers(t *testing.T) {
 	if len(cfgs) != 4 || outboundByTag(decodeFailoverConfig(t, cfgs[1]), "reserve-1-end") == nil {
 		t.Fatal("filtering links must not change the JSON plan")
 	}
+	// The listener can change later. Suppress the broken failover chain without
+	// turning its reserves into standalone links.
+	if err := f.db.Model(f.inbound).Update("stream_settings", `{"acceptProxyProtocol":true}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	check("pool.example.org", "custom.example.org", "other.example.org")
 	if err := f.db.Model(f.pool).Update("sub_mode", model.BalancerSubAppend).Error; err != nil {
 		t.Fatal(err)
 	}
 	check("reserve.example.org", "pool.example.org", "custom.example.org", "other.example.org")
+}
+
+func TestFailoverRequiresDirectListener(t *testing.T) {
+	f := newFailoverFixture(t)
+	svc := service.BalancerService{}
+	j := NewSubJsonService("", "", "", "", "", NewPanelSubService("panel.example.org"))
+	// The pool's outgoing header flag alone does not determine whether the
+	// inbound listener requires a PROXY header from a direct client.
+	if err := f.db.Model(f.pool).Update("proxy_protocol", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := svc.FailoverEntryForPool(f.pool.Id, f.inbound.Id, f.inbound.Port); !ok {
+		t.Fatal("listener allows direct connections")
+	}
+	if err := f.db.Model(f.pool).Update("proxy_protocol", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	for name, settings := range map[string]string{
+		"panel":     `{"network":"tcp","acceptProxyProtocol":true}`,
+		"legacy":    `{"network":"tcp","tcpSettings":{"acceptProxyProtocol":true}}`,
+		"socket":    `{"network":"xhttp","sockopt":{"acceptProxyProtocol":true}}`,
+		"raw":       `{"network":"raw","rawSettings":{"acceptProxyProtocol":true}}`,
+		"websocket": `{"network":"ws","wsSettings":{"acceptProxyProtocol":true}}`,
+		"upgrade":   `{"network":"httpupgrade","httpupgradeSettings":{"acceptProxyProtocol":true}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := f.db.Model(f.inbound).Update("stream_settings", settings).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := svc.FailoverEntryForPool(f.pool.Id, f.inbound.Id, f.inbound.Port); ok {
+				t.Fatal("existing pool still offers direct reserves")
+			}
+			if entries := svc.FailoverEntries(f.inbound.Id, f.inbound.Port); len(entries) != 0 {
+				t.Fatal("external proxy path still offers direct reserves")
+			}
+			configs := j.getConfig(f.inbound, failoverTestClient(), "panel.example.org", map[int]struct{}{})
+			if len(configs) != 1 {
+				t.Fatalf("want only the balancer, got %d profiles", len(configs))
+			}
+			cfg := decodeFailoverConfig(t, configs[0])
+			addr, _ := outboundAddressPort(outboundByTag(cfg, "proxy"))
+			if addr != f.bal.Address || cfg.BurstObservatory != nil || outboundByTag(cfg, "reserve-1-end") != nil {
+				t.Fatalf("unexpected profile %q, tags %v", addr, outboundTags(cfg))
+			}
+			for _, id := range []int{0, f.pool.Id} {
+				request := *f.pool
+				request.Id = id
+				request.ListenPort = 7443
+				if _, err := svc.SavePool(&request, nil); err == nil || !strings.Contains(err.Error(), "PROXY protocol") {
+					t.Fatalf("pool %d should reject a required PROXY header, got %v", id, err)
+				}
+			}
+		})
+	}
+}
+
+func TestFailoverRejectsPoolReassignment(t *testing.T) {
+	f := newFailoverFixture(t)
+	if err := f.db.Model(f.inbound).Update("protocol", "http").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Model(f.pool).Update("sub_mode", model.BalancerSubReplace).Error; err != nil {
+		t.Fatal(err)
+	}
+	var other model.Inbound
+	if err := f.db.Where("tag = ?", "inbound-2").First(&other).Error; err != nil {
+		t.Fatal(err)
+	}
+	m := model.BalancerPoolMember{PoolId: f.pool.Id, NodeId: f.n1.Id, Weight: 1, Enable: true}
+	if err := f.db.Create(&m).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := service.BalancerService{}
+	request := *f.pool
+	request.InboundId = other.Id
+	request.SubMode = model.BalancerSubFailover
+	request.ListenPort = 7443
+	if _, err := svc.SavePool(&request, []model.BalancerPoolMember{}); err == nil || !strings.Contains(err.Error(), "inbound") {
+		t.Fatalf("expected inbound mismatch, got %v", err)
+	}
+	var saved model.BalancerPool
+	if err := f.db.First(&saved, f.pool.Id).Error; err != nil {
+		t.Fatal(err)
+	}
+	if saved.SubMode != model.BalancerSubReplace || saved.ListenPort != 443 || saved.InboundId != f.inbound.Id {
+		t.Fatal("rejected update modified the pool")
+	}
+	if err := f.db.First(&model.BalancerPoolMember{}, m.Id).Error; err != nil {
+		t.Fatalf("rejected update removed a member: %v", err)
+	}
 }

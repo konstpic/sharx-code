@@ -106,8 +106,8 @@ auto-install (host key pinned).
 
 * **Client IP.** With plain passthrough, nodes see the balancer's IP as the client. Per-IP limits, session IPs and
   geo on the nodes then reflect the balancer. PROXY protocol fixes it but must be enabled on the Xray inbound
-  (`acceptProxyProtocol`) and then direct connections to that same port stop working, so it is only offered for a pool
-  whose inbound is **balancer-only** (`replace` mode with the node port firewalled). Off by default.
+  (`acceptProxyProtocol`). Direct clients cannot provide that header. The panel rejects failover on these listeners
+  and suppresses reserve chains for previously saved pools. Use `replace` for balancer-only access.
 * **Health checking.** HAProxy checks backends actively; nginx OSS only reacts to failed connects.
 * **Single point of failure.** One balancer is one entry point. Use `prepend`/`append` so clients keep direct nodes
   as a fallback, or `failover` so JSON-subscription clients (Happ and other Xray-JSON clients) switch from the balancer to
@@ -124,8 +124,8 @@ auto-install (host key pinned).
   (a bundle with just a custom host never gets a pool from outside it), and without bundles the pool rows come from
   the same assembly the link subscription uses. Reserves follow visibility in the active subscription mode: in the
   bundle scheme only pool members whose placement host is in the client's plan (that host's address/port is used),
-  otherwise only members whose node binding has `include_in_subscription = true`. Hidden nodes are never published as
-  reserves — making the node visible again is the explicit opt-in. Pool members without a node binding for the
+  otherwise only members whose node binding has `include_in_subscription = true`. Customized placement hosts can
+  remain visible after changing the binding flag. Hide them in every applicable bundle to withdraw them. Pool members without a node binding for the
   inbound cannot be resolved to a published address and are skipped with a warning. A pool with no eligible reserves
   yields the balancer alone (no reserve chain, no observatory).
   **Tag terminator.** Reserve outbounds are tagged `reserve-N-end`: Xray's `outbound.Manager.Select` matches

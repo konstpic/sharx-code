@@ -1013,10 +1013,8 @@ func (s *SubService) getAddressesForInbound(inbound *model.Inbound) ([]AddressPo
 		if ap.Src.Kind != model.HostKindPool || ap.Src.PoolId <= 0 {
 			continue
 		}
-		if pool, ok := s.balancerService.FailoverEntryForPool(ap.Src.PoolId, inbound.Id, inbound.Port); ok {
-			for _, m := range pool.Members {
-				reserves[m.NodeId] = true
-			}
+		for _, m := range s.balancerService.FailoverLinkMembers(ap.Src.PoolId, inbound.Id) {
+			reserves[m.NodeId] = true
 		}
 	}
 	if len(reserves) == 0 {

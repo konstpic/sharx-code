@@ -793,7 +793,11 @@ func (s *SubJsonService) streamData(stream string) map[string]any {
 		streamSettings["sockopt"] = json_util.RawMessage(`{"dialerProxy": "fragment", "tcpKeepAliveIdle": 100, "tcpMptcp": true, "penetrate": true}`)
 	}
 
-	// remove proxy protocol
+	// Listener-only PROXY settings do not belong in client outbounds.
+	delete(streamSettings, "acceptProxyProtocol")
+	if raw, ok := streamSettings["rawSettings"].(map[string]any); ok {
+		delete(raw, "acceptProxyProtocol")
+	}
 	network, _ := streamSettings["network"].(string)
 	switch network {
 	case "tcp":
