@@ -460,20 +460,20 @@ func (m *Manager) applyConfigLocked(configJSON []byte, forceRestart, explicit bo
 	logger.Infof("ApplyConfig(manager): parsed config, inbound_count=%d", len(newConfig.InboundConfigs))
 
 	// If XRAY is running and config is the same, skip restart
-	if !forceRestart && m.process != nil && m.process.IsRunning() {
+	if m.process != nil && m.process.IsRunning() {
 		oldConfig := m.process.GetConfig()
-		if oldConfig != nil && oldConfig.EqualCanonical(&newConfig) {
+		if !forceRestart && oldConfig != nil && oldConfig.EqualCanonical(&newConfig) {
 			logger.Infof("ApplyConfig(manager): compare result=unchanged, inbound_count=%d, action=skip-restart", len(newConfig.InboundConfigs))
 			return nil
 		}
 		added, removed := inboundTagDelta(oldConfig, &newConfig)
 		logger.Infof(
-			"ApplyConfig(manager): compare result=changed, old_inbounds=%d, new_inbounds=%d, added=%v, removed=%v, action=restart",
-			len(oldConfig.InboundConfigs), len(newConfig.InboundConfigs), added, removed,
+			"ApplyConfig(manager): force=%v, old_inbounds=%d, new_inbounds=%d, added=%v, removed=%v, action=restart",
+			forceRestart, len(oldConfig.InboundConfigs), len(newConfig.InboundConfigs), added, removed,
 		)
 		// Stop existing process
 		if err := m.process.Stop(); err != nil {
-			logger.Warningf("Failed to stop existing XRAY: %v", err)
+			return fmt.Errorf("stop XRAY before applying config: %w", err)
 		}
 	} else {
 		logger.Infof("ApplyConfig(manager): XRAY not running, action=start, inbound_count=%d", len(newConfig.InboundConfigs))
@@ -496,7 +496,7 @@ func (m *Manager) restartWithStoredConfigLocked() error {
 	}
 	if m.process != nil && m.process.IsRunning() {
 		if err := m.process.Stop(); err != nil {
-			logger.Warningf("Failed to stop XRAY during recovery restart: %v", err)
+			return fmt.Errorf("stop XRAY before recovery restart: %w", err)
 		}
 	}
 	m.process = xray.NewProcess(m.config)
@@ -561,18 +561,10 @@ func (m *Manager) ForceReloadIfRunning() error {
 }
 
 func (m *Manager) forceReloadLocked() error {
-	// Stop XRAY if it's running (even if hung)
-	if m.process != nil {
-		// Try to stop gracefully, but don't fail if it's hung
-		_ = m.process.Stop()
-		// Give it a moment to stop
-		time.Sleep(500 * time.Millisecond)
-		// Force kill if still running
-		if m.process.IsRunning() {
-			logger.Warning("XRAY process appears hung, forcing stop")
-			// Process will be cleaned up by finalizer or on next start
-		}
-		m.process = nil
+	// Stop waits for exit and escalates to SIGKILL on timeout. Never drop
+	// the handle to a process that may still own the API and metrics ports.
+	if err := m.stopLocked(); err != nil {
+		return fmt.Errorf("stop XRAY before forced reload: %w", err)
 	}
 
 	// Try to load config from file first (if available)
@@ -1138,9 +1130,10 @@ func (m *Manager) UpdateInbound(inboundConfig []byte) error {
 	}
 
 	// Add updated inbound
-	if err := xrayAPI.AddInbound(inboundConfig); err != nil {
+	version := m.process.GetVersion()
+	if err := xrayAPI.AddInboundForVersion(inboundConfig, version); err != nil {
 		if len(prevInboundJSON) > 0 {
-			if rollbackErr := xrayAPI.AddInbound(prevInboundJSON); rollbackErr != nil {
+			if rollbackErr := xrayAPI.AddInboundForVersion(prevInboundJSON, version); rollbackErr != nil {
 				logger.Errorf("Failed to rollback inbound %s after update error: %v (original: %v)", tag, rollbackErr, err)
 			} else {
 				logger.Warningf("Rolled back inbound %s to previous config after failed update: %v", tag, err)
