@@ -459,7 +459,12 @@ type Node struct {
 	// Dual-stack addressing: AddressIPv6 is an optional IPv6 API URL (e.g. http://[2a12:bec4::1]:8080).
 	// IPVersion picks which address the panel uses for API calls: auto | ipv4 | ipv6 (ipv6 needs AddressIPv6).
 	AddressIPv6 string `json:"addressIpv6" form:"addressIpv6" gorm:"column:address_ipv6"`
-	IPVersion   string `json:"ipVersion" form:"ipVersion" gorm:"column:ip_version;default:auto"`
+	// AddressIPv6Set reports that a node update request provided addressIpv6 (an empty
+	// value clears it). Never persisted: it lets UpdateNode distinguish a partial update
+	// from an explicit clear without copying the stored value (which could overwrite a
+	// concurrent save with a stale snapshot).
+	AddressIPv6Set bool   `json:"-" form:"-" gorm:"-"`
+	IPVersion      string `json:"ipVersion" form:"ipVersion" gorm:"column:ip_version;default:auto"`
 	// IPCheck is the last IPv4/IPv6 reachability probe of the node API (JSON, see NodeService.CheckNodeIP).
 	IPCheck string `json:"ipCheck" gorm:"column:ip_check"`
 	// Interface addresses reported by the node worker (/api/v1/status "interfaces"), JSON arrays.
