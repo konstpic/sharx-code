@@ -122,6 +122,32 @@ Several balancers per inbound are supported.
 
 > **Before 2.0** the output mode ("balancer, then direct", "direct, then balancer", "balancer only") was chosen on the pool and defined the order by itself. In 2.0 the bundle sets the order; on upgrade the old pool modes are recalculated into the order of hosts in bundles, and the conversion verifies that subscriptions did not change. The pool form still has the mode choice; rely on the bundle for the order in the subscription.
 
+### Failover mode for the JSON subscription (Xray)
+
+The pool mode **Failover JSON (balancer + direct nodes)** gives a client with a JSON subscription (Xray, Happ and other Xray-JSON clients) one profile that switches from the balancer to direct nodes by itself:
+
+- the balancer stays the primary outbound (`proxy`);
+- the pool's visible nodes are added as reserve outbounds `reserve-1-end`, `reserve-2-end`, …;
+- a chain of loopback outbounds `chain-2…` and `routing.balancers` (`se-auto` → `se-chain-2` → …) moves traffic to the next reserve when the previous one is unavailable;
+- `burstObservatory` probes `proxy` and every reserve (default: `HEAD https://www.gstatic.com/generate_204`, interval 60s, timeout 10s).
+
+Regular links (link subscription) still contain **only the balancer** — the mode only affects the JSON profile.
+
+**What goes into the JSON.** Only pools whose hosts are part of the client's plan: in the bundle scheme the bundle's balancer host (a bundle with only a custom host and no pool host never gets a failover profile — the assigned host is kept); without bundles, the inbound's pools as in the regular subscription assembly. The pool's row in the plan expands **in place**: other plan entries (a custom host, `prepend`/`append`/`replace` pools, node hosts in the bundle) keep their own profiles and order.
+
+**Which nodes become reserves.** Only nodes visible to the client in the active subscription mode:
+
+- bundle scheme — pool members whose node host (`placement`) is part of the client's bundle; the address and port come from that host;
+- legacy assembly — pool members whose node binding has "include in subscription" set (`include_in_subscription = true`); the published address/port from the binding, otherwise the node address and the inbound port.
+
+Hidden nodes (`include_in_subscription = false`, or no node host in the bundle) are **never published as reserves**: making a node visible in the subscription is the explicit opt-in. Pool members without a node binding for the inbound cannot be reserves — they are skipped with a warning in the log. A pool with no eligible reserves degrades to the balancer alone (no reserve chain, no observatory).
+
+**Reserve tags.** Reserves are tagged `reserve-N-end`, not `reserve-N`: Xray selects outbounds by tag prefix, so the selector `reserve-1` also matched `reserve-10` (with ten reserves traffic was split between the first and the tenth). The `-end` terminator keeps every selector unambiguous for any member count.
+
+**Protocols.** The mode is available only for protocols the JSON subscription builder can emit an outbound for: VMess, VLESS, Trojan, Shadowsocks, Masque, Mixed, Hysteria, Hysteria2. For WireGuard, AmneziaWG, Telemt, Tun, HTTP and Tunnel the panel does not offer the option and the balancer service rejects saving a pool with this mode.
+
+**Probe reachability.** When `https://www.gstatic.com/generate_204` is unreachable from the client's network, override the destination, interval and timeout with the `subJsonFailoverProbeDestination`, `subJsonFailoverProbeInterval` and `subJsonFailoverProbeTimeout` settings (empty values keep the defaults). Rebuild the client's JSON subscription afterwards.
+
 ## Limitations
 
 - **Client IP.** Without PROXY protocol the nodes see the balancer's address: IP limits, sessions and geography on the nodes show it. PROXY protocol is enabled on the pool, but the inbound must accept it (`acceptProxyProtocol`); direct connections to that port then stop working. Use it with the "balancer only" setup.
