@@ -131,7 +131,9 @@ The pool mode **Failover JSON (balancer + direct nodes)** gives a client with a 
 - a chain of loopback outbounds `chain-2…` and `routing.balancers` (`se-auto` → `se-chain-2` → …) moves traffic to the next reserve when the previous one is unavailable;
 - `burstObservatory` probes `proxy` and every reserve (default: `HEAD https://www.gstatic.com/generate_204`, interval 60s, timeout 10s).
 
-Regular links (link subscription) still contain **only the balancer** — the mode only affects the JSON profile.
+**Share links.** Each failover pool contributes one balancer link. Bundles omit separate placement links for its reserve nodes and preserve the order of other hosts.
+
+**External proxies.** With `externalProxy` configured, the JSON subscription lists the external proxies in their configured order, followed by separate profiles for the selected failover pools. Each proxy’s TLS settings apply only to its own profile. Regular links continue to use the external proxies.
 
 **What goes into the JSON.** Only pools whose hosts are part of the client's plan: in the bundle scheme the bundle's balancer host (a bundle with only a custom host and no pool host never gets a failover profile — the assigned host is kept); without bundles, the inbound's pools as in the regular subscription assembly. The pool's row in the plan expands **in place**: other plan entries (a custom host, `prepend`/`append`/`replace` pools, node hosts in the bundle) keep their own profiles and order.
 

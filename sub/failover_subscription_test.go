@@ -439,7 +439,10 @@ func TestFailoverEntriesIntegration(t *testing.T) {
 		t.Fatalf("failover entries = %+v", entries)
 	}
 	// ... while the subscription builder resolves pools one by one from the client's plan.
-	e, ok := svc.FailoverEntryForPool(f.pool.Id, f.inbound.Port)
+	if _, ok := svc.FailoverEntryForPool(f.pool.Id, f.inbound.Id+1, f.inbound.Port); ok {
+		t.Fatal("pool from a different inbound must not be used")
+	}
+	e, ok := svc.FailoverEntryForPool(f.pool.Id, f.inbound.Id, f.inbound.Port)
 	if !ok {
 		t.Fatal("FailoverEntryForPool: not found")
 	}
@@ -491,7 +494,7 @@ func TestFailoverEntriesIntegration(t *testing.T) {
 	if err := f.db.Model(&model.InboundNodeMapping{}).Where("inbound_id = ? AND node_id = ?", f.inbound.Id, f.n3.Id).Update("include_in_subscription", true).Error; err != nil {
 		t.Fatal(err)
 	}
-	e, _ = svc.FailoverEntryForPool(f.pool.Id, f.inbound.Port)
+	e, _ = svc.FailoverEntryForPool(f.pool.Id, f.inbound.Id, f.inbound.Port)
 	if got := jsonSvc.failoverReserveRows(f.inbound, f.inbound.Port, e); len(got) != 3 {
 		t.Fatalf("reserves after opt-in = %+v, want 3", got)
 	}
@@ -801,4 +804,111 @@ func TestFailoverGetConfigCopiesInbound(t *testing.T) {
 			t.Fatalf("run %d: proxy = %s:%v, want 157.228.187.86:443", i+1, addr, port)
 		}
 	}
+}
+
+func TestFailoverExternalProxy(t *testing.T) {
+	f := newFailoverFixture(t)
+	s := NewPanelSubService("panel.example.org")
+	s.remarkModel = "-pr"
+	j := NewSubJsonService("", "", "", "", "", s)
+	in := *f.inbound
+	in.StreamSettings = strings.Replace(in.StreamSettings, "{", `{"externalProxy":[
+		{"dest":"cdn.example.org","port":9443,"forceTls":"none","remark":"CDN"},
+		{"dest":"cdn2.example.org","port":443,"forceTls":"same","remark":"CDN2"}],`, 1)
+	check := func(t *testing.T, wantPool, wantReserve string) {
+		t.Helper()
+		configs := j.getConfig(&in, failoverTestClient(), "panel.example.org", map[int]struct{}{})
+		want := []string{"cdn.example.org", "cdn2.example.org"}
+		if wantPool != "" {
+			want = append(want, wantPool)
+		}
+		if len(configs) != len(want) {
+			t.Fatalf("got %d profiles, want %v", len(configs), want)
+		}
+		for i, addr := range want {
+			cfg := decodeFailoverConfig(t, configs[i])
+			primary := outboundByTag(cfg, "proxy")
+			if got, _ := outboundAddressPort(primary); got != addr {
+				t.Fatalf("profile %d primary %q, want %q", i, got, addr)
+			}
+			security := primary["streamSettings"].(map[string]any)["security"]
+			if i == 0 && security != "none" || i > 0 && security != "reality" {
+				t.Fatalf("unexpected security for %s: %v", addr, security)
+			}
+			if i < 2 {
+				if !strings.HasPrefix(cfg.Remarks, addr+"-") {
+					t.Fatalf("CDN remark contains the wrong host: %q", cfg.Remarks)
+				}
+				if cfg.BurstObservatory != nil {
+					t.Fatal("external proxy unexpectedly acquired reserves")
+				}
+				continue
+			}
+			if got, _ := outboundAddressPort(outboundByTag(cfg, "reserve-1-end")); got != wantReserve {
+				t.Fatalf("first reserve %q, want %q", got, wantReserve)
+			}
+			if in.SubHostsSet && (outboundByTag(cfg, "reserve-2-end") != nil || cfg.Remarks != "pool.example.org-7443") {
+				t.Fatalf("unexpected bundle tags or remark: %v %q", outboundTags(cfg), cfg.Remarks)
+			}
+		}
+	}
+	check(t, f.bal.Address, "10.0.0.1")
+	in.SubHostsSet = true
+	in.SubHosts = []model.Host{{Kind: model.HostKindPlacement, NodeId: &f.n2.Id, Address: "visible.example.org", Enable: true}}
+	check(t, "", "")
+	in.SubHosts = append(in.SubHosts, model.Host{Kind: model.HostKindPool, PoolId: &f.pool.Id, Address: "pool.example.org", Port: 7443, Enable: true})
+	check(t, "pool.example.org", "visible.example.org")
+	if err := f.db.Model(f.pool).Update("sub_mode", model.BalancerSubReplace).Error; err != nil {
+		t.Fatal(err)
+	}
+	check(t, "", "")
+	in.SubHostsSet = false
+	check(t, "", "")
+}
+
+func TestFailoverBundleLinksHideOnlyReserveMembers(t *testing.T) {
+	f := newFailoverFixture(t)
+	s := NewPanelSubService("panel.example.org")
+	in := *f.inbound
+	in.SubHostsSet = true
+	in.SubHosts = []model.Host{
+		{Kind: model.HostKindPlacement, NodeId: &f.n1.Id, Address: "reserve.example.org", Enable: true},
+		{Kind: model.HostKindPool, PoolId: &f.pool.Id, Address: "pool.example.org", Port: 443, Enable: true},
+		{Kind: model.HostKindAddress, Address: "custom.example.org", Enable: true},
+		{Kind: model.HostKindPlacement, NodeId: &f.n2.Id, Address: "other.example.org", Enable: true},
+	}
+	// The second node has its own placement in the bundle, but is not a pool member.
+	if err := f.db.Model(f.pool).Update("auto_members", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Create(&model.BalancerPoolMember{PoolId: f.pool.Id, NodeId: f.n1.Id, Weight: 1, Enable: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	client := failoverTestClient()
+	check := func(want ...string) {
+		t.Helper()
+		links := s.genVlessLinkWithClient(&in, &model.ClientEntity{UUID: client.ID, Name: client.Email})
+		lines := strings.Split(links, "\n")
+		if len(lines) != len(want) {
+			t.Fatalf("got %d links, want %v", len(lines), want)
+		}
+		for i, addr := range want {
+			if !strings.Contains(lines[i], "@"+addr+":") {
+				t.Fatalf("expected link for %s at position %d", addr, i)
+			}
+		}
+	}
+	check("pool.example.org", "custom.example.org", "other.example.org")
+	_, first := s.getAddressesForInbound(&in)
+	if first == nil || first.Address != "pool.example.org" {
+		t.Fatal("link overrides still reference the hidden placement")
+	}
+	cfgs := NewSubJsonService("", "", "", "", "", s).getConfig(&in, client, "panel.example.org", map[int]struct{}{})
+	if len(cfgs) != 4 || outboundByTag(decodeFailoverConfig(t, cfgs[1]), "reserve-1-end") == nil {
+		t.Fatal("filtering links must not change the JSON plan")
+	}
+	if err := f.db.Model(f.pool).Update("sub_mode", model.BalancerSubAppend).Error; err != nil {
+		t.Fatal(err)
+	}
+	check("reserve.example.org", "pool.example.org", "custom.example.org", "other.example.org")
 }

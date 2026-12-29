@@ -999,10 +999,43 @@ func (s *SubService) legacyAddressesForInbound(inbound *model.Inbound) ([]Addres
 	return nodeAddrs, subHost
 }
 
-// getAddressesForInbound returns the address rows for an inbound: from the client's bundle hosts when the bundle scheme is
-// active for this request, otherwise the legacy assembly. When the second value is non-nil it is the host whose TLS/stream
-// overrides apply inbound-wide (the first address host).
+// getAddressesForInbound builds share links. A placement used by a selected
+// failover pool stays in the JSON plan but must not become a separate link.
 func (s *SubService) getAddressesForInbound(inbound *model.Inbound) ([]AddressPort, *model.Host) {
+	rows, first := s.subscriptionAddresses(inbound)
+	if !inbound.SubHostsSet || !slices.ContainsFunc(rows, func(ap AddressPort) bool {
+		return ap.Src.Kind == model.HostKindPlacement
+	}) {
+		return rows, first
+	}
+	reserves := make(map[int]bool)
+	for _, ap := range rows {
+		if ap.Src.Kind != model.HostKindPool || ap.Src.PoolId <= 0 {
+			continue
+		}
+		if pool, ok := s.balancerService.FailoverEntryForPool(ap.Src.PoolId, inbound.Id, inbound.Port); ok {
+			for _, m := range pool.Members {
+				reserves[m.NodeId] = true
+			}
+		}
+	}
+	if len(reserves) == 0 {
+		return rows, first
+	}
+	rows = slices.DeleteFunc(rows, func(ap AddressPort) bool {
+		return ap.Src.Kind == model.HostKindPlacement && reserves[ap.Src.NodeId]
+	})
+	// A removed placement may have supplied the inbound-wide TLS overrides.
+	for _, ap := range rows {
+		if ap.OverrideHost != nil {
+			return rows, ap.OverrideHost
+		}
+	}
+	return rows, nil
+}
+
+// subscriptionAddresses resolves the full client plan before link-only filtering.
+func (s *SubService) subscriptionAddresses(inbound *model.Inbound) ([]AddressPort, *model.Host) {
 	var nodeAddrs []AddressPort
 	var subHost *model.Host
 	if inbound.SubHostsSet {

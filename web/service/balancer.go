@@ -883,13 +883,11 @@ func (s *BalancerService) FailoverEntries(inboundId int, inboundPort int) []Bala
 	return out
 }
 
-// FailoverEntryForPool resolves one failover-mode pool by its id. The JSON
-// subscription builder calls it for every pool the client actually receives, so a
-// pool outside the client's plan never reaches the subscription.
-func (s *BalancerService) FailoverEntryForPool(poolId int, inboundPort int) (BalancerFailoverEntry, bool) {
+// FailoverEntryForPool resolves a selected pool only if it belongs to this inbound.
+func (s *BalancerService) FailoverEntryForPool(poolId, inboundId, inboundPort int) (BalancerFailoverEntry, bool) {
 	db := database.GetDB()
 	var p model.BalancerPool
-	if err := db.First(&p, poolId).Error; err != nil {
+	if err := db.Where("inbound_id = ?", inboundId).First(&p, poolId).Error; err != nil {
 		return BalancerFailoverEntry{}, false
 	}
 	return s.failoverEntryForPool(&p, inboundPort)

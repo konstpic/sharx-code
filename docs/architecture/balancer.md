@@ -115,7 +115,10 @@ auto-install (host key pinned).
   `https://www.gstatic.com/generate_204`, interval 60s, timeout 10s, sampling 1 — override with the
   `subJsonFailoverProbeDestination` / `subJsonFailoverProbeInterval` / `subJsonFailoverProbeTimeout` settings when
   Google's endpoint is unreachable). `failover` only protects clients that consume the JSON subscription; link-only
-  clients keep the balancer-only view.
+  clients get the pool's balancer link. Bundle link generation skips placement rows used as reserves by a selected
+  failover pool. It preserves unrelated hosts and leaves the full JSON plan intact.
+  With `externalProxy`, JSON keeps the proxy profiles in order and appends the selected failover pools.
+  Explicit proxy settings still replace ordinary endpoints and apply only to their own profiles.
   **Which pools and reserves are published.** The failover profile is driven by the client's subscription plan, not
   by the inbound's pools as a whole: in the bundle scheme only a pool host assigned to the client's bundle expands
   (a bundle with just a custom host never gets a pool from outside it), and without bundles the pool rows come from

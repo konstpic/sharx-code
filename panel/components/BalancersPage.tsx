@@ -943,7 +943,7 @@ function PoolModal({
       head: t("pages.balancers.subFailover", { defaultValue: "Failover JSON (balancer + direct nodes)" }),
       desc: t("pages.balancers.subFailoverDesc", {
         defaultValue:
-          "JSON subscription gets one config: the balancer is primary, the pool's direct nodes are reserves; the client switches automatically using routing.balancers and burstObservatory. Link subscriptions still show the balancer only.",
+          "The JSON profile switches from the balancer to visible pool nodes if needed. External proxies keep their own profiles. Share links omit separate links to reserve nodes.",
       }),
     },
     {
