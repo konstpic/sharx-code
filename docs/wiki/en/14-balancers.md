@@ -169,7 +169,7 @@ The pool mode **Failover JSON (balancer + direct nodes)** gives a client with a 
 - **IPv4** — the panel resolves the node host to an IPv4 literal (A record) and puts it into the HAProxy/nginx configuration;
 - **IPv6** — the panel puts the IPv6 literal: the node's IPv6 address (IPv6 API address field) or the AAAA record of its host.
 
-When the host has no address of the selected family, the original host is kept (the pool keeps working). IPv6 literals are written bracketed in the engine configs (`[2a12:...]:port`). The live pool status still shows whether the port is listening and backend up/down with latency. The pool bind is unchanged: HAProxy listens on `:port` (IPv4 and IPv6), nginx on `listen port` (IPv4).
+When the host has no address of the selected family, the original host is kept (the pool keeps working). IPv6 literals are written bracketed in the engine configs (`[2a12:...]:port`). The live pool status still shows whether the port is listening and backend up/down with latency. Backend family selection does not change the frontend listener: the pool bind is unchanged and IPv4-only in both engines — HAProxy `bind :port` (an omitted bind address is all IPv4, `0.0.0.0`; IPv6 would need `[::]`), nginx `listen port` (IPv4). IPv6 clients can reach the pool only when the engine listens on IPv6.
 
 ## Limitations
 
