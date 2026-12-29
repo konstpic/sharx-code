@@ -312,13 +312,11 @@ func (a *NodeController) updateNode(c *gin.Context) {
 		return
 	}
 
-	// Create node with only provided fields
+	// Create node with only provided fields. address_ipv6 is updated only when the
+	// request provides it (an empty provided value clears it); the presence flag
+	// carries that, so no stored copy is needed here (a copy could overwrite a
+	// concurrent save with a stale value).
 	node := &model.Node{Id: id}
-	// address_ipv6 is updated only when the request provides it (an empty value
-	// clears it): start from the stored value so partial updates keep it.
-	if existing, gerr := a.nodeService.GetNode(id); gerr == nil && existing != nil {
-		node.AddressIPv6 = existing.AddressIPv6
-	}
 	var jsonEnable *bool
 
 	// Try to parse as JSON first (for API calls)
@@ -336,6 +334,7 @@ func (a *NodeController) updateNode(c *gin.Context) {
 			// Dual-stack API addressing (see nodes.ip_version / nodes.address_ipv6).
 			if v, ok := jsonData["addressIpv6"].(string); ok {
 				node.AddressIPv6 = v
+				node.AddressIPv6Set = true
 			}
 			if v, ok := jsonData["ipVersion"].(string); ok && v != "" {
 				node.IPVersion = v
@@ -378,6 +377,7 @@ func (a *NodeController) updateNode(c *gin.Context) {
 		}
 		if v, ok := c.GetPostForm("addressIpv6"); ok {
 			node.AddressIPv6 = v
+			node.AddressIPv6Set = true
 		}
 		if v, ok := c.GetPostForm("ipVersion"); ok && v != "" {
 			node.IPVersion = v
