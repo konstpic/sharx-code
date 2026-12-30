@@ -286,9 +286,9 @@ jobs:
           prefix: docker.io/konstpic
           version: ${{ needs.prepare.outputs.version }}
 
-  # Opt in only after Harbor and its push endpoint are healthy again.
+  # Publish to both registries by default. Allow an emergency opt-out during a pull-only redirect.
   harbor:
-    if: vars.SHARX_PUBLISH_HARBOR == 'true'
+    if: vars.SHARX_SKIP_HARBOR != 'true'
     continue-on-error: true
     outputs:
       published: ${{ steps.push.outcome == 'success' }}
@@ -317,7 +317,7 @@ jobs:
           version: ${{ needs.prepare.outputs.version }}
 
   postgres:
-    if: vars.SHARX_PUBLISH_HARBOR == 'true'
+    if: vars.SHARX_SKIP_HARBOR != 'true'
     continue-on-error: true
     needs: prepare
     timeout-minutes: 10

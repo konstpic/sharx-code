@@ -16,8 +16,12 @@ The same scan runs every Monday and on demand (`image-scan.yml`, "Run workflow")
 
 ### Registry availability
 
-Docker Hub is enabled by default. Set the GitHub Actions repository variable
-`SHARX_PUBLISH_HARBOR` to `true` to resume the optional Harbor image and
-PostgreSQL jobs once the original registry is serving writes again. Leave
-the variable unset during a pull-only redirect. Release notes include Harbor
-only when all its application images were successfully pushed.
+Release tags publish the same scanned application images to Docker Hub and
+Harbor by default. The PostgreSQL mirror also runs by default. A Harbor outage
+does not block a release that reached Docker Hub. Release notes list Harbor
+only after all three application images have been pushed successfully.
+
+Before a pull-only redirect, set the GitHub Actions repository variable
+`SHARX_SKIP_HARBOR` to `true` to skip both Harbor jobs. Remove it once the
+registry accepts writes again. This replaces the old `SHARX_PUBLISH_HARBOR`
+opt-in.
