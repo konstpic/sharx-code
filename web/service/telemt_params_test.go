@@ -408,12 +408,13 @@ func TestTelemtMultiEnumDefaultIsOmitted(t *testing.T) {
 	}
 }
 
-func TestTelemtCatalog315316Params(t *testing.T) {
+func TestTelemtCatalogVersionedParams(t *testing.T) {
 	cat := TelemtParamCatalog()
-	if len(cat) != 446 {
-		t.Fatalf("catalog size = %d, want 446", len(cat))
+	if len(cat) != 447 {
+		t.Fatalf("catalog size = %d, want 447", len(cat))
 	}
 	want := map[string]string{
+		"server.client_mss_prefix":                     "3.5.18",
 		"web.carrier_method":                           "3.5.12",
 		"web.conveyor":                                 "3.5.13",
 		"web.vhosts.decoy.resolve":                     "3.5.14",
@@ -463,5 +464,16 @@ func TestValidateTelemtParamsRejectsVhostsHostsWithClearMessage(t *testing.T) {
 	}
 	if _, err := ApplyTelemtExtras("[web]\nenabled = true\n", params, nil); err == nil {
 		t.Fatal("ApplyTelemtExtras must reject web.vhosts.hosts too")
+	}
+}
+
+func TestTelemt318CatalogCompatibility(t *testing.T) {
+	settings := `{"telemt":{"params":{"server.client_mss_prefix":"full","server.client_mss_bulk":"1400"}}}`
+	old, dropped := stripUnsupportedTelemtParams(settings, "3.5.17")
+	if len(dropped) != 1 || dropped[0] != "server.client_mss_prefix" || strings.Contains(old, "client_mss_prefix") || !strings.Contains(old, "client_mss_bulk") {
+		t.Fatal("old version filter", old, dropped)
+	}
+	if got, dropped := stripUnsupportedTelemtParams(settings, "3.5.18"); got != settings || len(dropped) != 0 {
+		t.Fatal("3.5.18 setting lost")
 	}
 }

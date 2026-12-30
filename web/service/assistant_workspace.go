@@ -10,6 +10,7 @@ import (
 
 	"github.com/konstpic/sharx-code/v2/database"
 	"github.com/konstpic/sharx-code/v2/database/model"
+	"github.com/konstpic/sharx-code/v2/web/entity"
 )
 
 type panelSetting struct {
@@ -133,26 +134,54 @@ func applyAssistantSetting(ctx context.Context, step AssistantStep) (int, string
 	return 0, fmt.Sprintf("%s = %s", step.Setting, got), nil
 }
 
-func updateReviewedSetting(ctx context.Context, key, before, value string) (string, error) {
-	db := database.GetDB().WithContext(ctx)
-	// The panel stores a unique row per key. A guarded update also protects edits made in another tab.
-	dbResult := db.Model(&model.Setting{}).Where("key = ? AND value = ?", key, before).Update("value", value)
-	if dbResult.Error != nil {
-		return "", dbResult.Error
+type assistantSettingsOperatorKey struct{}
+
+// Keep the preview comparison, update, readback and history insert in the
+// same transaction. UI preferences such as panelTheme are outside AllSetting.
+func withAssistantSettingsRevision(ctx context.Context, key string, apply func(*SettingService) error) error {
+	svc := SettingService{transaction: database.GetDB().WithContext(ctx)}
+	if _, tracked := panelSettingFields[key]; !tracked {
+		return apply(&svc)
 	}
-	if dbResult.RowsAffected == 0 && before == defaultValueMap[key] {
-		if err := db.Exec("INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT (key) DO NOTHING", key, value).Error; err != nil {
-			return "", err
+	if id, ok := ctx.Value(assistantSettingsOperatorKey{}).(int); ok {
+		principal, err := (&RBACService{}).GetPrincipal(id)
+		if err != nil {
+			return err
 		}
+		if principal == nil {
+			return errors.New("Assistant operator unavailable")
+		}
+		svc.actor = Actor{Principal: principal}
 	}
-	got, err := (&SettingService{}).getString(key)
+	return svc.withSettingsRevision(0, func(writer *SettingService, _ *entity.AllSetting) error { return apply(writer) })
+}
+
+func updateReviewedSetting(ctx context.Context, key, before, value string) (string, error) {
+	err := withAssistantSettingsRevision(ctx, key, func(writer *SettingService) error {
+		db := writer.db()
+		// The panel stores a unique row per key. A guarded update also protects edits made in another tab.
+		dbResult := db.Model(&model.Setting{}).Where("key = ? AND value = ?", key, before).Update("value", value)
+		if dbResult.Error != nil {
+			return dbResult.Error
+		}
+		if dbResult.RowsAffected == 0 && before == defaultValueMap[key] {
+			if err := db.Exec("INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT (key) DO NOTHING", key, value).Error; err != nil {
+				return err
+			}
+		}
+		got, err := writer.getString(key)
+		if err != nil {
+			return err
+		}
+		if got != value {
+			return errors.New("Setting changed since preview. Request a new plan")
+		}
+		return nil
+	})
 	if err != nil {
 		return "", err
 	}
-	if got != value {
-		return "", errors.New("Setting changed since preview. Request a new plan")
-	}
-	return got, nil
+	return value, nil
 }
 
 func assistantModeImpact(ctx context.Context, owner int, lang string) (string, error) {
@@ -241,6 +270,7 @@ func (s AssistantScreen) readControls(lang string, ids []int, shown map[int]bool
 
 var panelPageNames = map[string][2]string{
 	"network-map": {"Карта сети", "Network Map"},
+	"diagnostics": {"Диагностика", "Diagnostics"},
 	"dashboard":   {"Обзор", "Dashboard"}, "inbounds": {"Подключения", "Inbounds"}, "clients": {"Клиенты", "Clients"},
 	"clients/statistics": {"Статистика клиентов", "Client statistics"}, "hosts": {"Хосты", "Hosts"}, "bundles": {"Пакеты", "Bundles"}, "groups": {"Группы", "Groups"},
 	"nodes": {"Ноды", "Nodes"}, "nodes/balancers": {"Балансировщики", "Balancers"}, "nodes/geography": {"География", "Geography"}, "nodes/statistics": {"Статистика нод", "Node statistics"}, "nodes/mesh": {"Mesh и релеи", "Mesh and relays"},

@@ -4,7 +4,6 @@ import { AssistantSettings } from "@/components/panel/AssistantSettings";
 import {
   BarChart3,
   Bell,
-  CalendarSync,
   Download,
   Globe,
   Gauge,
@@ -37,10 +36,20 @@ import { LinkedAccounts } from "@/components/access/LinkedAccounts";
 import { SecurityMethods } from "@/components/access/SecurityMethods";
 import { RecoveryCodesModal } from "@/components/access/RecoveryCodesModal";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AllSetting } from "@/lib/allSetting";
 import { normalizeAllSetting } from "@/lib/allSetting";
+import {
+  acceptServerChanges,
+  acknowledgeSettingsSubmission,
+  editSettingsDraft,
+  mergeSettingsDraft,
+  resetSettingsDraft,
+  settingsUpdateQuery,
+  startSettingsSubmission,
+  type SettingsDraft,
+} from "@/lib/settingsDraft";
 import { getJson, postJson } from "@/lib/api";
 import { copyTextToClipboard } from "@/lib/copyToClipboard";
 import { getPanelTimeZoneOptions } from "@/lib/panelTimeZones";
@@ -49,8 +58,8 @@ import { linkP, panel, p } from "@/lib/paths";
 import {
   applyPanelTheme,
   PANEL_THEME_DEFAULT,
-  parsePanelTheme,
   readAppliedPanelTheme,
+  restorePanelTheme,
   type PanelThemeId,
 } from "@/lib/panelTheme";
 import { parseSettingsTab, type SettingsTabId } from "@/lib/settingsTabs";
@@ -259,8 +268,11 @@ export function SettingsPage() {
   );
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState<AllSetting | null>(null);
-  const [baseline, setBaseline] = useState<AllSetting | null>(null);
+  const [draft, setDraft] = useState<SettingsDraft | null>(null);
+  const form = draft?.form;
+  const baseline = draft?.baseline;
+  const hasConflicts = Boolean(draft?.conflicts.length);
+  const request = useRef<AbortController | null>(null);
   const [restartOpen, setRestartOpen] = useState(false);
   const [restartLoading, setRestartLoading] = useState(false);
   const [multiConfirmOpen, setMultiConfirmOpen] = useState(false);
@@ -275,10 +287,16 @@ export function SettingsPage() {
   const [twoFactorDisableCode, setTwoFactorDisableCode] = useState("");
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [panelTheme, setPanelTheme] = useState<PanelThemeId>(PANEL_THEME_DEFAULT);
+  const [themeSaving, setThemeSaving] = useState(false);
   useEffect(() => {
     const sync = () => setPanelTheme(readAppliedPanelTheme());
+    sync();
     window.addEventListener("sharx-panel-theme", sync);
-    return () => window.removeEventListener("sharx-panel-theme", sync);
+    const cancel = restorePanelTheme(getUiPref("panelTheme"));
+    return () => {
+      cancel();
+      window.removeEventListener("sharx-panel-theme", sync);
+    };
   }, []);
 
   const [account, setAccount] = useState({
@@ -308,40 +326,48 @@ export function SettingsPage() {
     subPath: string;
   } | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (submitted?: Partial<AllSetting>) => {
+    // The next successful read may be an assistant refresh instead of this request.
+    if (submitted) setDraft((current) => current && acknowledgeSettingsSubmission(current, submitted));
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     setLoading(true);
-    const r = await postJson<Record<string, unknown>>(panel("setting/all"));
-    setLoading(false);
-    if (r.success && r.obj && typeof r.obj === "object" && !Array.isArray(r.obj)) {
-      const n = normalizeAllSetting(r.obj as Record<string, unknown>);
-      setForm(n);
-      setBaseline(n);
-      const resolvedTheme = parsePanelTheme(await getUiPref("panelTheme"));
-      setPanelTheme(resolvedTheme);
-      applyPanelTheme(resolvedTheme);
-    } else {
-      toast.error(r.msg || t("pages.settings.toasts.getSettings"));
+    try {
+      const r = await postJson<Record<string, unknown>>(panel("setting/all") + "?withRevision=1", {}, false, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!r.success || !r.obj || typeof r.obj !== "object" || Array.isArray(r.obj)) {
+        toast.error(r.msg || t("pages.settings.toasts.getSettings"));
+        return;
+      }
+      const { settingsRevision: version, ...values } = r.obj;
+      const incoming = normalizeAllSetting(values);
+      setDraft((current) => mergeSettingsDraft(current, incoming, typeof version === "number" ? version : undefined));
+    } catch {
+      if (!controller.signal.aborted) toast.error(t("pages.settings.toasts.getSettings"));
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [t, toast]);
 
   useEffect(() => {
     void load();
-  }, [load]);
-
-  useEffect(() => {
-    function changed(event: Event) {
-      const {key, value} = (event as CustomEvent<{key: string; value: string}>).detail;
-      if (!baseline || !Object.hasOwn(baseline, key)) return;
-      const field = key as keyof AllSetting;
-      const previous = baseline[field];
-      const next = typeof previous === "boolean" ? value === "true" : typeof previous === "number" ? Number(value) : value;
-      // Preserve unrelated unsaved edits as well as a competing draft of this field.
-      setBaseline(b => b && ({...b, [field]: next}));
-      setForm(f => f && f[field] === previous ? {...f, [field]: next} : f);
+    // The assistant fires both events for set_setting, and only refresh for
+    // Grafana. Coalesce them and always read actual values and revision together.
+    let timer: number | undefined;
+    function changed() {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void load(), 0);
     }
     window.addEventListener("sharx:assistant-setting", changed);
-    return () => window.removeEventListener("sharx:assistant-setting", changed);
-  }, [baseline]);
+    window.addEventListener("sharx:assistant-refresh", changed);
+    return () => {
+      request.current?.abort();
+      window.clearTimeout(timer);
+      window.removeEventListener("sharx:assistant-setting", changed);
+      window.removeEventListener("sharx:assistant-refresh", changed);
+    };
+  }, [load]);
 
   const loadApiTokens = useCallback(async () => {
     setApiTokensLoading(true);
@@ -390,24 +416,8 @@ export function SettingsPage() {
     [panelEnv],
   );
 
-  const applySecretPathsResult = (
-    paths: { webBasePath: string; subPath: string },
-    toastKey: string,
-  ) => {
-    setForm((prev) =>
-      prev
-        ? {
-            ...prev,
-            webBasePath: paths.webBasePath,
-            subPath: paths.subPath,
-          }
-        : prev,
-    );
-    setSecretPathsResult(paths);
-    toast.success(t(toastKey));
-  };
-
   const onGenerateSecretPath = async (target: "web" | "sub") => {
+    setDraft(startSettingsSubmission);
     setSecretPathsGenerating(target);
     try {
       const r = await postJson<{ webBasePath: string; subPath: string }>(
@@ -416,7 +426,10 @@ export function SettingsPage() {
         true,
       );
       if (r.success && r.obj) {
-        applySecretPathsResult(r.obj, "pages.settings.secretPathsGenerated");
+        setSecretPathsResult(r.obj);
+        toast.success(t("pages.settings.secretPathsGenerated"));
+        const key = target === "web" ? "webBasePath" : "subPath";
+        await load(form ? { [key]: form[key] } : undefined);
       } else {
         toast.error(r.msg || t("pages.settings.secretPathsGenerateError"));
       }
@@ -427,17 +440,29 @@ export function SettingsPage() {
     }
   };
 
-  const onSaveSecretPaths = async () => {
-    if (!form) return;
-    setSecretPathsSaving(true);
-    const r = await postJson(panel("setting/update"), form, true);
-    setSecretPathsSaving(false);
-    if (r.success) {
-      setSecretPathsResult({ webBasePath: form.webBasePath, subPath: form.subPath });
-      toast.success(t("pages.settings.secretPathsSaved"));
-      await load();
-    } else {
-      toast.error(r.msg || t("pages.settings.secretPathsSaveError"));
+  const settingsUpdatePath = panel("setting/update") + settingsUpdateQuery(draft?.revision);
+  const saveBlocked = loading || saving || secretPathsSaving || secretPathsGenerating != null || hasConflicts;
+  const save = async (paths = false) => {
+    if (!form || saveBlocked) return;
+    setDraft(startSettingsSubmission);
+    const setBusy = paths ? setSecretPathsSaving : setSaving;
+    setBusy(true);
+    try {
+      const r = await postJson(settingsUpdatePath, form, true);
+      if (r.success) {
+        if (paths) setSecretPathsResult({ webBasePath: form.webBasePath, subPath: form.subPath });
+        toast.success(paths ? t("pages.settings.secretPathsSaved") : r.msg || t("success"));
+        if (baseline?.multiNodeMode !== form.multiNodeMode)
+          window.dispatchEvent(new Event("sharx:deployment-mode"));
+        await load(form);
+      } else {
+        toast.error(r.msg || (paths ? t("pages.settings.secretPathsSaveError") : t("fail")));
+        await load();
+      }
+    } catch {
+      toast.error(t("fail"));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -460,7 +485,7 @@ export function SettingsPage() {
             ? t("pages.settings.secretPathsGenerateWebBtn")
             : t("pages.settings.secretPathsGenerateSubBtn")
         }
-        disabled={disabled || secretPathsGenerating != null}
+        disabled={disabled || saveBlocked}
         className="shrink-0"
         onClick={() => void onGenerateSecretPath(target)}
       >
@@ -476,26 +501,11 @@ export function SettingsPage() {
   const timeZoneOptions = useMemo(() => getPanelTimeZoneOptions(), []);
 
   const patch = useCallback(<K extends keyof AllSetting>(key: K, value: AllSetting[K]) => {
-    setForm((prev) => (prev ? { ...prev, [key]: value } : prev));
+    setDraft((current) => current && editSettingsDraft(current, key, value));
   }, []);
 
-  const save = async () => {
-    if (!form) return;
-    setSaving(true);
-    const r = await postJson(panel("setting/update"), form, true);
-    setSaving(false);
-    if (r.success) {
-      toast.success(r.msg || t("success"));
-      if (baseline?.multiNodeMode !== form.multiNodeMode)
-        window.dispatchEvent(new Event("sharx:deployment-mode"));
-      await load();
-    } else {
-      toast.error(r.msg || t("pages.settings.toasts.modifySettings"));
-    }
-  };
-
   const revert = () => {
-    if (baseline) setForm(baseline);
+    setDraft((current) => current && resetSettingsDraft(current));
   };
 
   const saveAccount = async () => {
@@ -678,10 +688,14 @@ export function SettingsPage() {
           >
             <ThemeGallery
               value={panelTheme}
-              onChange={(id) => {
-                setPanelTheme(id);
-                applyPanelTheme(id);
-                void setUiPref("panelTheme", id);
+              disabled={themeSaving}
+              onChange={async (id) => {
+                if (themeSaving) return;
+                setThemeSaving(true);
+                const saved = await setUiPref("panelTheme", id);
+                setThemeSaving(false);
+                if (saved) applyPanelTheme(id);
+                else toast.error(t("fail"));
               }}
             />
           </SettingsSection>
@@ -767,8 +781,8 @@ export function SettingsPage() {
               <Button
                 type="button"
                 variant="primary"
-                disabled={secretPathsSaving || secretPathsGenerating != null}
-                onClick={() => void onSaveSecretPaths()}
+                disabled={saveBlocked}
+                onClick={() => void save(true)}
               >
                 {secretPathsSaving ? t("loading") : t("pages.settings.secretPathsSaveBtn")}
               </Button>
@@ -1953,7 +1967,7 @@ export function SettingsPage() {
                 <RotateCcw size={16} />
                 {t("reset")}
               </Button>
-              <Button variant="primary" onClick={() => void save()} loading={saving} disabled={!dirty} className="!gap-2">
+              <Button variant="primary" onClick={() => void save()} loading={saving} disabled={!dirty || saveBlocked} className="!gap-2">
                 <Save size={16} />
                 {t("pages.settings.save")}
               </Button>
@@ -1962,7 +1976,19 @@ export function SettingsPage() {
         }
       />
 
-      {dirty ? (
+      {hasConflicts ? (
+        <div role="alert" className="mb-4 space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm text-[var(--fg)]">
+          <p>
+            {i18n.language.startsWith("ru")
+              ? "Эти поля также изменились на сервере. Примите серверные значения и при необходимости внесите правки заново. Остальные правки сохранятся."
+              : "These fields also changed on the server. Accept the server values and edit again if needed. Other draft changes will be kept."}
+          </p>
+          <p className="break-all font-mono">{draft?.conflicts.join(", ")}</p>
+          <Button variant="secondary" onClick={() => setDraft((current) => current && acceptServerChanges(current))}>
+            {i18n.language.startsWith("ru") ? "Принять значения сервера" : "Accept server values"}
+          </Button>
+        </div>
+      ) : dirty ? (
         <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-sm text-[var(--fg)]">
           {t("pages.settings.unsavedHint")}
         </div>

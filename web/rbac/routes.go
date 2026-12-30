@@ -24,6 +24,16 @@ var routes = map[string][]string{
 	"POST /panel/api/assistant/theme":           {SettingsSecurity},
 	"POST /panel/api/assistant/step":            {SettingsSecurity},
 
+	"GET /panel/setting/history":              {SettingsRead, AuditRead},
+	"GET /panel/setting/history/:id":          {SettingsRead, AuditRead},
+	"POST /panel/setting/history/:id/restore": {SettingsRead, AuditRead, SettingsUpdate, SettingsSecurity},
+	"GET /panel/setting/failover-probe":       {SettingsRead},
+	"POST /panel/setting/failover-probe":      {SettingsUpdate},
+	"GET /panel/api/server/core-releases":     {DashboardRead},
+	"GET /panel/api/server/certificates":      {SettingsRead},
+	"GET /panel/xray/history":                 {XrayRead, AuditRead},
+	"GET /panel/xray/history/:id":             {XrayRead, AuditRead},
+	"POST /panel/xray/history/:id/restore":    {XrayRead, XrayUpdate, AuditRead},
 	// ----- shell, account, utilities (any signed-in user) -----
 	"GET /panel/":                               Auth,
 	"GET /panel/api/api-docs/markdown":          Auth,
@@ -36,6 +46,7 @@ var routes = map[string][]string{
 	"POST /panel/setting/sessions/revokeOthers": Auth,
 	"POST /panel/setting/ui/get":                Auth, // own UI preferences
 	"POST /panel/setting/ui/set":                Auth,
+	"POST /panel/setting/newYear2027":           Auth,
 	"GET /panel/api/tokens/list":                Auth, // API tokens carry the permissions of their owner
 	"POST /panel/api/tokens/create":             Auth,
 	"POST /panel/api/tokens/revoke":             Auth,
@@ -45,6 +56,7 @@ var routes = map[string][]string{
 	// ----- dashboard, logs -----
 	"GET /panel/api/server/status":                {DashboardRead},
 	"GET /panel/api/server/dashboardMetrics":      {DashboardRead}, // nodes / balancers / audit sections are redacted in the handler
+	"GET /panel/api/server/monitorHistory":        {DashboardRead, NodesRead},
 	"GET /panel/api/server/cpuHistory/:bucket":    {DashboardRead},
 	"GET /panel/api/server/memHistory/:bucket":    {DashboardRead},
 	"GET /panel/api/server/diskHistory/:bucket":   {DashboardRead},
@@ -194,9 +206,9 @@ var routes = map[string][]string{
 	"POST /panel/node/update/:id":                  {NodesUpdate},
 	"POST /panel/node/reorder":                     {NodesUpdate},
 	"POST /panel/node/del/:id":                     {NodesDelete},
-	"POST /panel/node/check/:id":                   {NodesRead},
-	"POST /panel/node/check-ip/:id":                {NodesRead},
-	"POST /panel/node/checkAll":                    {NodesRead},
+	"POST /panel/node/check/:id":                   {NodesRead, "nodes:diagnose|nodes:create|nodes:operate"},
+	"POST /panel/node/check-ip/:id":                {NodesRead, NodesDiagnose},
+	"POST /panel/node/checkAll":                    {NodesRead, "nodes:diagnose|nodes:operate"},
 	"POST /panel/node/logs/:id":                    {NodesRead, LogsRead},
 	"POST /panel/node/reload/:id":                  {NodesOperate},
 	"POST /panel/node/reloadAll":                   {NodesOperate},
@@ -219,7 +231,7 @@ var routes = map[string][]string{
 	"POST /panel/balancer/del/:id":                 {BalancersDelete},
 	"POST /panel/balancer/apply/:id":               {BalancersOperate},
 	"POST /panel/balancer/refresh/:id":             {BalancersOperate},
-	"POST /panel/balancer/check-ip/:id":            {BalancersRead},
+	"POST /panel/balancer/check-ip/:id":            {BalancersRead, BalancersDiagnose},
 	"POST /panel/balancer/log-level/:id":           {BalancersOperate},
 
 	// ----- xray: core settings, profiles, outbounds, services, geo files -----
@@ -310,6 +322,7 @@ var routes = map[string][]string{
 	"GET /panel/api/server/updater":                  {SystemUpdate},
 	"GET /panel/api/server/updater/plan":             {SystemUpdate},
 	"GET /panel/api/server/updater/job":              {SystemUpdate},
+	"POST /panel/api/server/updater/job/rollout":     {SystemUpdate},
 	"POST /panel/api/server/updater/job/start":       {SystemUpdate},
 	"POST /panel/api/server/updater/trigger":         {SystemUpdate},
 	"POST /panel/api/server/updater/panel/trigger":   {SystemUpdate},

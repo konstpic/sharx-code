@@ -2,6 +2,7 @@
 import { useId, useMemo, type ReactNode } from "react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useTranslation } from "react-i18next";
+import { SmoothChart } from "./SmoothChart";
 import { ChartLegend, ChartTooltip, DeltaBadge, SemiGauge, Segments, StatusPill, Tank, TrendChip, loadColor } from "@/components/dashboard/viz";
 import { AtomFrame, FitGauge, FitSpark, FitText, Hint, TileHeader, useRoom, type TextFx } from "@/components/dashboard/AtomParts";
 import { TILE_ICONS } from "@/components/dashboard/editor/icons";
@@ -11,7 +12,8 @@ import { useElementBox } from "@/components/dashboard/useTileBox";
 import { metricLevel, type DashboardMetric } from "@/lib/dashboardMetrics";
 import type { TileSettings } from "@/lib/dashboardBuilder";
 /** Every look a metric tile can take. Order = order in the picker. */
-export const METRIC_VIEWS = ["stat", "hero", "spark", "line", "area", "bar", "gauge", "semi", "radial", "donut", "progress", "segments", "tank", "split", "status", "table"] as const;
+export const METRIC_VIEWS = ["stat", "hero", "spark", "line", "area", "smooth", "smoothArea", "bar", "gauge", "semi", "radial", "donut", "progress", "segments", "tank", "split", "status", "table"] as const;
+export const CHART_VIEWS: readonly string[] = ["line", "area", "smooth", "smoothArea", "bar"];
 export type MetricView = (typeof METRIC_VIEWS)[number];
 /** Looks that show one metric as a fraction of a range (so they need a min/max). */
 export const RANGE_VIEWS: readonly string[] = ["gauge", "semi", "radial", "donut", "progress", "segments", "tank", "split", "status"];
@@ -188,7 +190,20 @@ export function CustomMetricPanel({ metrics: rawMetrics, settings, detail, icon,
       </AtomFrame>
     );
 
-  if (["line", "area", "bar"].includes(view)) {
+  if (CHART_VIEWS.includes(view)) {
+    const compactChart = room.height < 210 || room.width < 260;
+    const colorOf = (i: number) => (i === 0 ? color : SERIES_COLORS[i % 4]);
+    if (view === "smooth" || view === "smoothArea") {
+      const palette = [color, "var(--accent-ambient)", "var(--chart-aux,var(--ifm-color-secondary))", "var(--status-good,mediumseagreen)"];
+      const tone = (i: number) => palette[i] ?? colorOf(i);
+      return (
+        <AtomFrame {...frame}>
+          {head}
+          <SmoothChart metrics={metrics} settings={settings} style={rs} colorOf={tone} fill={view === "smoothArea"} />
+          {!compactChart && <ChartLegend items={metrics.map((m, i) => ({ name: m.label, color: tone(i) }))} />}
+        </AtomFrame>
+      );
+    }
     const points = new Map<number, Record<string, number>>();
     for (const m of metrics)
       for (const p of m.points ?? []) {
@@ -205,8 +220,6 @@ export function CustomMetricPanel({ metrics: rawMetrics, settings, detail, icon,
           <Centered>{t("pages.builder.awaitSamples")}</Centered>
         </AtomFrame>
       );
-    const compactChart = room.height < 210 || room.width < 260;
-    const colorOf = (i: number) => (i === 0 ? color : SERIES_COLORS[i % 4]);
     const axis = { tickLine: false, axisLine: false, tick: { fontSize: 10, fill: "var(--fg-subtle)" } } as const;
     const fmt = (v: number, key?: string) => formatMetric({ ...(metrics.find((m) => m.id === key) ?? metrics[0]), value: Number(v) }, settings.precision);
     const grid = rs.grid ? <CartesianGrid vertical={false} stroke="color-mix(in oklab, var(--fg) 9%, transparent)" strokeDasharray="2 6" /> : null;

@@ -155,7 +155,7 @@ func (a *XrayCoreConfigProfileController) updateProfile(c *gin.Context) {
 	}
 
 	// Update profile
-	profile, err = a.profileService.UpdateProfile(profile)
+	profile, err = a.profileService.UpdateProfileAs(profile, actorOf(c))
 	if err != nil {
 		jsonMsg(c, "Failed to update profile: "+err.Error(), err)
 		return
@@ -274,7 +274,7 @@ func (a *XrayCoreConfigProfileController) resetToDefault(c *gin.Context) {
 		return
 	}
 
-	profile, err := a.profileService.ResetToDefault(id)
+	profile, err := a.profileService.ResetToDefaultAs(id, dataUser(c).Id, actorOf(c))
 	if err != nil {
 		jsonMsg(c, "Failed to reset profile: "+err.Error(), err)
 		return

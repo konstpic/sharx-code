@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/konstpic/sharx-code/v2/database/model"
 	"github.com/konstpic/sharx-code/v2/database/testdb"
@@ -784,5 +785,31 @@ func TestPingEndpointsSkipMixedGenerations(t *testing.T) {
 	}
 	if pingEndpoints(&AgentStatus{Hash: "B"}, a, 7) != nil || pingEndpoints(nil, a, 7) != nil || pingEndpoints(live, appliedBalancerSpec{}, 7) != nil {
 		t.Fatal("mixed endpoints and status across specs")
+	}
+}
+
+func TestProbeIPFamiliesShareDeadlineWithoutStarvation(t *testing.T) {
+	targets := []probeTarget{{host: "primary", port: 8080}, {host: "alternate", port: 9090}}
+	for _, slow := range []string{model.IPVersionIPv4, model.IPVersionIPv6} {
+		t.Run(slow, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			check := probeIPFamilies(ctx, targets, func(ctx context.Context, candidates []probeTarget, family string) *NodeIPFamilyResult {
+				if family == slow {
+					<-ctx.Done()
+				} else {
+					// Release the slow probe after capturing a successful result.
+					// A sequential implementation would hit the deadline first.
+					defer cancel()
+				}
+				return &NodeIPFamilyResult{Address: candidates[0].host, Port: candidates[0].port, OK: ctx.Err() == nil}
+			})
+			if check.Port != 8080 || check.IPv4.Port != 8080 || check.IPv4.Address != "primary" || check.IPv6.Port != 9090 || check.IPv6.Address != "alternate" {
+				t.Fatalf("changed family preference or ports: v4=%+v v6=%+v", check.IPv4, check.IPv6)
+			}
+			if check.IPv4.OK != (slow != model.IPVersionIPv4) || check.IPv6.OK != (slow != model.IPVersionIPv6) {
+				t.Fatalf("a slow %s blocked its peer: v4=%+v v6=%+v", slow, check.IPv4, check.IPv6)
+			}
+		})
 	}
 }

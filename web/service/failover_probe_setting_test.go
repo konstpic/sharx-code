@@ -13,6 +13,7 @@ import (
 func TestValidateFailoverProbeSettings(t *testing.T) {
 	valid := []entity.AllSetting{
 		{},
+		{SubJsonFailoverProbeDestination: "https://[2001:db8::1]:8443/204"},
 		{SubJsonFailoverProbeInterval: "60s", SubJsonFailoverProbeTimeout: "10s"},
 		{SubJsonFailoverProbeInterval: "1m30s", SubJsonFailoverProbeTimeout: "500ms"},
 		{SubJsonFailoverProbeInterval: " 60s ", SubJsonFailoverProbeTimeout: ""},
@@ -24,6 +25,13 @@ func TestValidateFailoverProbeSettings(t *testing.T) {
 		}
 	}
 	invalid := []entity.AllSetting{
+		{SubJsonFailoverProbeDestination: "http://[not-ipv6]/"},
+		{SubJsonFailoverProbeDestination: "http://2001:db8::1/"},
+		{SubJsonFailoverProbeDestination: "https://example.test/a#fragment"},
+		{SubJsonFailoverProbeDestination: "https://example.test/invalid path"},
+		{SubJsonFailoverProbeDestination: "https://example.test:0"},
+		{SubJsonFailoverProbeInterval: "-5m"},
+		{SubJsonFailoverProbeTimeout: "0s"},
 		{SubJsonFailoverProbeInterval: "60"},
 		{SubJsonFailoverProbeTimeout: "10"},
 		{SubJsonFailoverProbeInterval: "60 seconds"},
@@ -60,5 +68,31 @@ func TestUpdateAllSettingRejectsNonDurationProbe(t *testing.T) {
 				t.Fatalf("expected a validation error for %s, got %v", tc.field, err)
 			}
 		})
+	}
+}
+
+func TestValidateChangedFailoverProbeSettings(t *testing.T) {
+	cur := entity.AllSetting{
+		SubJsonFailoverProbeDestination: "file:///invalid",
+		SubJsonFailoverProbeInterval:    "0s",
+		SubJsonFailoverProbeTimeout:     "-1s",
+	}
+	next := cur
+	if err := validateChangedFailoverProbeSettings(&cur, &next); err != nil {
+		t.Fatal(err)
+	}
+	next.SubJsonFailoverProbeTimeout = "5s"
+	if err := validateChangedFailoverProbeSettings(&cur, &next); err != nil {
+		t.Fatal(err)
+	}
+	next.SubJsonFailoverProbeInterval = "-1s"
+	if err := validateChangedFailoverProbeSettings(&cur, &next); err == nil {
+		t.Fatal("accepted changed invalid interval")
+	}
+	if err := validateChangedFailoverProbeSettings(nil, &cur); err == nil {
+		t.Fatal("accepted invalid values on first save")
+	}
+	if err := validateFailoverProbeSettings(&cur); err == nil {
+		t.Fatal("dedicated patch validator must remain strict")
 	}
 }

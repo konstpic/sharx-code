@@ -1,15 +1,13 @@
 "use client";
 import { useTranslation } from "react-i18next";
 import { CheckboxField } from "@/components/ui";
-import { RANGE_VIEWS } from "@/components/dashboard/CustomMetricPanel";
+import { CHART_VIEWS, RANGE_VIEWS } from "@/components/dashboard/CustomMetricPanel";
 import { ViewPicker } from "../ViewPicker";
 import type { TileSettings } from "@/lib/dashboardBuilder";
 import { Section, Slider, Toggle } from "./controls";
 import type { TabProps } from "./types";
 
-const CHART_VIEWS = ["line", "area", "bar"];
-
-/** Tab "Вид": the 16 looks and the options that belong to the chosen look. */
+/** Tab "Вид": the available looks and the options that belong to the chosen look. */
 export function LookTab({ settings, onSettings, mixed, r, patch }: TabProps & { settings: TileSettings; onSettings: (p: Partial<TileSettings>) => void; mixed: boolean }) {
   const { t } = useTranslation();
   const view = settings.view;

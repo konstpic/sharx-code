@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/konstpic/sharx-code/v2/logger"
@@ -113,6 +114,31 @@ func (m *Manager) RunningCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.running)
+}
+
+// LiveCount only includes configured sidecars with a live child. Entries
+// remain in the supervision map after Wait and after a failed setconf.
+func (m *Manager) LiveCount() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	count := 0
+	for _, st := range m.running {
+		if st == nil || !st.configured || st.done == nil || st.cmd == nil || st.cmd.Process == nil {
+			continue
+		}
+		select {
+		case <-st.done:
+			continue
+		default:
+		}
+		if st.cmd.Process.Signal(syscall.Signal(0)) == nil {
+			count++
+		}
+	}
+	return count
 }
 
 type procState struct {

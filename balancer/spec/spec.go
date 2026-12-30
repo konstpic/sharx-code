@@ -35,6 +35,7 @@ type Pool struct {
 	ID            int      `json:"id"`
 	Name          string   `json:"name"`
 	ListenPort    int      `json:"listenPort"`
+	DualStack     bool     `json:"dualStack,omitempty"` // omitted for an unchanged legacy IPv4 spec/hash
 	Proto         string   `json:"proto"`
 	Algorithm     string   `json:"algorithm"`
 	ProxyProtocol bool     `json:"proxyProtocol,omitempty"`

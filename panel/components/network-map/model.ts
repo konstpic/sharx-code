@@ -4,6 +4,13 @@ export type Bytes = { up: number; down: number };
 type Sample = { sampledAt?: number; intervalSec?: number };
 type Counter = Partial<Bytes> & Sample;
 type Entity = { id: number; name?: string; enable?: boolean; status?: string };
+export type RouteChange = {
+  at: number;
+  from: string;
+  to: string;
+  before: string;
+  after: string;
+};
 type Proxy = Entity & {
   remark?: string;
   protocol: string;
@@ -23,6 +30,10 @@ export type Sources = {
   nodes: (Entity &
     Counter & {
       responseTime?: number;
+      ipCheck?: string;
+      ifaceIpv4?: string;
+      ifaceIpv6?: string;
+      trafficResetDay?: number;
       inbounds?: Entity[];
       profiles?: Entity[];
     })[];
@@ -42,6 +53,18 @@ export type Sources = {
     kind?: string;
   })[];
   pools: (Entity & {
+    ipCheck?: string;
+    live?: {
+      pools?: {
+        id: number;
+        members?: {
+          host: string;
+          port: number;
+          up: boolean | null;
+          rttMs?: number;
+        }[];
+      }[];
+    };
     pools?: {
       id: number;
       inboundId: number;
@@ -53,7 +76,7 @@ export type Sources = {
   })[];
   outbounds: Proxy[];
   stats: (Bytes & { tag: string })[];
-  mesh: MeshView;
+  mesh: MeshView & { route_changes?: RouteChange[] | null };
   matrix: Matrix;
 };
 export const initial: Sources = {

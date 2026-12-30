@@ -17,6 +17,9 @@ import (
 )
 
 func executeAssistantRouting(ctx context.Context, owner int, step AssistantStep) (int, string, error) {
+	return executeAssistantRoutingAs(ctx, owner, step, Actor{})
+}
+func executeAssistantRoutingAs(ctx context.Context, owner int, step AssistantStep, actor Actor) (int, string, error) {
 	multi, err := (&SettingService{}).GetMultiNodeMode()
 	if err != nil {
 		return 0, "", err
@@ -24,7 +27,7 @@ func executeAssistantRouting(ctx context.Context, owner int, step AssistantStep)
 	if err = routeConfigSource(step, multi); err != nil {
 		return 0, "", err
 	}
-	modified, err := saveAssistantRoute(ctx, owner, step)
+	modified, err := saveAssistantRouteAs(ctx, owner, step, actor)
 	if err != nil {
 		return 0, "", err
 	}

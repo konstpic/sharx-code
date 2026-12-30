@@ -25,6 +25,7 @@ import (
 	"github.com/konstpic/sharx-code/v2/xray"
 
 	"github.com/op/go-logging"
+	"gorm.io/gorm"
 )
 
 //go:embed config.json
@@ -177,19 +178,23 @@ var defaultValueMap = map[string]string{
 }
 
 var allowedUIPreferenceKeys = map[string]bool{
-	"panelTheme":        true,
-	"panelMenuStyle":    true,
-	"panelLang":         true,
-	"dashboardWidgets":  true,
-	"hideSecAlert":      true,
-	"clientsTablePrefs": true,
-	"dashboardLayout":   true,
+	"panelTheme":         true,
+	"panelMenuStyle":     true,
+	"panelLang":          true,
+	"dashboardWidgets":   true,
+	"hideSecAlert":       true,
+	"clientsTablePrefs":  true,
+	"dashboardLayout":    true,
+	"dashboardWorkspace": true,
+	"dashboardView":      true,
 }
 
 // userScopedUIPreferenceKeys are stored per panel user (settings key suffix :user:{id}).
 var userScopedUIPreferenceKeys = map[string]bool{
-	"clientsTablePrefs": true,
-	"dashboardLayout":   true,
+	"clientsTablePrefs":  true,
+	"dashboardLayout":    true,
+	"dashboardWorkspace": true,
+	"dashboardView":      true,
 }
 
 func uiPreferenceStorageKey(logicalKey string, userId int) string {
@@ -201,7 +206,10 @@ func uiPreferenceStorageKey(logicalKey string, userId int) string {
 
 // SettingService provides business logic for application settings management.
 // It handles configuration storage, retrieval, and validation for all system settings.
-type SettingService struct{}
+type SettingService struct {
+	transaction *gorm.DB
+	actor       Actor
+}
 
 // EnsureXrayTemplateConfigValid ensures that xrayTemplateConfig in the database is valid.
 // If it's missing or invalid, it updates it from the default template.
@@ -316,7 +324,7 @@ func (s *SettingService) GetDefaultJsonConfig() (any, error) {
 }
 
 func (s *SettingService) GetAllSetting() (*entity.AllSetting, error) {
-	db := database.GetDB()
+	db := s.db()
 	settings := make([]*model.Setting, 0)
 	err := db.Model(model.Setting{}).Not("key IN ?", []string{"xrayTemplateConfig", designerLibraryKey}).Find(&settings).Error
 	if err != nil {
@@ -549,6 +557,14 @@ func (s *SettingService) GenerateSubPathOnly() (string, error) {
 
 // SaveSecretPaths stores panel and subscription URL prefixes.
 func (s *SettingService) SaveSecretPaths(webBasePath, subPath string) (savedWeb, savedSub string, err error) {
+	if s.transaction == nil {
+		err = s.withSettingsRevision(0, func(w *SettingService, _ *entity.AllSetting) error {
+			var e error
+			savedWeb, savedSub, e = w.SaveSecretPaths(webBasePath, subPath)
+			return e
+		})
+		return
+	}
 	if s.EnvOverridesWebBasePath() {
 		return "", "", common.NewError("XUI_WEB_BASE_PATH is set in the environment")
 	}
@@ -637,25 +653,30 @@ func (s *SettingService) SecretPathsMeta() (envWeb, envSub bool) {
 }
 
 func (s *SettingService) ResetSettings() error {
-	db := database.GetDB()
-	err := db.Where("1 = 1").Delete(model.Setting{}).Error
-	if err != nil {
-		return err
-	}
-	return db.Model(model.User{}).
-		Where("1 = 1").Error
+	// A CLI reset also invalidates open browser forms. Update the old Xray
+	// template before deletion so its existing history trigger can record it.
+	return s.recordSettingsChange(0, true, func(w *SettingService, _ *entity.AllSetting) error {
+		tx := w.db()
+		if err := tx.Model(&model.Setting{}).Where("key = ?", "xrayTemplateConfig").Update("value", defaultXrayTemplateConfig).Error; err != nil {
+			return err
+		}
+		return tx.Where("1 = 1").Delete(model.Setting{}).Error
+	})
 }
 
 func (s *SettingService) getSetting(key string) (*model.Setting, error) {
-	db := database.GetDB()
+	db := s.db()
 	setting := &model.Setting{}
 	err := db.Model(model.Setting{}).Where("key = ?", key).First(setting).Error
 	return setting, err
 }
 
 func (s *SettingService) saveSetting(key string, value string) error {
+	if _, tracked := panelSettingFields[key]; tracked && s.transaction == nil {
+		return s.withSettingsRevision(0, func(w *SettingService, _ *entity.AllSetting) error { return w.saveSetting(key, value) })
+	}
 	setting, err := s.getSetting(key)
-	db := database.GetDB()
+	db := s.db()
 	if database.IsNotFound(err) {
 		err = db.Create(&model.Setting{
 			Key:   key,
@@ -699,6 +720,25 @@ func (s *SettingService) GetUIPreferenceForUser(userId int, key string) (string,
 		return "", common.NewErrorf("unsupported UI preference key: %s", key)
 	}
 	storageKey := uiPreferenceStorageKey(key, userId)
+	// Neither preference has a shared value. Import the old layout on read
+	// only until the first workspace save. Older tabs can keep autosaving
+	// dashboardLayout without overwriting boards they cannot represent.
+	if key == "dashboardView" || key == "dashboardWorkspace" {
+		if userId <= 0 {
+			return "", errors.New("dashboard preference requires a user")
+		}
+		record, e := s.getSetting(storageKey)
+		if database.IsNotFound(e) {
+			if key == "dashboardWorkspace" {
+				return s.GetUIPreferenceForUser(userId, "dashboardLayout")
+			}
+			return "", nil
+		}
+		if e != nil {
+			return "", e
+		}
+		return record.Value, nil
+	}
 	var v string
 	var err error
 	if storageKey != key {
@@ -736,6 +776,12 @@ func (s *SettingService) SetUIPreference(key string, value string) error {
 func (s *SettingService) SetUIPreferenceForUser(userId int, key string, value string) error {
 	if !allowedUIPreferenceKeys[key] {
 		return common.NewErrorf("unsupported UI preference key: %s", key)
+	}
+	if (key == "dashboardView" || key == "dashboardWorkspace") && userId <= 0 {
+		return errors.New("dashboard preference requires a user")
+	}
+	if key == "dashboardView" && value != "monitor" && value != "boards" {
+		return errors.New("invalid dashboard view")
 	}
 	return s.setString(uiPreferenceStorageKey(key, userId), value)
 }
@@ -1188,14 +1234,11 @@ func (s *SettingService) GetSubJsonFinalMask() (string, error) {
 // fills them in. Deployments where Google's endpoint is unreachable can point
 // the probe at their own 204 endpoint or change the cadence.
 func (s *SettingService) GetSubJsonFailoverProbe() (destination, interval, timeout string) {
-	read := func(key string) string {
-		setting, err := s.getSetting(key)
-		if err != nil || setting == nil {
-			return ""
-		}
-		return strings.TrimSpace(setting.Value)
+	probe, _ := s.ReadFailoverProbe()
+	if !validFailoverDestination(probe.Destination) {
+		probe.Destination = ""
 	}
-	return read("subJsonFailoverProbeDestination"), read("subJsonFailoverProbeInterval"), read("subJsonFailoverProbeTimeout")
+	return probe.Destination, probe.Interval, probe.Timeout
 }
 
 func (s *SettingService) GetSubProviderID() (string, error) {
@@ -1462,19 +1505,43 @@ func (s *SettingService) SetHwidMode(mode string) error {
 	return s.setString("hwidMode", mode)
 }
 
-// validateFailoverProbeSettings rejects failover JSON probe interval/timeout
+// A full settings form echoes stored probe values even when the operator
+// only edited an unrelated field. Legacy URLs or non-positive durations are
+// already ignored by the subscription builder. Only changed fields must pass
+// current validation. The dedicated probe endpoint always validates its patch.
+func validateChangedFailoverProbeSettings(cur, next *entity.AllSetting) error {
+	if cur == nil {
+		return validateFailoverProbeSettings(next)
+	}
+	var changed entity.AllSetting
+	if next.SubJsonFailoverProbeDestination != cur.SubJsonFailoverProbeDestination {
+		changed.SubJsonFailoverProbeDestination = next.SubJsonFailoverProbeDestination
+	}
+	if next.SubJsonFailoverProbeInterval != cur.SubJsonFailoverProbeInterval {
+		changed.SubJsonFailoverProbeInterval = next.SubJsonFailoverProbeInterval
+	}
+	if next.SubJsonFailoverProbeTimeout != cur.SubJsonFailoverProbeTimeout {
+		changed.SubJsonFailoverProbeTimeout = next.SubJsonFailoverProbeTimeout
+	}
+	return validateFailoverProbeSettings(&changed)
+}
+
+// validateFailoverProbeSettings rejects invalid probe URLs and interval/timeout
 // values that Xray cannot parse. Xray reads them with time.ParseDuration, so a
 // bare number like "60" would make every failover JSON subscription fail to load
 // on the client. Empty means "use the built-in default"; otherwise the value must
 // be a Go duration with a unit (e.g. "60s").
 func validateFailoverProbeSettings(allSetting *entity.AllSetting) error {
+	if !validFailoverDestination(strings.TrimSpace(allSetting.SubJsonFailoverProbeDestination)) {
+		return common.NewError("subJsonFailoverProbeDestination must be an HTTP(S) URL without credentials or a fragment")
+	}
 	for _, probe := range []struct{ key, value string }{
 		{"subJsonFailoverProbeInterval", allSetting.SubJsonFailoverProbeInterval},
 		{"subJsonFailoverProbeTimeout", allSetting.SubJsonFailoverProbeTimeout},
 	} {
 		if v := strings.TrimSpace(probe.value); v != "" {
-			if _, err := time.ParseDuration(v); err != nil {
-				return common.NewErrorf("%s: %q is not a valid duration (add a unit, e.g. 60s)", probe.key, probe.value)
+			if d, err := time.ParseDuration(v); err != nil || d <= 0 {
+				return common.NewErrorf("%s must be a positive duration with a unit, e.g. 60s", probe.key)
 			}
 		}
 	}
@@ -1482,78 +1549,74 @@ func validateFailoverProbeSettings(allSetting *entity.AllSetting) error {
 }
 
 func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting) error {
-	if err := allSetting.CheckValid(); err != nil {
+	return s.UpdateCheckedSettings(allSetting, nil, nil)
+}
+
+func (s *SettingService) UpdateCheckedSettings(next *entity.AllSetting, expected *int64, check func(*entity.AllSetting) error) error {
+	if s.db() == nil {
+		if err := validateFailoverProbeSettings(next); err != nil {
+			return err
+		}
+		return errors.New("settings database unavailable")
+	}
+	err := s.withSettingsRevision(0, func(w *SettingService, cur *entity.AllSetting) error {
+		if check != nil {
+			if err := check(cur); err != nil {
+				return err
+			}
+		}
+		if expected != nil {
+			latest, err := w.latestSettingsRevision()
+			if err != nil {
+				return err
+			}
+			if latest != *expected {
+				return ErrRevisionConflict
+			}
+		}
+		return w.writeSettings(cur, next, nil)
+	})
+	if err == nil {
+		s.applyPanelSettings(next)
+	}
+	return err
+}
+
+func (s *SettingService) writeSettings(cur, next *entity.AllSetting, selected map[string]bool) error {
+	if err := next.CheckValid(); err != nil {
 		return err
 	}
-
-	if err := validateFailoverProbeSettings(allSetting); err != nil {
+	if err := validateChangedFailoverProbeSettings(cur, next); err != nil {
 		return err
 	}
-
-	if !allSetting.TwoFactorEnable {
-		allSetting.TwoFactorToken = ""
+	if !next.TwoFactorEnable && selected == nil {
+		next.TwoFactorToken = ""
 	}
-
-	if allSetting.TgTwoFactorEnable &&
-		(!allSetting.TgBotEnable || strings.TrimSpace(allSetting.TgBotToken) == "" || strings.TrimSpace(allSetting.TgBotChatId) == "") {
+	if next.TgTwoFactorEnable && (!next.TgBotEnable || strings.TrimSpace(next.TgBotToken) == "" || strings.TrimSpace(next.TgBotChatId) == "") {
 		return common.NewError("Telegram 2FA requires the Telegram bot to be enabled with a token and admin chat ID")
 	}
-
-	envConfigurable := map[string]bool{
-		"webPort":     true,
-		"webListen":   true,
-		"webDomain":   true,
-		"webBasePath": true,
-		"webCertFile": true,
-		"webKeyFile":  true,
-		"subPort":     true,
-		"subPath":     true,
-		"subDomain":   true,
-		"subCertFile": true,
-		"subKeyFile":  true,
-	}
-	envLocked := s.PanelEnvMeta()
-
-	v := reflect.ValueOf(allSetting).Elem()
-	t := reflect.TypeOf(allSetting).Elem()
-	fields := reflect_util.GetFields(t)
-	errs := make([]error, 0)
-	for _, field := range fields {
-		key := field.Tag.Get("json")
-
-		if envConfigurable[key] {
-			if envLocked[key] {
-				continue
-			}
-			if err := s.saveEnvConfigurableSetting(key, allSetting); err != nil {
-				errs = append(errs, err)
-			}
+	locks := s.PanelEnvMeta()
+	old, v := reflect.ValueOf(cur).Elem(), reflect.ValueOf(next).Elem()
+	for key, f := range panelSettingFields {
+		if locks[key] || (selected != nil && !selected[key]) {
 			continue
 		}
-
-		fieldV := v.FieldByName(field.Name)
-
-		// Handle boolean fields explicitly to ensure correct string representation
-		var value string
-		switch fieldV.Kind() {
-		case reflect.Bool:
-			value = strconv.FormatBool(fieldV.Bool())
-		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-			value = strconv.FormatInt(fieldV.Int(), 10)
-		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-			value = strconv.FormatUint(fieldV.Uint(), 10)
-		case reflect.String:
-			value = fieldV.String()
-		default:
-			value = fmt.Sprint(fieldV.Interface())
+		value := v.FieldByIndex(f.Index).Interface()
+		if reflect.DeepEqual(value, old.FieldByIndex(f.Index).Interface()) {
+			continue
 		}
-
-		err := s.saveSetting(key, value)
-		if err != nil {
-			errs = append(errs, err)
+		if _, env := locks[key]; env {
+			if err := s.saveEnvConfigurableSetting(key, next); err != nil {
+				return err
+			}
+		} else if err := s.saveSetting(key, fmt.Sprint(value)); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
+func (s *SettingService) applyPanelLogging(allSetting *entity.AllSetting) {
 	// Reinitialize logger and metrics exporter if Grafana settings changed
 	if allSetting.GrafanaEnable && allSetting.GrafanaLokiUrl != "" {
 		// Validate Loki URL format before initializing
@@ -1619,13 +1682,15 @@ func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting) error {
 	// Initialize metrics exporter (metrics are exposed via /panel/metrics endpoint)
 	InitMetricsExporter()
 
+}
+func (s *SettingService) applyPanelSettings(allSetting *entity.AllSetting) {
+	s.applyPanelLogging(allSetting)
 	// Capture-everything mode for Xray logs:
 	// keep debug verbosity and force access/error file outputs so history is always readable.
 	if err := s.ensureXrayLoggingDefaults(); err != nil {
 		logger.Warningf("ensure xray logging defaults: %v", err)
 	}
 
-	return common.Combine(errs...)
 }
 
 func (s *SettingService) ensureXrayLoggingDefaults() error {

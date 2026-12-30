@@ -31,6 +31,8 @@ type DashboardNodeMetrics struct {
 	Status    string `json:"status"` // online | offline | unknown
 	Online    bool   `json:"online"`
 	XrayState string `json:"xrayState"`
+	IfaceIPv4 string `json:"ifaceIpv4"`
+	IfaceIPv6 string `json:"ifaceIpv6"`
 	Telemt    string `json:"telemtState"`
 	AmneziaWg string `json:"amneziawgState"`
 
@@ -38,14 +40,17 @@ type DashboardNodeMetrics struct {
 	TelemtVersion string `json:"telemtVersion,omitempty"`
 	WorkerVersion string `json:"workerVersion,omitempty"`
 
-	LatencyMs    *float64 `json:"latencyMs"`    // panel -> node health check round trip
-	LastCheckAge *float64 `json:"lastCheckAge"` // seconds since the last health check
-	Cpu          *float64 `json:"cpu"`          // %
-	Mem          *float64 `json:"mem"`          // %
-	Disk         *float64 `json:"disk"`         // %
-	MemUsed      *float64 `json:"memUsed"`
-	MemTotal     *float64 `json:"memTotal"`
-	NetBps       *float64 `json:"netBps"` // rx+tx bytes/s on the node's interfaces
+	LatencyMs             *float64 `json:"latencyMs"`    // panel -> node health check round trip
+	LastCheckAge          *float64 `json:"lastCheckAge"` // seconds since the last health check
+	Cpu                   *float64 `json:"cpu"`          // %
+	Mem                   *float64 `json:"mem"`          // %
+	Disk                  *float64 `json:"disk"`         // %
+	MemUsed               *float64 `json:"memUsed"`
+	MemTotal              *float64 `json:"memTotal"`
+	DiskUsed              *float64 `json:"diskUsed"`
+	DiskTotal             *float64 `json:"diskTotal"`
+	ObservedOnlineClients *int     `json:"observedOnlineClients"`
+	NetBps                *float64 `json:"netBps"` // rx+tx bytes/s on the node's interfaces
 
 	TrafficUp       int64    `json:"trafficUp"`
 	TrafficDown     int64    `json:"trafficDown"`
@@ -110,25 +115,26 @@ type Stat struct {
 
 // DashboardNodesAggregate / DashboardBalancersAggregate are the "all nodes" / "all balancers" metrics.
 type DashboardNodesAggregate struct {
-	Total          int   `json:"total"`
-	Enabled        int   `json:"enabled"`
-	Online         int   `json:"online"`
-	Offline        int   `json:"offline"`
-	Stale          int   `json:"stale"`     // health check older than two minutes
-	OverLimit      int   `json:"overLimit"` // traffic limit reached
-	Cpu            Stat  `json:"cpu"`
-	Mem            Stat  `json:"mem"`
-	Disk           Stat  `json:"disk"`
-	Latency        Stat  `json:"latency"`
-	NetBps         Stat  `json:"netBps"`
-	UpRate         Stat  `json:"upRate"`
-	DownRate       Stat  `json:"downRate"`
-	TrafficUp      int64 `json:"trafficUp"`
-	TrafficDown    int64 `json:"trafficDown"`
-	TrafficAllTime int64 `json:"trafficAllTime"`
-	Inbounds       int   `json:"inbounds"`
-	Clients        int   `json:"clients"`
-	OnlineClients  int   `json:"onlineClients"`
+	UniqueOnlineClients *int  `json:"uniqueOnlineClients"`
+	Total               int   `json:"total"`
+	Enabled             int   `json:"enabled"`
+	Online              int   `json:"online"`
+	Offline             int   `json:"offline"`
+	Stale               int   `json:"stale"`     // health check older than two minutes
+	OverLimit           int   `json:"overLimit"` // traffic limit reached
+	Cpu                 Stat  `json:"cpu"`
+	Mem                 Stat  `json:"mem"`
+	Disk                Stat  `json:"disk"`
+	Latency             Stat  `json:"latency"`
+	NetBps              Stat  `json:"netBps"`
+	UpRate              Stat  `json:"upRate"`
+	DownRate            Stat  `json:"downRate"`
+	TrafficUp           int64 `json:"trafficUp"`
+	TrafficDown         int64 `json:"trafficDown"`
+	TrafficAllTime      int64 `json:"trafficAllTime"`
+	Inbounds            int   `json:"inbounds"`
+	Clients             int   `json:"clients"`
+	OnlineClients       int   `json:"onlineClients"`
 }
 
 type DashboardBalancersAggregate struct {
@@ -325,6 +331,7 @@ func buildNodeMetrics(n *model.Node, now time.Time, last *workerResourceSample, 
 	inbounds, clients, online int, upBytes, downBytes int64, hasRate bool) DashboardNodeMetrics {
 	m := DashboardNodeMetrics{
 		ID: n.Id, Name: n.Name, Enable: n.Enable, Status: n.Status, Online: n.Enable && n.Status == "online",
+		IfaceIPv4: n.IfaceIPv4, IfaceIPv6: n.IfaceIPv6,
 		XrayState: n.XrayState, Telemt: n.TelemtState, AmneziaWg: n.AmneziaWgState,
 		XrayVersion: n.XrayVersion, TelemtVersion: n.TelemtVersion, WorkerVersion: n.WorkerVersion,
 		TrafficUp: n.Up, TrafficDown: n.Down, TrafficAllTime: n.AllTime, BandwidthMbps: n.BandwidthMbps,
@@ -344,7 +351,15 @@ func buildNodeMetrics(n *model.Node, now time.Time, last *workerResourceSample, 
 			m.LatencyMs = fptr(float64(n.ResponseTime))
 		}
 		if last != nil && now.Unix()-last.T <= nodeStaleAfterSecs {
-			m.Cpu, m.Mem, m.Disk = fptr(last.Cpu), fptr(last.Mem), fptr(last.Disk)
+			if last.Cpu >= 0 {
+				m.Cpu = fptr(last.Cpu)
+			}
+			if last.Mem >= 0 {
+				m.Mem = fptr(last.Mem)
+			}
+			if last.Disk >= 0 {
+				m.Disk = fptr(last.Disk)
+			}
 		}
 		m.NetBps = netBps
 		if netBps != nil && n.BandwidthMbps > 0 {
@@ -506,15 +521,15 @@ func (s *ServerService) GetDashboardMetrics() *DashboardMetricsSnapshot {
 	return snap
 }
 
-func (s *ServerService) latestWorkerSample(id int) *workerResourceSample {
+func (s *ServerService) latestWorkerSample(id int) (*workerResourceSample, WorkerCapacity) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h := s.workerHistory[id]
 	if len(h) == 0 {
-		return nil
+		return nil, WorkerCapacity{}
 	}
 	v := h[len(h)-1]
-	return &v
+	return &v, s.workerCapacity[id]
 }
 
 // invertOnlineNodes counts, per node, the clients the live presence map says are online there.
@@ -571,16 +586,29 @@ func (s *ServerService) buildDashboardMetrics(now time.Time) *DashboardMetricsSn
 		}
 	}
 	onlineByNode := invertOnlineNodes(snapshotPanelOnlineNodes())
+	observed, unique := clientCounts(now, nodes)
 	for _, n := range nodes {
 		var net *float64
 		if bps, ok := s.LatestNodeNetBps(n.Id); ok {
 			net = fptr(bps)
 		}
 		r := rates[n.Id]
-		snap.Nodes = append(snap.Nodes, buildNodeMetrics(n, now, s.latestWorkerSample(n.Id), net,
-			inbounds[n.Id], clients[n.Id], onlineByNode[n.Id], r.Up, r.Down, rateOK))
+		last, sizes := s.latestWorkerSample(n.Id)
+		metric := buildNodeMetrics(n, now, last, net,
+			inbounds[n.Id], clients[n.Id], onlineByNode[n.Id], r.Up, r.Down, rateOK)
+		if observedCount, ok := observed[n.Id]; ok {
+			metric.ObservedOnlineClients = &observedCount
+		}
+		if metric.Mem != nil && sizes.MemTotal > 0 {
+			metric.MemUsed, metric.MemTotal = fptr(float64(sizes.MemUsed)), fptr(float64(sizes.MemTotal))
+		}
+		if metric.Disk != nil && sizes.DiskTotal > 0 {
+			metric.DiskUsed, metric.DiskTotal = fptr(float64(sizes.DiskUsed)), fptr(float64(sizes.DiskTotal))
+		}
+		snap.Nodes = append(snap.Nodes, metric)
 	}
 	agg := AggregateNodes(snap.Nodes)
+	agg.UniqueOnlineClients = unique
 	snap.NodesAgg = &agg
 
 	// balancers: DB rows + in-memory live status

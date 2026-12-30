@@ -5,7 +5,7 @@ import { DEFAULT_DASHBOARD_PRESET, GRID_VERSION, GRID_COLS, constraintsForKind, 
 import { MAX_PANELS, classicPanelGrid, classicPanelSet, v271PanelGrid, v271PanelSet, defaultPanelGrid, defaultPanelSet, migrateLayoutToV4, sanitizePanel, sanitizeTile } from './dashboardModel';
 import { parseMine, rowsBundle, templateRows, type MyEntry } from './dashboardCatalog';
 import { parseMyStyles, type MyStyle, type TileStyle } from './dashboardStyle';
-import { parseMyPresets, type MyPreset } from './dashboardPresets';
+import { parseMyPresets, presetById, presetLayoutFor, type MyPreset } from './dashboardPresets';
 export type TileSettings = { width: number; height: number; view: string; title: string; color?:string; min?:number; max?:number; precision?:number; fixedScale?:boolean; /** false hides the tile's own heading in view mode (edit mode always shows the title bar instead). */ showTitle?:boolean; /** Override of the metric's warn / crit levels (colouring of the value). */ warn?:number; crit?:number; /** Appearance (frame, colours, typography, numbers, charts, behaviour). Sparse and optional: absent = the classic look. See dashboardStyle.ts. */ style?:TileStyle };
 /** One tile model: `metric` shows metrics in a look, `widget` is a purpose-built tile (`widget` names it), the rest is free content. `preset` remembers the catalog atom the tile was made from. */
 export type CustomPanel = {id:string;title:string;kind:'metric'|'widget'|'html'|'embed'|'text'|'design';design?:LayoutDoc;metrics:string[];code:string;url:string;text:string;widget?:string;preset?:string};
@@ -25,7 +25,10 @@ export const classicLayout = ():DashboardLayout => {const set=classicPanelSet();
 export const v271Layout = ():DashboardLayout => {const set=v271PanelSet();return {version:1,order:set.panels.map(p=>p.id),tiles:set.tiles,panels:set.panels,gridVersion:GRID_VERSION,grid:v271PanelGrid()}};
 export const defaultLayout = ():DashboardLayout => {const set=defaultPanelSet();return {version:1,order:set.panels.map(p=>p.id),tiles:set.tiles,panels:set.panels,gridVersion:GRID_VERSION,grid:defaultPanelGrid()}};
 /** The layout a preset stands for. */
-export const presetLayout = (preset:DashboardPreset):DashboardLayout => preset==='classic'?classicLayout():preset==='v271'?v271Layout():defaultLayout();
+export const presetLayout = (preset: DashboardPreset): DashboardLayout => {
+  if (preset === "monitor") return presetLayoutFor(presetById("monitor")!);
+  return preset === "classic" ? classicLayout() : preset === "v271" ? v271Layout() : defaultLayout();
+};
 /** Min/max tile size by kind (stat, chart, table...), from the tile's selected view, panel kind and widget. */
 export const layoutConstraints = (layout:Pick<DashboardLayout,'tiles'|'panels'>):ConstraintsOf => (id)=>{const p=layout.panels.find(x=>x.id===id);return constraintsForKind(tileKind(id,layout.tiles[id]?.view,p?.kind,p?.widget))};
 /** `enabled`: the built-in widgets that were switched on in a layout older than v4 (they become ordinary tiles). Default: all. */

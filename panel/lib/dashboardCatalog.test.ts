@@ -38,6 +38,35 @@ describe("tile catalog", () => {
     expect(CATALOG_SETS.map((s) => s.id)).toEqual(expect.arrayContaining(["resources", "network", "database", "uptime", "cores", "backup", "telemt", "nodes", "balancers"]));
   });
 
+  it("offers a complete monitor set and ten standalone widgets, including the three resource charts", () => {
+    const entries = CATALOG_TILES.filter((e) => e.category === "monitor");
+    expect(entries).toHaveLength(10);
+    const group = setBundle(CATALOG_SETS.find((s) => s.id === "monitor")!);
+    expect(group.panels).toHaveLength(7);
+    const details = entries.filter((e) => !group.panels.some((p) => p.widget === e.id));
+    expect(details.map((e) => [e.id, e.w, e.h])).toEqual([
+      ["monitor_cpu", 4, 7], ["monitor_ram", 4, 7], ["monitor_disk", 4, 7],
+    ]);
+    for (const entry of entries) {
+      expect(ATOMS.find((a) => a.id === entry.id)).toMatchObject({ kind: "widget", extra: true });
+      const tile = atomBundle(entry.id)!;
+      expect(tile.panels[0]).toMatchObject({ widget: entry.id, kind: "widget", metrics: [] });
+      expect(parseLayout(JSON.stringify(layoutOf(tile))).panels[0]).toEqual(tile.panels[0]);
+    }
+    const mine = makeMyEntry("my-monitor", "Network", { ...group, grid: group.rects })!;
+    expect(parseMine([mine])[0].bundle.panels).toEqual(group.panels);
+    mine.bundle.panels[0].widget = "monitor_unknown";
+    expect(parseMine([mine])[0].bundle.panels).toHaveLength(6);
+  });
+
+  it.each(["smooth", "smoothArea"])("keeps the %s chart view and the standard chart minimum size", (view) => {
+    const tile = metricBundle("cpu", "CPU", view, "#22c55e", 4, 6);
+    const layout = parseLayout(JSON.stringify(layoutOf(tile)));
+    const id = layout.panels[0].id;
+    expect(layout.tiles[id].view).toBe(view);
+    expect(layoutConstraints(layout)(id)).toEqual(constraintsForKind("chart"));
+  });
+
   it("every tile entry builds a valid panel within its kind's size limits", () => {
     for (const e of CATALOG_TILES) {
       if (!e.atom) continue;

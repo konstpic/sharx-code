@@ -40,6 +40,7 @@ import (
 	"github.com/konstpic/sharx-code/v2/util/dockerupdater"
 	"github.com/konstpic/sharx-code/v2/util/finalmask"
 	"github.com/konstpic/sharx-code/v2/util/netinfo"
+	"github.com/konstpic/sharx-code/v2/util/rollout"
 	corexray "github.com/konstpic/sharx-code/v2/xray"
 )
 
@@ -198,6 +199,7 @@ func (s *Server) Start() error {
 		api.POST("/geofile/rollback/:fileName", s.rollbackGeofile)
 		api.GET("/docker-updater", s.dockerUpdaterStatus)
 		api.POST("/docker-updater/trigger", s.dockerUpdaterTrigger)
+		api.POST("/docker-updater/rollout", s.dockerRollout)
 	}
 
 	s.httpServer = &http.Server{
@@ -710,10 +712,33 @@ func (s *Server) status(c *gin.Context) {
 }
 
 func (s *Server) dockerUpdaterStatus(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"enabled": dockerupdater.Configured()})
+	serveDockerUpdaterStatus(c, rollout.Socket, rollout.Token)
+}
+
+func serveDockerUpdaterStatus(c *gin.Context, socket, token string) {
+	c.JSON(http.StatusOK, gin.H{"enabled": dockerupdater.Configured(), "rolloutManaged": rolloutManaged(socket, token)})
 }
 
 func (s *Server) dockerUpdaterTrigger(c *gin.Context) {
+	serveDockerUpdaterTrigger(c, rollout.Socket, rollout.Token)
+}
+
+func rolloutManaged(socket, token string) bool {
+	// Only the documented guard installation opts out of a sidecar update.
+	// A missing or partially configured Watchtower must still report an error.
+	if config.GetDockerUpdaterURL() != "" || config.GetDockerUpdaterToken() != "" {
+		return false
+	}
+	sock, sockErr := os.Lstat(socket)
+	key, keyErr := os.Lstat(token)
+	return sockErr == nil && sock.Mode()&os.ModeSocket != 0 && keyErr == nil && key.Mode().IsRegular() && key.Size() == 64
+}
+
+func serveDockerUpdaterTrigger(c *gin.Context, socket, token string) {
+	if rolloutManaged(socket, token) {
+		c.JSON(http.StatusConflict, gin.H{"code": dockerupdater.RolloutManagedCode, "error": "worker uses staged updates"})
+		return
+	}
 	ctx := c.Request.Context()
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 2*time.Minute {
 		var cancel context.CancelFunc

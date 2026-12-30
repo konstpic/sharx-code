@@ -716,7 +716,7 @@ func TestFailoverProbeDuration(t *testing.T) {
 	if got := failoverProbeDuration("1m30s", failoverObservatoryTimeout); got != "1m30s" {
 		t.Fatalf("valid duration = %q, want 1m30s", got)
 	}
-	for _, bad := range []string{"", "60", "10", "abc", "60 seconds"} {
+	for _, bad := range []string{"", "60", "10", "abc", "60 seconds", "-10s", "0", "0s"} {
 		if got := failoverProbeDuration(bad, failoverObservatoryInterval); got != failoverObservatoryInterval {
 			t.Fatalf("invalid duration %q -> %q, want default %q", bad, got, failoverObservatoryInterval)
 		}
@@ -768,6 +768,14 @@ func TestFailoverProbeOverridesFromSettings(t *testing.T) {
 	}
 	if ping["destination"] != "https://probe.example.com/204" {
 		t.Fatalf("destination should still be the override, pingConfig = %v", ping)
+	}
+
+	// Older panels allowed arbitrary destination strings.
+	set("subJsonFailoverProbeDestination", "file:///invalid")
+	raw = svc.buildFailoverConfig(inbound, failoverTestClient(), entry, []AddressPort{{Address: "10.0.0.1", Port: 8443}}, baseStream, nil, "DE", nil)
+	ping = decodeFailoverConfig(t, raw).BurstObservatory["pingConfig"].(map[string]any)
+	if ping["destination"] != failoverProbeDestination {
+		t.Fatal("invalid persisted probe destination reached the client")
 	}
 }
 

@@ -268,6 +268,7 @@ func (a *RBACController) me(c *gin.Context) {
 		"roleName":    p.RoleName,
 		"super":       p.Super,
 		"twoFactor":   twoFactorOn(p.UserId),
+		"newYear2027": service.NewYear2027Available(c.Request.Context(), newYearSessionUser(c), time.Now()),
 		"mfaRequired": p.MFARequired,
 		"mfaEnrolled": p.MFAEnrolled,
 		"mfaGated":    p.MFARequired && !p.MFAEnrolled && !session.MFAExempt(c),

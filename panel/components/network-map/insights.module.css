@@ -1,0 +1,178 @@
+.insights {
+  --warn: light-dark(#9e5704, #ffbf5b);
+  --danger: light-dark(#be2e36, #ff9396);
+  --signal: var(--map-down);
+  padding: 0 18px 16px;
+  display: grid;
+  gap: 12px;
+  font-size: 13px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.insights [data-level="1"] {
+  --signal: var(--warn);
+}
+.insights [data-level="2"] {
+  --signal: var(--danger);
+}
+.signal,
+.down {
+  color: var(--signal);
+}
+.up {
+  color: var(--map-up);
+}
+.line,
+.tabs,
+.tabs button,
+.axis,
+.row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tabs {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  gap: 5px;
+}
+.tabs button,
+.insights select,
+.hop {
+  color: var(--fg);
+  font-weight: 500;
+  cursor: pointer;
+  font-size: 12px;
+  min-height: 34px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  max-width: 100%;
+}
+.tabs button[aria-pressed="true"],
+.tabs button:hover,
+button.hop:hover {
+  color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 10%, var(--bg-elevated));
+  border-color: var(--accent);
+}
+.insights select:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.addresses {
+  display: grid;
+  gap: 6px;
+  max-height: 150px;
+  overflow: auto;
+}
+.chip {
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: var(--signal);
+  background: color-mix(in oklab, var(--signal) 9%, transparent);
+  font-size: 12px;
+}
+.axis,
+.row {
+  justify-content: space-between;
+}
+.chart {
+  height: 94px;
+  width: 100%;
+  background: repeating-linear-gradient(
+    to top,
+    var(--border),
+    var(--border) 1px,
+    transparent 1px,
+    transparent 33.333%
+  );
+}
+.chart g:hover rect:first-of-type {
+  fill: color-mix(in oklab, var(--fg) 25%, transparent);
+}
+.scroll {
+  max-height: 340px;
+  overflow: auto;
+}
+.row,
+.resources {
+  padding: 10px 0;
+  gap: 14px;
+}
+.row + .row,
+.resources + .resources {
+  border-top: 1px solid var(--border);
+}
+.row > :first-child {
+  flex: 1 1 240px;
+}
+.row > span {
+  flex: 0 1 120px;
+}
+.hop {
+  display: inline-grid;
+  gap: 2px;
+  place-content: center;
+  overflow-wrap: anywhere;
+}
+span.hop {
+  border: none;
+  cursor: default;
+}
+.old {
+  color: var(--fg-muted);
+  text-decoration: line-through;
+}
+.resources {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(100px, 0.85fr) repeat(3, minmax(0, 1fr));
+  overflow-wrap: anywhere;
+}
+.resource {
+  display: grid;
+  gap: 6px;
+}
+.track {
+  border-radius: 4px;
+  background: var(--border);
+  overflow: hidden;
+  height: 5px;
+}
+.track > div {
+  height: 100%;
+  background: var(--signal);
+  border-radius: inherit;
+}
+@media (max-width: 800px) {
+  .resources {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .resources .hop {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+  .row {
+    gap: 8px;
+  }
+  .row > :first-child {
+    flex-basis: 100%;
+  }
+  .row > span {
+    flex: 1 0 auto;
+  }
+}
+@media (max-width: 480px) {
+  .resources {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tabs button {
+    flex-grow: 1;
+    justify-content: center;
+  }
+}

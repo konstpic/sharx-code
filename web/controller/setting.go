@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -69,6 +70,11 @@ func (a *SettingController) initRouter(g *gin.RouterGroup) {
 		jsonObj(c, gin.H{"multiNodeMode": on}, err)
 	})
 	g.POST("/all", a.getAllSetting)
+	g.GET("/failover-probe", a.getFailoverProbe)
+	g.GET("/history", a.settingHistory)
+	g.GET("/history/:id", a.settingDetail)
+	g.POST("/history/:id/restore", a.restoreSettings)
+	g.POST("/failover-probe", a.updateFailoverProbe)
 	g.POST("/defaultSettings", a.getDefaultSettings)
 	g.POST("/update", a.updateSetting)
 	g.POST("/updateUser", a.updateUser)
@@ -94,6 +100,7 @@ func (a *SettingController) initRouter(g *gin.RouterGroup) {
 	g.GET("/recoveryCodes/status", a.recoveryCodesStatus)
 	g.POST("/ui/get", a.getUIPreference)
 	g.POST("/ui/set", a.setUIPreference)
+	g.POST("/newYear2027", claimNewYear2027)
 	g.POST("/generateSecretPaths", a.generateSecretPaths)
 	g.POST("/saveSecretPaths", a.saveSecretPaths)
 	g.GET("/secretPathsMeta", a.secretPathsMeta)
@@ -104,6 +111,19 @@ func (a *SettingController) initRouter(g *gin.RouterGroup) {
 
 // getAllSetting retrieves all current settings.
 func (a *SettingController) getAllSetting(c *gin.Context) {
+	if c.Query("withRevision") == "1" && can(c, rbac.SettingsRead) {
+		value, version, e := a.settingService.FormWithRevision()
+		c.Header("Cache-Control", "no-store")
+		if e != nil {
+			jsonMsg(c, "", errors.New("settings unavailable"))
+			return
+		}
+		jsonObj(c, struct {
+			*entity.AllSetting
+			Revision int64 `json:"settingsRevision"`
+		}{value, version}, nil)
+		return
+	}
 	allSetting, err := a.settingService.GetAllSetting()
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.getSettings"), err)
@@ -153,12 +173,12 @@ func (a *SettingController) generateSecretPaths(c *gin.Context) {
 	}
 	switch body.Target {
 	case "web":
-		if _, err := a.settingService.GenerateWebPathOnly(); err != nil {
+		if _, err := a.settingService.WithActor(actorOf(c)).GenerateWebPathOnly(); err != nil {
 			jsonMsg(c, I18nWeb(c, "pages.settings.secretPathsGenerateError"), err)
 			return
 		}
 	case "sub":
-		if _, err := a.settingService.GenerateSubPathOnly(); err != nil {
+		if _, err := a.settingService.WithActor(actorOf(c)).GenerateSubPathOnly(); err != nil {
 			jsonMsg(c, I18nWeb(c, "pages.settings.secretPathsGenerateError"), err)
 			return
 		}
@@ -186,7 +206,7 @@ func (a *SettingController) saveSecretPaths(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.settings.secretPathsSaveError"), fmt.Errorf("webBasePath is required"))
 		return
 	}
-	webPath, subPath, err := a.settingService.SaveSecretPaths(body.WebBasePath, body.SubPath)
+	webPath, subPath, err := a.settingService.WithActor(actorOf(c)).SaveSecretPaths(body.WebBasePath, body.SubPath)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "pages.settings.secretPathsSaveError"), err)
 		return
@@ -206,15 +226,29 @@ func (a *SettingController) updateSetting(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifySettings"), err)
 		return
 	}
-	if !can(c, rbac.SettingsSecurity) {
-		// 2FA, the Telegram bot, the panel address and TLS decide who can sign in; changing them is a separate
-		// permission, otherwise settings:update would let a user redirect sign-in to a server they control.
-		if cur, curErr := a.settingService.GetAllSetting(); curErr == nil && securitySettingsDiffer(cur, allSetting) {
-			forbid(c, "Forbidden: missing permission "+rbac.SettingsSecurity+" (security settings were changed)")
+	// Compare with the locked row set so a concurrent administrator's security
+	// changes cannot be overwritten by a stale ordinary settings form.
+	denied := false
+	var expected *int64
+	if value, ok := c.GetQuery("expectedRevision"); ok {
+		v, e := strconv.ParseInt(value, 10, 64)
+		if e != nil || v < 0 {
+			jsonMsg(c, "", errors.New("invalid settings revision"))
 			return
 		}
+		expected = &v
 	}
-	err = a.settingService.UpdateAllSetting(allSetting)
+	err = a.settingService.WithActor(actorOf(c)).UpdateCheckedSettings(allSetting, expected, func(cur *entity.AllSetting) error {
+		if !can(c, rbac.SettingsSecurity) && securitySettingsDiffer(cur, allSetting) {
+			denied = true
+			return fmt.Errorf("security settings changed")
+		}
+		return nil
+	})
+	if denied {
+		forbid(c, "Forbidden: missing permission "+rbac.SettingsSecurity+" (security settings were changed)")
+		return
+	}
 	jsonMsg(c, I18nWeb(c, "pages.settings.toasts.modifySettings"), err)
 }
 
@@ -471,6 +505,22 @@ func (a *SettingController) setUIPreference(c *gin.Context) {
 	if err := c.ShouldBind(form); err != nil {
 		pureJsonMsg(c, http.StatusOK, false, I18nWeb(c, "fail"))
 		return
+	}
+	// Unlike dashboardView, panelTheme changes every account and the login
+	// page. The exemptions for personal preferences do not apply to this key.
+	if form.Key == "panelTheme" {
+		p := currentPrincipal(c)
+		if !p.Can(rbac.SettingsUpdate) {
+			forbid(c, "Forbidden: missing permission "+rbac.SettingsUpdate)
+			return
+		}
+		if !scopeAllows(c, p, http.MethodPost, "/panel/setting/update") {
+			return
+		}
+		if p.MFARequired && !p.MFAEnrolled && !session.MFAExempt(c) {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"success": false, "code": "mfa_enrollment_required", "msg": "Set up a second factor to continue"})
+			return
+		}
 	}
 	userId := 0
 	if user := session.GetLoginUser(c); user != nil {

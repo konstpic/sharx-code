@@ -44,6 +44,12 @@ func TestAssistantThemePreviewAndGuardedApply(t *testing.T) {
 	if got, err := ss.GetUIPreferenceForUser(2, "panelTheme"); err != nil || got != "vision" {
 		t.Fatal("shared preference mismatched", got, err)
 	}
+	if got, err := a.ApplyTheme(ctx, "vision", "mandarin"); err != nil || got != "mandarin" {
+		t.Fatal("cannot switch to Mandarin", got, err)
+	}
+	if got, err := savedPanelTheme(2); err != nil || got != "mandarin" {
+		t.Fatal("Mandarin not persisted across users", got, err)
+	}
 	if err := ss.SetUIPreference("panelTheme", "retired"); err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +71,11 @@ func TestAssistantThemeChangeAfterUnrelatedReadOpensPicker(t *testing.T) {
 	}
 	if r := assistantThemeReply("midnight", "ru", "choose", "Верни тему SharX Web"); r.Theme != "web" {
 		t.Fatal("explicit preset lost", r)
+	}
+	for _, request := range []string{"Поменяй тему на Мандарин", "Change theme to Mandarin"} {
+		if r := assistantThemeReply("web", "ru", "choose", request); r.Theme != "mandarin" {
+			t.Fatal("Mandarin choice lost", request, r)
+		}
 	}
 	for _, selection := range []string{"Midnight", "choose", "preset", "list", "barbie"} {
 		if r := assistantThemeReply("web", "ru", selection, "Поменяй тему на Midnight"); r.Theme != "midnight" {

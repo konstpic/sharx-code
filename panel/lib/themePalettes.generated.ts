@@ -46,6 +46,17 @@ export const THEME_PALETTES: Record<string, ThemePalette> = {
     "accent": "#f59e0b",
     "accent-ambient": "#f472b6"
   },
+  "mandarin": {
+    "bg": "#0c0d0f",
+    "bg-elevated": "#101113",
+    "surface-strong": "#151619",
+    "border": "#2a2b30",
+    "border-strong": "#34353a",
+    "fg": "#f5f5f6",
+    "fg-muted": "#a9a9b3",
+    "accent": "#ff5936",
+    "accent-ambient": "#ffaf58"
+  },
   "boreal": {
     "bg": "#0a1412",
     "bg-elevated": "#122620",

@@ -28,6 +28,7 @@ import { useRbac } from "@/lib/rbac";
 import { edgeRate, graph, route, TTL, type Point } from "./model";
 import { tree, wire, type XY } from "./tree";
 import { useNetwork } from "./useNetwork";
+import { MapInsights } from "./MapInsights";
 import s from "./map.module.css";
 
 const icons = {
@@ -637,6 +638,16 @@ function MapView() {
               )}
             </div>
           </div>
+        )}
+        {data.multi && !clients && (
+          <MapInsights
+            data={data}
+            selected={selected}
+            now={now}
+            paused={paused}
+            refresh={refresh}
+            focus={(id) => show([id])}
+          />
         )}
       </Surface>
     </PageScaffold>

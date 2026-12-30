@@ -278,8 +278,14 @@ func previewAssistantRouting(owner int, multi bool, s *AssistantStep, raw string
 // The projected config row is read again under lock when the operator approves. Only the
 // template value or profile config changes; other sections edited since preview are retained.
 func saveAssistantRoute(ctx context.Context, owner int, s AssistantStep) (routePatch, error) {
+	return saveAssistantRouteAs(ctx, owner, s, Actor{})
+}
+func saveAssistantRouteAs(ctx context.Context, owner int, s AssistantStep, actor Actor) (routePatch, error) {
 	var result routePatch
 	err := database.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := revisionActor(tx, actor, 0); err != nil {
+			return err
+		}
 		locked := tx.Clauses(clause.Locking{Strength: "UPDATE"})
 		var source *gorm.DB
 		var raw, column string

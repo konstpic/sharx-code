@@ -47,8 +47,8 @@ type Manager struct {
 	port int    // current listener port (0 when not running)
 	bind string // listen host prefix, e.g. "" (all interfaces); tests set "127.0.0.1"
 
-	certDir string // autocert.DirCache directory
-	certMgr *autocert.Manager
+	certDir  string // autocert.DirCache directory
+	certMgr  *autocert.Manager
 	srv      *http.Server
 	listener net.Listener
 	routes   map[string]*httputil.ReverseProxy
@@ -111,6 +111,10 @@ func (m *Manager) RunningCount() int {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Apply records routes before the actual bind, which can still fail.
+	if !m.running || m.listener == nil || m.srv == nil {
+		return 0
+	}
 	return len(m.routes)
 }
 
@@ -264,9 +268,11 @@ func (m *Manager) start(port int) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		m.mu.Lock()
-		m.running = false
-		m.srv = nil
-		m.port = 0
+		if m.srv == srv {
+			m.running = false
+			m.srv = nil
+			m.port = 0
+		}
 		m.mu.Unlock()
 		return fmt.Errorf("telemtweb: listen %s: %w", addr, err)
 	}
@@ -280,14 +286,30 @@ func (m *Manager) start(port int) error {
 	m.listener = tlsLn
 	m.mu.Unlock()
 
-	go func() {
-		err := srv.Serve(tlsLn)
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Warningf("telemtweb: server stopped: %v", err)
-		}
-	}()
+	go m.serve(srv, tlsLn)
 	logger.Infof("telemtweb: TLS front listening on %s", addr)
 	return nil
+}
+
+func (m *Manager) serve(srv *http.Server, listener net.Listener) {
+	err := srv.Serve(listener)
+	// Stop detaches the server before draining it. Only an independent
+	// listener failure leaves this goroutine responsible for accepted clients.
+	m.mu.Lock()
+	retired := m.srv == srv
+	if retired {
+		m.running = false
+		m.srv = nil
+		m.listener = nil
+		m.port = 0
+	}
+	m.mu.Unlock()
+	if retired {
+		_ = srv.Close()
+	}
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+		logger.Warningf("telemtweb: server stopped: %v", err)
+	}
 }
 
 func (m *Manager) stopLocked() error {

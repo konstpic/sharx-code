@@ -176,7 +176,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      TELEMT_VERSION: "3.5.17"
+      TELEMT_VERSION: "3.5.18"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5

@@ -159,6 +159,9 @@ func (s *XrayCoreConfigProfileService) AddProfile(profile *model.XrayCoreConfigP
 
 // UpdateProfile updates an existing profile.
 func (s *XrayCoreConfigProfileService) UpdateProfile(profile *model.XrayCoreConfigProfile) (*model.XrayCoreConfigProfile, error) {
+	return s.UpdateProfileAs(profile, Actor{})
+}
+func (s *XrayCoreConfigProfileService) UpdateProfileAs(profile *model.XrayCoreConfigProfile, actor Actor) (*model.XrayCoreConfigProfile, error) {
 	// Validate JSON config if provided
 	if profile.ConfigJson != "" {
 		if err := s.validateConfigJson(profile.ConfigJson); err != nil {
@@ -166,23 +169,27 @@ func (s *XrayCoreConfigProfileService) UpdateProfile(profile *model.XrayCoreConf
 		}
 	}
 
-	db := database.GetDB()
-
-	// If this is set as default, unset other default profiles for this user
-	if profile.IsDefault {
-		err := db.Model(&model.XrayCoreConfigProfile{}).
-			Where("user_id = ? AND is_default = ? AND id != ?", profile.UserId, true, profile.Id).
-			Update("is_default", false).Error
-		if err != nil {
-			return nil, err
+	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := revisionActor(tx, actor, 0); err != nil {
+			return err
 		}
-	}
-
-	err := db.Model(&model.XrayCoreConfigProfile{}).Where("id = ?", profile.Id).Updates(profile).Error
+		if profile.IsDefault {
+			if err := tx.Model(&model.XrayCoreConfigProfile{}).Where("user_id=? AND is_default AND id<>?", profile.UserId, profile.Id).Update("is_default", false).Error; err != nil {
+				return err
+			}
+		}
+		result := tx.Model(&model.XrayCoreConfigProfile{}).Where("id=? AND user_id=?", profile.Id, profile.UserId).Updates(profile)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-
 	// Reload to get updated data
 	return s.GetProfile(profile.Id)
 }
@@ -275,6 +282,9 @@ func (s *XrayCoreConfigProfileService) ResetToDefault(id int) (*model.XrayCoreCo
 		return nil, err
 	}
 
+	return s.ResetToDefaultAs(id, profile.UserId, Actor{})
+}
+func (s *XrayCoreConfigProfileService) ResetToDefaultAs(id, owner int, actor Actor) (*model.XrayCoreConfigProfile, error) {
 	settingService := SettingService{}
 	templateConfig, err := settingService.GetXrayConfigTemplate()
 	if err != nil {
@@ -286,8 +296,7 @@ func (s *XrayCoreConfigProfileService) ResetToDefault(id int) (*model.XrayCoreCo
 		return nil, common.NewErrorf("invalid Xray template config: %v", err)
 	}
 
-	profile.ConfigJson = templateConfig
-	return s.UpdateProfile(profile)
+	return s.UpdateProfileAs(&model.XrayCoreConfigProfile{Id: id, UserId: owner, ConfigJson: templateConfig}, actor)
 }
 
 // validateConfigJson validates that the JSON string is a valid Xray configuration.

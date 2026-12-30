@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { verifyRegisteredNode } from "@/lib/nodeRegistration";
 import { getJson, postJson } from "@/lib/api";
 import { copyTextToClipboard } from "@/lib/copyToClipboard";
 import {
@@ -234,6 +235,7 @@ export function NodesPage() {
   const canUpdate = useCan("nodes:update");
   const canDelete = useCan("nodes:delete");
   const canOperate = useCan("nodes:operate");
+  const canDiagnose = useCan("nodes:diagnose");
   const canLogs = useCan("logs:read");
   const toast = useToast();
   const ws = usePanelWebSocket();
@@ -265,9 +267,6 @@ export function NodesPage() {
     "create",
   );
   const [registerError, setRegisterError] = useState<string | null>(null);
-  const [registerFailKind, setRegisterFailKind] = useState<
-    "add" | "check" | null
-  >(null);
   const [pendingReg, setPendingReg] = useState<PendingRegistration | null>(
     null,
   );
@@ -477,7 +476,6 @@ export function NodesPage() {
     setIsRegistering(false);
     setRegisterPhase("create");
     setRegisterError(null);
-    setRegisterFailKind(null);
     setPendingReg(null);
     setForm({
       nameFlag: "",
@@ -632,16 +630,9 @@ export function NodesPage() {
       }
       setRegisterPhase("verify");
       await wait(REGISTER_HANDSHAKE_PREVIEW_MS);
-      const checkR = await postJson<unknown>(
-        panel(`node/check/${stash.nodeId}`),
-        {},
-        true,
-      );
+      const checkR = await verifyRegisteredNode(stash.nodeId, wait);
       if (!checkR.success) {
-        setRegisterFailKind("check");
-        setRegisterError(
-          (checkR as { msg?: string }).msg || t("pages.nodes.checkError"),
-        );
+        setRegisterError(checkR.msg || t("pages.nodes.checkError"));
         return;
       }
 
@@ -678,15 +669,13 @@ export function NodesPage() {
       if (checkOnly && !pendingReg) return;
       setIsRegistering(true);
       setRegisterError(null);
-      setRegisterFailKind(null);
       setRegisterPhase("create");
 
       try {
         let stash: PendingRegistration;
-        if (!checkOnly) {
+        if (!pendingReg) {
           const pack = getAddBody();
           if (!pack) {
-            setRegisterFailKind("add");
             setRegisterError(t("pages.nodes.addError"));
             return;
           }
@@ -696,7 +685,6 @@ export function NodesPage() {
             true,
           );
           if (!r.success || !r.obj) {
-            setRegisterFailKind("add");
             setRegisterError(
               (r as { msg?: string }).msg || t("pages.nodes.addError"),
             );
@@ -709,14 +697,12 @@ export function NodesPage() {
           };
           setPendingReg(stash);
         } else {
-          if (!pendingReg) return;
-          stash = { ...pendingReg };
+          stash = pendingReg;
         }
 
         await verifyAndFinishRegistration(stash);
       } catch {
         setRegisterError(t("pages.nodes.addError"));
-        setRegisterFailKind(checkOnly ? "check" : "add");
       } finally {
         setIsRegistering(false);
       }
@@ -778,7 +764,6 @@ export function NodesPage() {
   const runAutoInstallFlow = useCallback(async () => {
     setIsRegistering(true);
     setRegisterError(null);
-    setRegisterFailKind(null);
     setSshTaskError(null);
 
     try {
@@ -836,13 +821,11 @@ export function NodesPage() {
 
       const pack = getAddBody();
       if (!pack) {
-        setRegisterFailKind("add");
         setRegisterError(t("pages.nodes.addError"));
         return;
       }
       const r = await postJson<NodeRow & { secretKey?: string }>(panel("node/add"), pack.body, true);
       if (!r.success || !r.obj) {
-        setRegisterFailKind("add");
         setRegisterError((r as { msg?: string }).msg || t("pages.nodes.addError"));
         return;
       }
@@ -918,7 +901,6 @@ export function NodesPage() {
     }
     setAddWizardStep(2);
     setRegisterError(null);
-    setRegisterFailKind(null);
     if (installMode === "auto") {
       // Automatic mode needs SSH credentials first, entered on step 2 — the admin triggers
       // the actual install explicitly there instead of it starting immediately.
@@ -937,8 +919,8 @@ export function NodesPage() {
 
   const retryRegister = useCallback(() => {
     if (isRegistering) return;
-    void runRegisterRef.current(registerFailKind === "check");
-  }, [isRegistering, registerFailKind]);
+    void runRegisterRef.current(Boolean(pendingReg));
+  }, [isRegistering, pendingReg]);
 
   const clearDraftFromFormEdit = useCallback(() => {
     setPendingReg(null);
@@ -955,7 +937,6 @@ export function NodesPage() {
         setPendingReg(null);
         setCreatedSecretKey(null);
         setRegisterError(null);
-        setRegisterFailKind(null);
         void load();
       } else {
         toast.error(
@@ -1234,7 +1215,7 @@ export function NodesPage() {
   );
 
   const runIPCheck = async () => {
-    if (editId == null) return;
+    if (!canDiagnose || editId == null) return;
     const seq = ++ipCheckSeq.current;
     setIpChecking(true);
     try {
@@ -2399,6 +2380,16 @@ export function NodesPage() {
                       : t("pages.nodes.sshInstallRunning", { defaultValue: "Installing on the target server…" })}
                 </p>
                 <NodeSSHProvisionSteps steps={sshSteps} />
+                {sshTaskStatus === "success" && registerError && !isRegistering ? (
+                  <>
+                    <p className="text-center text-sm text-[var(--danger)]">
+                      {t("pages.nodes.registerFail")}: {registerError}
+                    </p>
+                    <Button type="button" variant="primary" onClick={retryRegister}>
+                      {t("pages.nodes.retry")}
+                    </Button>
+                  </>
+                ) : null}
                 {sshTaskStatus === "error" ? (
                   <>
                     {sshTaskError ? (
@@ -2496,7 +2487,6 @@ export function NodesPage() {
                     onClick={() => {
                       setAddWizardStep(2);
                       setRegisterError(null);
-                      setRegisterFailKind(null);
                       setTimeout(
                         () => void runRegisterRef.current(true),
                         0,
@@ -2950,7 +2940,7 @@ export function NodesPage() {
               <span className="flex items-center gap-1 font-medium text-[var(--fg)]">
                 {t("pages.nodes.ipReachability", { defaultValue: "IPv4 / IPv6 reachability" })}
               </span>
-              <Button
+              {canDiagnose ? <Button
                 variant="secondary"
                 type="button"
                 disabled={addressDirty || editId == null}
@@ -2958,8 +2948,9 @@ export function NodesPage() {
                 onClick={() => void runIPCheck()}
               >
                 {t("pages.nodes.checkIp", { defaultValue: "Check IPv4/IPv6" })}
-              </Button>
+              </Button> : null}
             </div>
+            {ipCheck?.at ? <time className="text-[var(--fg-muted)]">{new Date(ipCheck.at * 1000).toLocaleString()}</time> : null}
             {addressDirty ? (
               <p className="mt-1 text-[var(--fg-subtle)]">
                 {t("pages.nodes.ipCheckSaveFirst", {

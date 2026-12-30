@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -21,6 +23,7 @@ import (
 	"github.com/konstpic/sharx-code/v2/xray"
 
 	"github.com/mymmrac/telego"
+	"github.com/mymmrac/telego/telegoapi"
 	th "github.com/mymmrac/telego/telegohandler"
 	tu "github.com/mymmrac/telego/telegoutil"
 	"github.com/valyala/fasthttp"
@@ -354,8 +357,18 @@ func (t *Tgbot) OnReceive() {
 	ctx, cancel := context.WithCancel(context.Background())
 	botCancel = cancel
 	isRunning = true
-	botWG.Add(1)
+	botWG.Add(2)
 	tgBotMutex.Unlock()
+
+	go func() {
+		defer botWG.Done()
+		err := t.runNewYear2027(ctx, time.Now, func(sendCtx context.Context, id int64, text string) {
+			t.sendMsgToTgbot(sendCtx, id, text)
+		})
+		if err != nil && ctx.Err() == nil {
+			logger.Warning("Telegram greeting unavailable")
+		}
+	}()
 
 	updates, _ := bot.UpdatesViaLongPolling(ctx, &params)
 	go func() {
@@ -414,11 +427,18 @@ func (t *Tgbot) handleCommandMessage(message *telego.Message, notice, noticeNoUn
 
 // SendMsgToTgbot sends a message to a Telegram chat.
 func (t *Tgbot) SendMsgToTgbot(chatId int64, msg string, replyMarkup ...telego.ReplyMarkup) {
-	if !isRunning {
+	t.sendMsgToTgbot(context.Background(), chatId, msg, replyMarkup...)
+}
+
+func (t *Tgbot) sendMsgToTgbot(ctx context.Context, chatId int64, msg string, replyMarkup ...telego.ReplyMarkup) {
+	tgBotMutex.Lock()
+	if !isRunning || bot == nil {
+		tgBotMutex.Unlock()
 		return
 	}
-
+	sender := bot
 	msg = renderAnimatedEmojiHTML(msg)
+	tgBotMutex.Unlock()
 
 	if msg == "" {
 		logger.Info("[tgbot] message is empty!")
@@ -454,13 +474,40 @@ func (t *Tgbot) SendMsgToTgbot(chatId int64, msg string, replyMarkup ...telego.R
 		if len(replyMarkup) > 0 && n == len(allMessages)-1 {
 			params.ReplyMarkup = replyMarkup[0]
 		}
-		_, err := bot.SendMessage(context.Background(), &params)
-		if err != nil {
-			logger.Warning("Error sending telegram message :", err)
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := sender.SendMessage(ctx, &params); err != nil {
+			// Telegram request errors may contain the token-bearing URL.
+			logger.Warningf("Telegram message delivery failed (%s)", telegramFailureReason(err))
 		}
 		if n < len(allMessages)-1 {
 			time.Sleep(100 * time.Millisecond)
 		}
+	}
+}
+
+// Do not log request URLs, response text or chat identifiers.
+func telegramFailureReason(err error) string {
+	var apiErr *telegoapi.Error
+	var netErr net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, fasthttp.ErrTimeout):
+		return "timeout"
+	case errors.As(err, &apiErr) && apiErr != nil:
+		if code := apiErr.ErrorCode; code >= 400 && code <= 599 {
+			return fmt.Sprintf("API %d", code)
+		}
+		return "API"
+	case errors.As(err, &netErr):
+		if netErr.Timeout() {
+			return "timeout"
+		}
+		return "network"
+	default:
+		return "unknown"
 	}
 }
 

@@ -11,6 +11,7 @@ import { panel } from "@/lib/paths";
 import { useCan } from "@/lib/rbac";
 import { applyOrder, useReorderDnd } from "@/lib/useReorderDnd";
 import { BalancerSSHInstall } from "@/components/balancers/BalancerSSHInstall";
+import { FailoverProbeEditor } from "@/components/balancers/FailoverProbeEditor";
 import { BalancerTraffic } from "@/components/balancers/BalancerTraffic";
 import { EntityLogsModal } from "@/components/EntityLogsModal";
 import { PageScaffold, PageHeader, SectionHelpModal, Surface } from "@/components/panel";
@@ -65,6 +66,7 @@ type Pool = {
   subEnabled: boolean;
   subMode: SubMode;
   backendIpVersion?: string;
+  frontendIpVersion?: string;
   autoMembers: boolean;
   enable: boolean;
   inboundRemark?: string;
@@ -99,7 +101,7 @@ function DiagLine({ d }: { d: LiveDiag }) {
   );
 }
 
-type LivePool = { id: number; port: number; proto: string; listening: boolean | null; members: LiveMember[] };
+type LivePool = { id: number; port: number; proto: string; listening: boolean | null; listeningIpv6?: boolean; members: LiveMember[] };
 
 type Balancer = {
   id: number;
@@ -124,6 +126,7 @@ type Balancer = {
   pools?: Pool[];
   live?: {
     running: boolean;
+    dualStackSupported?: boolean;
     hash: string;
     lastError: string;
     pools?: LivePool[];
@@ -255,7 +258,7 @@ function FamilyBadge({ label, ok }: { label: string; ok?: boolean }) {
 
 export function BalancersPage() {
   const { t } = useTranslation();
-  const canRead = useCan("balancers:read");
+  const canDiagnose = useCan("balancers:diagnose");
   const canCreate = useCan("balancers:create");
   const canUpdate = useCan("balancers:update");
   const canDelete = useCan("balancers:delete");
@@ -399,7 +402,7 @@ export function BalancersPage() {
     await load(true);
   };
 
-  // Diagnostic check from the card (operate permission, same as refresh/apply): probes
+  // Diagnostic check from the card (balancers:diagnose): probes
   // the saved agent API address over IPv4/IPv6; the result is stored on the balancer
   // (ip_check) and shown as badges next to the address.
   const runCardIPCheck = async (b: Balancer) => {
@@ -472,6 +475,7 @@ export function BalancersPage() {
                 {t("pages.balancers.add", { defaultValue: "Add balancer" })}
               </Button>
             ) : null}
+            <FailoverProbeEditor />
             <SectionHelpModal
               scene="balancers"
               titleKey="pages.balancers.helpTitle"
@@ -587,7 +591,7 @@ export function BalancersPage() {
                           <Send size={16} />
                         </IconButton>
                       ) : null}
-                      {canRead ? (
+                      {canDiagnose ? (
                         <IconButton label={t("pages.balancers.checkIp", { defaultValue: "Check IPv4/IPv6" })} disabled={busy} onClick={() => void runCardIPCheck(b)}>
                           <Radar size={16} />
                         </IconButton>
@@ -646,6 +650,9 @@ export function BalancersPage() {
                                 :{port}
                                 {p.listenPort && p.listenPort !== p.inboundPort ? ` → :${p.inboundPort}` : ""}
                               </span>
+                              {p.frontendIpVersion === "dual" ? (
+                                <PillTag tone={live?.listeningIpv6 === false ? "rose" : undefined}>IPv4 + IPv6</PillTag>
+                              ) : null}
                               {live?.listening === false ? (
                                 <PillTag tone="rose">{t("pages.balancers.notListening", { defaultValue: "Port is not listening" })}</PillTag>
                               ) : null}
@@ -813,23 +820,25 @@ export function BalancersPage() {
                 </SelectNative>
               </label>
             </div>
-            {editing.id ? (
+            {editing.id && (canDiagnose || balIPCheck || editing.live?.interfaces) ? (
               <div className="rounded-lg border border-[var(--border)] px-3 py-2.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium text-[var(--fg)]">
                     {t("pages.balancers.ipReachability", { defaultValue: "IPv4 / IPv6 reachability" })}
                   </span>
-                  <Button
-                    variant="secondary"
-                    type="button"
-                    disabled={balAddressDirty}
-                    loading={balIPChecking}
-                    onClick={() => void runBalancerIPCheck()}
-                  >
-                    {t("pages.balancers.checkIp", { defaultValue: "Check IPv4/IPv6" })}
-                  </Button>
+                  {canDiagnose ? (
+                    <Button
+                      variant="secondary"
+                      type="button"
+                      disabled={balAddressDirty}
+                      loading={balIPChecking}
+                      onClick={() => void runBalancerIPCheck()}
+                    >
+                      {t("pages.balancers.checkIp", { defaultValue: "Check IPv4/IPv6" })}
+                    </Button>
+                  ) : null}
                 </div>
-                {balAddressDirty ? (
+                {canDiagnose && balAddressDirty ? (
                   <p className="mt-1 text-[var(--fg-subtle)]">
                     {t("pages.balancers.ipCheckSaveFirst", {
                       defaultValue: "Save the address changes first — the check probes the saved agent address.",
@@ -1049,7 +1058,8 @@ function PoolModal({
   onClose: () => void;
   onSaved: () => void | Promise<void>;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const ru = i18n.language?.toLowerCase().startsWith("ru");
   const toast = useToast();
   const isNew = !pool.id;
   const [inboundId, setInboundId] = useState<number>(pool.inboundId ?? 0);
@@ -1061,6 +1071,7 @@ function PoolModal({
   const [enable, setEnable] = useState(pool.enable ?? true);
   const [subEnabled, setSubEnabled] = useState(pool.subEnabled ?? true);
   const [subMode, setSubMode] = useState<SubMode>((pool.subMode as SubMode) ?? "prepend");
+  const [frontendIpVersion, setFrontendIpVersion] = useState(pool.frontendIpVersion || "ipv4");
   const [backendIpVersion, setBackendIpVersion] = useState<string>(pool.backendIpVersion ?? "auto");
   const [autoMembers, setAutoMembers] = useState(pool.autoMembers ?? true);
   const [members, setMembers] = useState<Member[]>(pool.members ?? []);
@@ -1126,6 +1137,7 @@ function PoolModal({
         subEnabled,
         subMode: effectiveSubMode,
         backendIpVersion,
+        frontendIpVersion,
         autoMembers,
         members: members.map((m) => ({
           nodeId: m.nodeId,
@@ -1263,6 +1275,25 @@ function PoolModal({
               <option value="ipv4">{t("pages.balancers.backendIpIpv4", { defaultValue: "IPv4" })}</option>
               <option value="ipv6">{t("pages.balancers.backendIpIpv6", { defaultValue: "IPv6" })}</option>
             </SelectNative>
+          </label>
+
+          <label className="block text-sm">
+            <span className="mb-1.5 block text-xs font-medium text-[var(--fg-muted)]">
+              {ru ? "Приём клиентов" : "Client listener"}
+            </span>
+            <SelectNative value={frontendIpVersion} onChange={(e) => setFrontendIpVersion(e.target.value)}>
+              <option value="ipv4">IPv4</option>
+              <option value="dual" disabled={!balancer.live?.dualStackSupported && pool.frontendIpVersion !== "dual"}>IPv4 + IPv6</option>
+            </SelectNative>
+            {!balancer.live?.dualStackSupported ? (
+              <span className="mt-1.5 block text-xs text-[var(--fg-muted)]">
+                {ru ? "Для IPv6 обновите агент до 2.18.0 или новее и обновите статус." : "For IPv6, update the agent to 2.18.0 or later and refresh its status."}
+              </span>
+            ) : frontendIpVersion === "dual" ? (
+              <span className="mt-1.5 block text-xs text-[var(--fg-muted)]">
+                {ru ? "Проверьте доступность порта по IPv6 и запись AAAA домена балансировщика." : "Check the IPv6 firewall rule and the balancer domain’s AAAA record."}
+              </span>
+            ) : null}
           </label>
         </div>
 

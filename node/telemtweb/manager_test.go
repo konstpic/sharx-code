@@ -1,6 +1,8 @@
 package telemtweb
 
 import (
+	"bufio"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -215,5 +217,100 @@ func TestManager_LoadAndApplyCache_NoCacheFileIsNoOp(t *testing.T) {
 	}
 	if m.RunningCount() != 0 {
 		t.Fatalf("expected no routes, got %d", m.RunningCount())
+	}
+}
+
+func TestRunningCountRequiresBoundListener(t *testing.T) {
+	m := newTestManager(t)
+	defer m.Stop()
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	routes := []Vhost{{Domain: "test.example.com", Backend: "127.0.0.1:8080", FrontPort: occupied.Addr().(*net.TCPAddr).Port}}
+	if err := m.Apply(routes); err == nil {
+		t.Fatal("expected port conflict")
+	}
+	if len(m.Domains()) != 1 || m.RunningCount() != 0 {
+		t.Fatal("counted stored route despite bind failure")
+	}
+	if err := occupied.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Apply(routes); err != nil {
+		t.Fatal(err)
+	}
+	if m.RunningCount() != 1 {
+		t.Fatal("missing active route")
+	}
+	m.mu.Lock()
+	listener := m.listener
+	m.mu.Unlock()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for m.RunningCount() != 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if m.RunningCount() != 0 {
+		t.Fatal("unexpected listener exit did not clear route health")
+	}
+	if err := m.Apply(routes); err != nil {
+		t.Fatal(err)
+	}
+	if m.RunningCount() != 1 {
+		t.Fatal("listener could not be restored")
+	}
+}
+
+func TestListenerFailureClosesAcceptedConnections(t *testing.T) {
+	m := newTestManager(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	defer srv.Close()
+	m.running, m.listener, m.srv = true, ln, srv
+	done := make(chan struct{})
+	go func() {
+		m.serve(srv, ln)
+		close(done)
+	}()
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(conn)
+	res, err := http.ReadResponse(reader, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.Close || res.StatusCode != http.StatusNoContent {
+		t.Fatal("expected a keep-alive response")
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("listener did not stop")
+	}
+	if _, err := reader.ReadByte(); err != io.EOF {
+		t.Fatalf("retired server left a keep-alive connection open: %v", err)
 	}
 }

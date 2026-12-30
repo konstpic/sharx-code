@@ -12,6 +12,10 @@ import (
 	"github.com/konstpic/sharx-code/v2/config"
 )
 
+// RolloutManagedCode accompanies HTTP 409 when a worker intentionally uses
+// the local rollout guard in place of Watchtower.
+const RolloutManagedCode = "SHARX_ROLLOUT_MANAGED"
+
 // Configured reports whether URL and token are set (non-empty).
 func Configured() bool {
 	return config.GetDockerUpdaterURL() != "" && config.GetDockerUpdaterToken() != ""

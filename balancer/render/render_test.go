@@ -108,3 +108,27 @@ func TestNginxTCPKeepsAlgorithm(t *testing.T) {
 		t.Errorf("TCP pool must keep its algorithm and not use reuseport:\n%s", out)
 	}
 }
+
+func TestDualStackListenersOptIn(t *testing.T) {
+	for _, tc := range []struct{ engine, proto, v4, v6 string }{
+		{spec.EngineHAProxy, spec.ProtoTCP, "bind :443", "bind [::]:443 v6only"},
+		{spec.EngineNginx, spec.ProtoTCP, "listen 443 so_keepalive=60s:15s:4;", "listen [::]:443 so_keepalive=60s:15s:4 ipv6only=on;"},
+		{spec.EngineNginx, spec.ProtoUDP, "listen 443 udp reuseport;", "listen [::]:443 udp reuseport ipv6only=on;"},
+	} {
+		t.Run(tc.engine+"-"+tc.proto, func(t *testing.T) {
+			s := sample(tc.engine)
+			s.Pools[0].Proto = tc.proto
+			old := s.Hash()
+			if out, err := Render(s); err != nil || !strings.Contains(out, tc.v4) || strings.Contains(out, "[::]") {
+				t.Fatalf("unexpected default listeners %v: %s", err, out)
+			}
+			s.Pools[0].DualStack = true
+			if s.Hash() == old {
+				t.Fatal("enabling dual stack must invalidate the applied config")
+			}
+			if out, err := Render(s); err != nil || !strings.Contains(out, tc.v4) || !strings.Contains(out, tc.v6) {
+				t.Fatalf("missing dual listeners %v: %s", err, out)
+			}
+		})
+	}
+}

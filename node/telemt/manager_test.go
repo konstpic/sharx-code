@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -169,5 +170,64 @@ func TestStopProcBlocksUntilProcessExited(t *testing.T) {
 	}
 	if el := time.Since(start); el < 140*time.Millisecond {
 		t.Fatalf("stopProc returned after %v, before the process exited", el)
+	}
+}
+
+func TestLiveCountDuringTelemtRestart(t *testing.T) {
+	bin, dir := fakeTelemt(t, 1)
+	t.Setenv("TELEMT_BIN", bin)
+	paused, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	prev := restartDelay
+	pause := sync.OnceFunc(func() {
+		close(paused)
+		<-resume
+	})
+	restartDelay = func(int) time.Duration {
+		pause()
+		return 0
+	}
+	defer func() { restartDelay = prev }()
+	m := NewManager()
+	m.SetWorkRoot(t.TempDir())
+	defer m.Stop()
+	defer release()
+	if err := m.Apply([]Payload{{Tag: "a", Toml: "# supervised"}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("wrapper did not enter backoff")
+	}
+	if m.RunningCount() != 1 || m.LiveCount() != 0 {
+		t.Fatal("waiting supervisor reported a live process")
+	}
+	release()
+	waitFor(t, "replacement process", func() bool {
+		_, err := os.Stat(filepath.Join(dir, "pid"))
+		return err == nil && m.LiveCount() == 1
+	})
+}
+
+func TestLiveCountAfterTelemtGivesUp(t *testing.T) {
+	bin, _ := fakeTelemt(t, maxQuickRestarts+1)
+	t.Setenv("TELEMT_BIN", bin)
+	prev := restartDelay
+	restartDelay = func(int) time.Duration { return time.Millisecond }
+	defer func() { restartDelay = prev }()
+	m := NewManager()
+	m.SetWorkRoot(t.TempDir())
+	defer m.Stop()
+	if err := m.Apply([]Payload{{Tag: "a", Toml: "# always fails"}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-m.running["a"].done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("supervisor did not finish")
+	}
+	if m.RunningCount() != 1 || m.LiveCount() != 0 {
+		t.Fatal("exited child counted as healthy")
 	}
 }

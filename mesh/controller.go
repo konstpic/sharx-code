@@ -139,6 +139,8 @@ type Controller struct {
 	ipTS          map[string]int64
 	quorum        map[string]any
 	events        []Event
+	routeChanges  []RouteChange
+	routePending  bool
 	balancerError string
 	cycles        int
 	lastCycle     int64
@@ -219,6 +221,8 @@ func NewController(ctx context.Context, dir string, bridge Bridge) (*Controller,
 			return fail(fmt.Errorf("cannot read mesh state %s", v.path))
 		}
 	}
+	// Observability data must not prevent the controller from starting.
+	c.loadRouteChanges()
 	var seeds struct {
 		Members []Member `json:"members"`
 	}
@@ -465,6 +469,7 @@ func (c *Controller) publish() {
 		return top[i].(map[string]any)["name"].(string) < top[j].(map[string]any)["name"].(string)
 	})
 	view := map[string]any{"snapshot_at": time.Now().Unix(), "settings": c.settings, "implementation": "go", "enrolled": inventory, "inventory": inventory, "quorum": quorum, "etcd_mtls": true, "topology": map[string]any{"nodes": top}, "overlay": map[string]any{"nodes": c.seed(), "obs": obs, "route": routes, "etcd_up": c.storeHealthy()}, "relay_modes": modes, "relays": relay, "relay_mtu": relayMTU, "auto_relay": c.flags.AutoRelay, "auto_balancer": c.flags.AutoBalancer, "auto_ip_update": c.flags.AutoIP, "pinned_disabled": c.flags.Pinned, "exits": exits, "events": c.events, "cycles": c.cycles, "last_cycle": c.lastCycle, "probe_matrix": c.matrix, "probe_targets": c.targetView(), "balancer_error": c.balancerError, "bootstrap_pending": bootstrapErr == nil, "etcd_operation": c.operation}
+	view["route_changes"] = c.routeChanges
 	b, _ := json.Marshal(view)
 	c.view.Store(b)
 }

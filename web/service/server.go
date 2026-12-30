@@ -87,6 +87,7 @@ type Status struct {
 		ErrorMsg string       `json:"errorMsg"`
 		Version  string       `json:"version"`
 	} `json:"telemt"`
+	AmneziaWGCount int `json:"amneziawgCount"`
 	// PanelVersion is the SharX panel release (embedded at build from config/version).
 	PanelVersion string `json:"panelVersion"`
 	// PanelUptime is seconds since the panel process started (not local Xray).
@@ -168,6 +169,8 @@ type ServerService struct {
 	memHistory         []MemSample
 	diskHistory        []MemSample
 	workerHistory      map[int][]workerResourceSample
+	workerCapacity     map[int]WorkerCapacity
+	monitor            monitorStore
 	workerNames        map[int]string
 	geofileTaskMu      sync.Mutex
 	geofileTasks       map[string]*GeofileDownloadTask
@@ -271,6 +274,9 @@ type MemSample struct {
 	T   int64   `json:"t"`
 	Mem float64 `json:"mem"`
 }
+
+// WorkerCapacity stores the latest byte totals only. Missing totals stay unknown.
+type WorkerCapacity struct{ MemUsed, MemTotal, DiskUsed, DiskTotal uint64 }
 
 type workerResourceSample struct {
 	T    int64
@@ -435,13 +441,15 @@ func aggregateWorkerResourceField(hist []workerResourceSample, bucketSeconds, ma
 			flush(curBucket)
 			curBucket = b
 		}
+		val := p.Mem
 		switch field {
 		case "cpu":
-			acc = append(acc, p.Cpu)
+			val = p.Cpu
 		case "disk":
-			acc = append(acc, p.Disk)
-		default:
-			acc = append(acc, p.Mem)
+			val = p.Disk
+		}
+		if val >= 0 {
+			acc = append(acc, val)
 		}
 	}
 	flush(curBucket)
@@ -515,7 +523,7 @@ func (s *ServerService) LatestNodeNetBps(nodeID int) (bps float64, ok bool) {
 }
 
 // AppendWorkerResourceSample records one host resource sample from a worker (panel-polled).
-func (s *ServerService) AppendWorkerResourceSample(nodeID int, name string, t time.Time, cpu, memPct, diskPct float64) {
+func (s *ServerService) AppendWorkerResourceSample(nodeID int, name string, t time.Time, cpu, memPct, diskPct float64, sizes ...WorkerCapacity) {
 	const capacity = 9000
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -530,6 +538,18 @@ func (s *ServerService) AppendWorkerResourceSample(nodeID int, name string, t ti
 	}
 	p := workerResourceSample{T: t.Unix(), Cpu: cpu, Mem: memPct, Disk: diskPct}
 	h := s.workerHistory[nodeID]
+	// Slow requests can finish after a later poll.
+	if len(h) > 0 && h[len(h)-1].T > p.T {
+		return
+	}
+	if len(sizes) > 0 {
+		if s.workerCapacity == nil {
+			s.workerCapacity = make(map[int]WorkerCapacity)
+		}
+		s.workerCapacity[nodeID] = sizes[0]
+	} else {
+		delete(s.workerCapacity, nodeID)
+	}
 	if n := len(h); n > 0 && h[n-1].T == p.T {
 		h[n-1] = p
 	} else {
@@ -829,6 +849,7 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 		status.Telemt.Count = 0
 		status.Telemt.Version = ""
 	} else {
+		status.AmneziaWGCount = getPanelAmneziaWg().RunningCount()
 		tc := LocalTelemtSidecarCount()
 		status.Telemt.Count = tc
 		if tc > 0 {

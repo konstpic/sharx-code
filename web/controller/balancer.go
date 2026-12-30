@@ -32,7 +32,7 @@ func NewBalancerController(g *gin.RouterGroup, nodes *service.NodeService) *Bala
 	g.POST("/pool/del/:id", a.delPool)
 	g.POST("/apply/:id", a.apply)
 	g.POST("/refresh/:id", a.refresh)
-	g.POST("/check-ip/:id", a.checkIP)
+	g.POST("/check-ip/:id", diagnosticLimit("balancer-ip"), a.checkIP)
 	g.GET("/metrics/:id", a.metrics)
 	g.POST("/log-level/:id", a.setLogLevel)
 	g.POST("/ssh-install/:id", a.sshInstall)

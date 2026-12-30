@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/konstpic/sharx-code/v2/logger"
@@ -88,6 +90,9 @@ func (m *Manager) LoadAndApplyCache() error {
 var ErrExpirationUpdate = errors.New("telemt expiration update failed")
 
 type procState struct {
+	// The supervisor replaces this independently of Manager.mu. Stop waits
+	// for the supervisor while holding that mutex.
+	child  atomic.Pointer[os.Process]
 	cancel context.CancelFunc
 	hash   string
 	config string
@@ -171,13 +176,14 @@ func stopProc(tag string, st *procState) {
 // superviseProc runs the process until ctx is cancelled. An unexpected exit (for instance a
 // port that was not yet free right after a config change) is retried with a growing delay, so an
 // instance is never left dead until the next config push.
-func superviseProc(ctx context.Context, tag, bin, cfgPath, dir string, first *exec.Cmd, firstFinish func(), done chan struct{}) {
-	defer close(done)
+func superviseProc(ctx context.Context, tag, bin, cfgPath, dir string, first *exec.Cmd, firstFinish func(), st *procState) {
+	defer close(st.done)
 	cmd, finish := first, firstFinish
 	fails := 0
 	for {
 		started := time.Now()
 		err := cmd.Wait()
+		st.child.Store(nil)
 		if finish != nil {
 			finish() // flush the last lines of the dead process into the journal
 		}
@@ -209,9 +215,30 @@ func superviseProc(ctx context.Context, tag, bin, cfgPath, dir string, first *ex
 			cmd = &exec.Cmd{} // Wait() on an unstarted command fails at once and counts as a failed attempt
 			continue
 		}
+		st.child.Store(next.Process)
 		lg.Infof("Telemt restarted: tag=%s pid=%d", tag, next.Process.Pid)
 		cmd, finish = next, nextFinish
 	}
+}
+
+// LiveCount excludes supervised tags that are in backoff or have exhausted
+// their retries. Use the process handle rather than a potentially reused PID.
+func (m *Manager) LiveCount() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	count := 0
+	for _, st := range m.running {
+		if st == nil {
+			continue
+		}
+		if child := st.child.Load(); child != nil && child.Signal(syscall.Signal(0)) == nil {
+			count++
+		}
+	}
+	return count
 }
 
 // NewManager creates a Telemt manager.
@@ -378,10 +405,10 @@ func (m *Manager) Apply(payloads []Payload) error {
 			return fmt.Errorf("telemt start %s: %w", tag, err)
 		}
 		lg.Infof("Telemt started: tag=%s pid=%d", tag, cmd.Process.Pid)
-		done := make(chan struct{})
-		go superviseProc(ctx, tag, bin, cfgPath, root, cmd, finish, done)
-
-		m.running[tag] = &procState{cancel: cancel, hash: hhex, config: toml, done: done}
+		st := &procState{cancel: cancel, hash: hhex, config: toml, done: make(chan struct{})}
+		st.child.Store(cmd.Process)
+		m.running[tag] = st
+		go superviseProc(ctx, tag, bin, cfgPath, root, cmd, finish, st)
 	}
 
 	m.commitReplaySnapshot(payloads)

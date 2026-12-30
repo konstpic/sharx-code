@@ -47,6 +47,7 @@ func (c *Controller) cycle() {
 	}
 	c.mtuSynced(c.publishMTUSettings(c.ctx, s, kv[protocol.SettingsKey]))
 	c.observations = map[string]protocol.Observation{}
+	previousRoutes := c.routes
 	c.routes = map[string]map[string]string{}
 	for k, v := range kv {
 		if strings.HasPrefix(k, protocol.Prefix+"obs/") {
@@ -67,6 +68,7 @@ func (c *Controller) cycle() {
 			}
 		}
 	}
+	c.recordRouteChanges(previousRoutes, time.Now())
 	if raw := kv[protocol.Prefix+"flags/main"]; raw != nil {
 		var flags Flags
 		if json.Unmarshal(raw, &flags) == nil {

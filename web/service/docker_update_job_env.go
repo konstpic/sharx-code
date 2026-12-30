@@ -104,6 +104,40 @@ func (e *realDockerUpdateEnv) TriggerNode(ctx context.Context, n *model.Node) er
 	return e.nodes.TriggerDockerUpdaterOnNode(ctx, n)
 }
 
+// RolloutManaged reconciles a lost trigger response without asking the worker
+// to update again. Older agents expose only "enabled" or lack this route.
+func (e *realDockerUpdateEnv) RolloutManaged(ctx context.Context, n *model.Node) (bool, error) {
+	client, err := e.nodes.createHTTPClient(n, 5*time.Second)
+	if err != nil {
+		return false, err
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, nodeRequestBaseURL(n)+"/api/v1/docker-updater", nil)
+	if err != nil {
+		return false, err
+	}
+	if err = e.nodes.setNodeAuthHeader(n, req); err != nil {
+		return false, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		return false, nil
+	case http.StatusOK:
+		var status struct{ Enabled, RolloutManaged bool }
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&status); err != nil {
+			return false, err
+		}
+		return status.RolloutManaged && !status.Enabled, nil
+	default:
+		return false, fmt.Errorf("worker updater status: HTTP %d", resp.StatusCode)
+	}
+}
+
 // ProbeNode reads the node's unauthenticated /health: reachability and the running build version.
 func (e *realDockerUpdateEnv) ProbeNode(ctx context.Context, n *model.Node) (dockerNodeProbe, error) {
 	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)

@@ -7,7 +7,8 @@ import { useTranslation } from "react-i18next";
 import { api, getJson, postJson } from "@/lib/api";
 import { linkP, panel } from "@/lib/paths";
 import { ReadOnlyScope, useCan } from "@/lib/rbac";
-import { normalizeAllSetting } from "@/lib/allSetting";
+import { normalizeAllSetting, type AllSetting } from "@/lib/allSetting";
+import { settingsUpdateQuery } from "@/lib/settingsDraft";
 import { PageScaffold, PageHeader, Surface } from "@/components/panel";
 import { ShareTemplateModal, TemplateGalleryModal } from "@/components/templates/TemplateHub";
 import { routingEditorEvent, type RoutingEditorEvent } from "@/lib/assistantRouting";
@@ -64,7 +65,7 @@ function templateToString(xraySetting: unknown): string {
 
 export function XrayPage({ initialView = "template" }: { initialView?: XrayView }) {
   const geoOnlyPage = initialView === "geo";
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const canUpdate = useCan("xray:update");
   const canOperate = useCan("xray:operate");
   const toast = useToast();
@@ -104,10 +105,19 @@ export function XrayPage({ initialView = "template" }: { initialView?: XrayView 
   const [geofileRetentionCount, setGeofileRetentionCount] = useState(5);
   const [geofileAutoUpdateSaving, setGeofileAutoUpdateSaving] = useState(false);
 
+  type GeoSettings = Pick<AllSetting, "geofileAutoUpdateEnable" | "geofileAutoUpdateIntervalHours" | "geofileRetentionCount">;
+  const geoBaseline = useRef<GeoSettings | null>(null);
+  const settingsRequest = useRef(0);
   const loadSettingsFlags = useCallback(async () => {
+    const id = ++settingsRequest.current;
     const s = await postJson<Record<string, unknown>>(panel("setting/all"));
-    if (s.success && s.obj) {
-      const settings = normalizeAllSetting(s.obj as Record<string, unknown>);
+    if (id === settingsRequest.current && s.success && s.obj) {
+      const settings = normalizeAllSetting(s.obj);
+      geoBaseline.current = {
+        geofileAutoUpdateEnable: settings.geofileAutoUpdateEnable,
+        geofileAutoUpdateIntervalHours: settings.geofileAutoUpdateIntervalHours,
+        geofileRetentionCount: settings.geofileRetentionCount,
+      };
       setMulti(settings.multiNodeMode);
       setGeofileAutoUpdateEnable(settings.geofileAutoUpdateEnable);
       setGeofileAutoUpdateIntervalHours(settings.geofileAutoUpdateIntervalHours);
@@ -116,33 +126,36 @@ export function XrayPage({ initialView = "template" }: { initialView?: XrayView 
   }, []);
 
   const saveGeofileAutoUpdate = useCallback(
-    async (patch: {
-      geofileAutoUpdateEnable?: boolean;
-      geofileAutoUpdateIntervalHours?: number;
-      geofileRetentionCount?: number;
-    }) => {
+    async (patch: Partial<GeoSettings>) => {
       setGeofileAutoUpdateSaving(true);
       try {
-        const s = await postJson<Record<string, unknown>>(panel("setting/all"));
-        if (!s.success || !s.obj) {
-          toast.error(t("fail"));
+        const s = await postJson<Record<string, unknown>>(panel("setting/all") + "?withRevision=1");
+        if (!s.success || !s.obj) throw new Error();
+        const { settingsRevision, ...values } = s.obj;
+        const settings = normalizeAllSetting(values);
+        const base = geoBaseline.current;
+        const keys = Object.keys(patch) as (keyof GeoSettings)[];
+        if (!base || keys.some((key) => settings[key] !== base[key] && settings[key] !== patch[key])) {
+          toast.error(i18n.language.startsWith("ru")
+            ? "Параметр уже изменён на сервере. Проверьте новое значение."
+            : "This setting changed on the server. Review the new value.");
           return;
         }
-        const body = {
-          ...normalizeAllSetting(s.obj as Record<string, unknown>),
-          ...patch,
-        };
-        const r = await postJson(panel("setting/update"), body, true);
+        const query = settingsUpdateQuery(typeof settingsRevision === "number" ? settingsRevision : undefined);
+        const r = await postJson(panel("setting/update") + query, { ...settings, ...patch }, true);
         if (r.success) {
           toast.success(t("success"));
         } else {
           toast.error(r.msg || t("fail"));
         }
+      } catch {
+        toast.error(t("fail"));
       } finally {
+        await loadSettingsFlags().catch(() => toast.error(t("fail")));
         setGeofileAutoUpdateSaving(false);
       }
     },
-    [t, toast],
+    [t, toast, loadSettingsFlags, i18n],
   );
 
   const loadTemplate = useCallback(async () => {

@@ -519,7 +519,7 @@ func failoverProbeDuration(v, fallback string) string {
 	if v == "" {
 		return fallback
 	}
-	if _, err := time.ParseDuration(v); err != nil {
+	if d, err := time.ParseDuration(v); err != nil || d <= 0 {
 		return fallback
 	}
 	return v

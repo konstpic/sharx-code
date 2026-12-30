@@ -135,3 +135,36 @@ func TestLookup(t *testing.T) {
 		t.Errorf("client delete: %v", reqs)
 	}
 }
+
+func TestDiagnosticRoutesRequireReadAndAction(t *testing.T) {
+	// Normalize adds read to newly created roles. Exercise the stored
+	// permissions directly so that a missing route guard cannot go unnoticed.
+	for _, tc := range []struct {
+		path    string
+		read    string
+		actions []string
+	}{
+		{"/panel/node/check/:id", NodesRead, []string{NodesDiagnose, NodesCreate, NodesOperate}},
+		{"/panel/node/checkAll", NodesRead, []string{NodesDiagnose, NodesOperate}},
+		{"/panel/node/check-ip/:id", NodesRead, []string{NodesDiagnose}},
+		{"/panel/balancer/check-ip/:id", BalancersRead, []string{BalancersDiagnose}},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			reqs, ok := Lookup("POST", tc.path)
+			if !ok {
+				t.Fatal("missing route")
+			}
+			if NewSet([]string{tc.read}).HasAll(reqs) {
+				t.Error("read alone allowed an active probe")
+			}
+			for _, action := range tc.actions {
+				if NewSet([]string{action}).HasAll(reqs) {
+					t.Errorf("%s allowed a probe without %s", action, tc.read)
+				}
+				if !NewSet([]string{tc.read, action}).HasAll(reqs) {
+					t.Errorf("%s and %s denied", tc.read, action)
+				}
+			}
+		})
+	}
+}

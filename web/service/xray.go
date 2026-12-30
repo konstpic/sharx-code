@@ -930,6 +930,24 @@ func (s *XrayService) multiWorkerNodeIDsNeedingPush() ([]int, error) {
 // applyWorkerConfigToNodeIDsMulti pushes built Xray JSON (+ Telemt) to the given worker node IDs via node API.
 // Caller must ensure multi-node mode; does not stop local Telemt or touch local Xray.
 func (s *XrayService) applyWorkerConfigToNodeIDsMulti(nodeIDs []int) error {
+	return s.pushWorkerConfig(nodeIDs, false)
+}
+
+// SyncRestoredProfile reports even partial failures. A profile is a worker setting,
+// so restoring one on a standalone panel must never restart the local Xray process.
+func (s *XrayService) SyncRestoredProfile(profileID int) error {
+	multi, err := s.settingService.GetMultiNodeMode()
+	if err != nil || !multi {
+		return err
+	}
+	ids, err := (&XrayCoreConfigProfileService{}).GetNodesForProfile(profileID)
+	if err != nil {
+		return err
+	}
+	return s.pushWorkerConfig(ids, true)
+}
+
+func (s *XrayService) pushWorkerConfig(nodeIDs []int, strict bool) error {
 	nodeIDs = MergeUniquePositiveInts(nodeIDs)
 	if len(nodeIDs) == 0 {
 		return nil
@@ -939,10 +957,14 @@ func (s *XrayService) applyWorkerConfigToNodeIDsMulti(nodeIDs []int) error {
 		logger.Warningf("applyWorkerConfigToNodeIDsMulti: ensure xrayTemplateConfig: %v", err)
 	}
 
+	var failures []error
 	var nodes []*model.Node
 	for _, nid := range nodeIDs {
 		node, err := s.nodeService.GetNode(nid)
 		if err != nil {
+			if strict {
+				failures = append(failures, err)
+			}
 			logger.Warningf("applyWorkerConfigToNodeIDsMulti: skip node %d: %v", nid, err)
 			continue
 		}
@@ -954,12 +976,11 @@ func (s *XrayService) applyWorkerConfigToNodeIDsMulti(nodeIDs []int) error {
 
 	attempted := len(nodes)
 	if attempted == 0 {
-		return nil
+		return errors.Join(failures...)
 	}
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	var failures []error
 
 	for _, node := range nodes {
 		n := node
@@ -984,6 +1005,12 @@ func (s *XrayService) applyWorkerConfigToNodeIDsMulti(nodeIDs []int) error {
 			telm, awg, webv, terr := BuildWorkerSidecarPayloadsForNode(n, ibs)
 			if terr != nil {
 				logger.Warningf("[Node: %s] Sidecar payload build: %v", n.Name, terr)
+				if strict {
+					mu.Lock()
+					failures = append(failures, terr)
+					mu.Unlock()
+					return
+				}
 			}
 			meta := NewApplyWorkerConfigMeta(configJSON, coreH)
 			// Full apply must ship the NAT intents read inside the per-node push
@@ -1007,6 +1034,9 @@ func (s *XrayService) applyWorkerConfigToNodeIDsMulti(nodeIDs []int) error {
 		logger.Warningf("Failed to apply config to %d node(s) out of %d", len(failures), attempted)
 		for _, err := range failures {
 			logger.Warningf("  - %v", err)
+		}
+		if strict {
+			return errors.Join(failures...)
 		}
 		if len(failures) == attempted {
 			return fmt.Errorf("failed to apply config to all targeted nodes: %w", errors.Join(failures...))

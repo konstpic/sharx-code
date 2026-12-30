@@ -26,6 +26,9 @@ func NewXraySettingController(g *gin.RouterGroup) *XraySettingController {
 // initRouter sets up the routes for Xray settings management.
 func (a *XraySettingController) initRouter(g *gin.RouterGroup) {
 	g = g.Group("/xray")
+	g.GET("/history", listRevisions)
+	g.GET("/history/:id", revisionDetail)
+	g.POST("/history/:id/restore", restoreRevision)
 	g.GET("/getDefaultJsonConfig", a.getDefaultXrayConfig)
 	g.GET("/getOutboundsTraffic", a.getOutboundsTraffic)
 	g.GET("/getXrayResult", a.getXrayResult)
@@ -57,7 +60,7 @@ func (a *XraySettingController) getXraySetting(c *gin.Context) {
 // updateSetting updates the Xray configuration settings.
 func (a *XraySettingController) updateSetting(c *gin.Context) {
 	xraySetting := c.PostForm("xraySetting")
-	err := a.XraySettingService.SaveXraySetting(xraySetting)
+	err := service.SaveTemplateAs(actorOf(c), xraySetting)
 	if err == nil {
 		tg := service.Tgbot{}
 		if tg.IsRunning() {
@@ -70,7 +73,7 @@ func (a *XraySettingController) updateSetting(c *gin.Context) {
 // resetToDefault resets the Xray template configuration to default values stored in the application.
 // It overwrites the current xrayTemplateConfig value in the settings table.
 func (a *XraySettingController) resetToDefault(c *gin.Context) {
-	err := a.SettingService.ResetXrayTemplateConfigToDefault()
+	err := service.ResetTemplateAs(actorOf(c))
 	if err == nil {
 		tg := service.Tgbot{}
 		if tg.IsRunning() {

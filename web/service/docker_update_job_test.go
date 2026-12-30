@@ -5,12 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/konstpic/sharx-code/v2/database/model"
+	"github.com/konstpic/sharx-code/v2/database/testdb"
+	"github.com/konstpic/sharx-code/v2/util/dockerupdater"
 )
 
 type fakeNode struct {
@@ -72,6 +76,12 @@ func (e *fakeEnv) ListNodes() ([]*model.Node, error) {
 	return out, nil
 }
 func (e *fakeEnv) MultiNode() bool { return true }
+
+func (e *fakeEnv) RolloutManaged(_ context.Context, n *model.Node) (bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.node(n.Id).mode == "rollout", nil
+}
 
 func (e *fakeEnv) balancer(id int) *fakeBalancer {
 	for _, b := range e.balancers {
@@ -152,6 +162,8 @@ func (e *fakeEnv) TriggerNode(ctx context.Context, n *model.Node) error {
 		e.dead = true
 	}
 	switch fn.mode {
+	case "rollout":
+		return errRolloutManaged
 	case "hardfail":
 		return errors.New("updater: lookup watchtower: no such host")
 	case "uptodate":
@@ -289,6 +301,132 @@ func nodeByName(j *DockerUpdateJob, name string) DockerUpdateJobNode {
 		}
 	}
 	return DockerUpdateJobNode{}
+}
+
+type resumeManagedEnv struct {
+	*fakeEnv
+	queries int
+}
+
+func (e *resumeManagedEnv) RolloutManaged(ctx context.Context, n *model.Node) (bool, error) {
+	e.queries++
+	if e.queries == 1 {
+		return false, errors.New("temporary disconnect")
+	}
+	return e.fakeEnv.RolloutManaged(ctx, n)
+}
+
+func TestDockerUpdateJobResumeLostManagedReply(t *testing.T) {
+	env := &resumeManagedEnv{fakeEnv: newFakeEnv(&fakeNode{id: 1, name: "staged", oldV: "2.18.0", mode: "rollout"})}
+	now := env.Now().UnixMilli()
+	j := &DockerUpdateJob{
+		ID: "123456abcdef", State: DockerUpdateJobRunning, Phase: "workers", MultiNode: true, StartedAt: now, UpdatedAt: now,
+		Nodes: []DockerUpdateJobNode{
+			{ID: 1, Enable: true, Name: "staged", Status: DockerUpdateStepTriggering, TriggeredAt: now, VersionBefore: "2.18.0"},
+			{ID: 2, Enable: true, Name: "legacy", Status: DockerUpdateStepUpdated, VersionAfter: "2.18.1"},
+		},
+		Panel: DockerUpdateJobPanel{Status: DockerUpdateStepPending, VersionBefore: env.PanelVersion()},
+	}
+	if err := env.Save(j); err != nil {
+		t.Fatal(err)
+	}
+	r := newDockerUpdateRunner(env, testTiming())
+	r.Resume()
+	got := waitJob(t, r)
+	if env.queries != 2 || strings.Join(env.triggerOrder, ",") != "PANEL" || got.State != DockerUpdateJobDone ||
+		got.Nodes[0].Status != DockerUpdateStepSkipped || got.Nodes[0].Message != "sharx-rollout" || got.Nodes[0].VersionAfter != "" {
+		t.Fatalf("unexpected resumed job: %+v, status checks %d, triggers %v", got, env.queries, env.triggerOrder)
+	}
+}
+
+func TestDockerUpdateJobManagedStatusCompatibility(t *testing.T) {
+	testdb.New(t)
+	for _, tc := range []struct {
+		name                 string
+		status               int
+		body                 string
+		wantManaged, wantErr bool
+	}{
+		{"managed", 200, `{"enabled":false,"rolloutManaged":true}`, true, false},
+		{"watchtower", 200, `{"enabled":true,"rolloutManaged":false}`, false, false},
+		{"legacy", 200, `{"enabled":false}`, false, false},
+		{"missing", 404, "", false, false},
+		{"unavailable", 503, "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/docker-updater" || r.Header.Get("Authorization") == "" {
+					t.Error("expected authenticated read-only status check")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			got, err := (&realDockerUpdateEnv{}).RolloutManaged(t.Context(), &model.Node{Address: srv.URL})
+			if got != tc.wantManaged || (err != nil) != tc.wantErr {
+				t.Fatalf("got managed=%t, err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestDockerUpdateJobMixedWorkers(t *testing.T) {
+	env := newFakeEnv(
+		&fakeNode{id: 1, name: "staged", oldV: "2.18.0", mode: "rollout"},
+		&fakeNode{id: 2, name: "legacy", oldV: "2.17.9", newV: "2.18.1", mode: "normal"},
+	)
+	r := newDockerUpdateRunner(env, testTiming())
+	if _, err := r.Start(); err != nil {
+		t.Fatal(err)
+	}
+	j := waitJob(t, r)
+	staged := nodeByName(j, "staged")
+	if j.State != DockerUpdateJobDone || j.Panel.Status != DockerUpdateStepUpdated ||
+		nodeByName(j, "legacy").Status != DockerUpdateStepUpdated ||
+		staged.Status != DockerUpdateStepSkipped || staged.Message != "sharx-rollout" || staged.VersionAfter != "" {
+		t.Fatalf("unexpected mixed update: %+v", j)
+	}
+}
+
+func TestDockerUpdateRecognizesOnlyManagedConflict(t *testing.T) {
+	db := testdb.New(t)
+	if err := (&SettingService{}).SetMultiNodeMode(true); err != nil {
+		t.Fatal(err)
+	}
+	for _, worker := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{"staged", http.StatusConflict, dockerupdater.RolloutManagedCode},
+		{"legacy", http.StatusOK, ""},
+		{"misconfigured", http.StatusBadRequest, ""},
+		{"other conflict", http.StatusConflict, "OTHER"},
+		{"wrong status", http.StatusBadRequest, dockerupdater.RolloutManagedCode},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/api/v1/docker-updater/trigger" {
+				http.NotFound(w, r)
+				return
+			}
+			w.WriteHeader(worker.status)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": worker.code})
+		}))
+		t.Cleanup(srv.Close)
+		seedNode(t, db, worker.name, srv.URL)
+	}
+	results := TriggerWorkersDockerUpdate(t.Context())
+	if len(results) != 5 {
+		t.Fatalf("got %d worker results", len(results))
+	}
+	for _, result := range results {
+		ok := result.Name == "legacy" || result.Name == "staged"
+		if result.OK != ok || result.Skipped != (result.Name == "staged") || (result.Error == "") != ok {
+			t.Fatalf("incorrect update result for %q", result.Name)
+		}
+	}
 }
 
 func TestDockerUpdateJob_remoteFirstThenLocalThenPanel(t *testing.T) {

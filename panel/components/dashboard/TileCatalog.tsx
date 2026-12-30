@@ -28,8 +28,8 @@ import { tileKind } from "@/lib/dashboardGrid";
 const COLORS = ["#38bdf8", "#a78bfa", "#22c55e", "#f59e0b"];
 const CONTENT_ICONS: Record<string, LucideIcon> = { LayoutGrid, Code2, Globe, Text };
 const HEAVY = new Set(["telemt_dc", "telemt_dc_summary", "telemt_dc_dots"]);
-/** Classic v2.6 / v2.7.1 cards are whole sections: the catalog shows their icon instead of a (clipped) live miniature. */
-const isHeavy = (widget: string) => HEAVY.has(widget) || widget.startsWith("classic_") || widget.startsWith("v271_");
+/** Large widgets use their icon instead of fetching and clipping a live miniature in the catalog. */
+const isHeavy = (widget: string) => HEAVY.has(widget) || widget.startsWith("monitor_") || widget.startsWith("classic_") || widget.startsWith("v271_");
 const PREVIEW_W = 250;
 const PREVIEW_H = 140;
 
@@ -182,7 +182,7 @@ export function TileCatalog({ open, onClose, metrics, env, mine, nodeLists, onAd
     return card(
       "m:" + m.id,
       <TilePreview width={PREVIEW_W} height={PREVIEW_H} title={m.label}>
-        <MetricContent panel={bundle.panels[0]} settings={{ ...bundle.tiles[bundle.panels[0].id], view: ["line", "area", "bar"].includes(view) ? "spark" : view }} env={{ ...env, metrics: [m] }} preview />
+        <MetricContent panel={bundle.panels[0]} settings={{ ...bundle.tiles[bundle.panels[0].id], view: tileKind("custom-preview", view, "metric") === "chart" ? "spark" : view }} env={{ ...env, metrics: [m] }} preview />
       </TilePreview>,
       m.label,
       m.group,
@@ -229,6 +229,7 @@ export function TileCatalog({ open, onClose, metrics, env, mine, nodeLists, onAd
               type="button"
               role="tab"
               aria-selected={look === v}
+              title={t("pages.builder." + v, { defaultValue: v })}
               onClick={() => setLook(v)}
               className={`flex w-[68px] shrink-0 flex-col items-stretch gap-1 rounded-xl border p-1 text-center transition ${look === v ? "border-[var(--accent)] bg-[color-mix(in_oklab,var(--accent)_12%,transparent)] text-[var(--accent)]" : "border-[var(--border)] text-[var(--fg-muted)] hover:text-[var(--fg)]"}`}
             >

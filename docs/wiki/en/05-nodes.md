@@ -12,6 +12,21 @@ Moving dots show the direction of traffic using changes in byte counters. Dashed
 
 Clients mode shows per-node totals and lets you select a single client. It requires read access to both nodes and clients. The map falls back to polling if the WebSocket disconnects.
 
+### Reading the map
+
+Select a node in **Topology** to open **Traffic**. The stacked columns show bytes per interval for the entire node. Choose a period from 15 minutes to 90 days. Hover over a column for the upload and download totals. Grey marks a missing measurement. An empty interval with a measurement means zero bytes. The latest interval can still grow.
+
+The address strip lists the most recent API probe with its timestamp, interface addresses reported by the worker and, for a selected pool, the backends and TCP latency reported by the balancer. These measurements do not identify a client's IP or prove which connection carried a packet. Opening the map does not start a new IP probe.
+
+**Mesh links** shows directional probe RTT and packet loss. Read the path in the last column separately, since a direct probe can fail while transit remains available. Filter by a node to include links where it acts as transit. Click a linked node to focus its branch. **Route changes** keeps the last 100 observed transit changes in the controller's data directory. A missing agent report starts a new baseline. A direct route can still be unhealthy. Older controllers leave the history empty.
+
+**Capacity** requires both dashboard and node read permissions. Select a row's node to inspect its branch. The map shows online nodes with recent health checks, ordered by severity. It refreshes the estimates every 30 seconds. The warnings appear on the map only.
+
+- Usage of 80% triggers a warning and 95% is critical. An early warning also appears when the disk or a non-resetting quota may fill within 24 hours, or the link within 5 minutes.
+- The quota estimate uses the last five minutes of traffic. It projects up to 30 days assuming no reset. A scheduled reset day is shown next to the limit.
+- Disk growth uses at least ten minutes of recent measurements and projects up to seven days. The link estimate uses combined receive and transmit rates against the configured bandwidth and requires at least five samples while the map is open.
+- A dash means no supported measurement or configured limit. The map hides disk and link estimates when too few samples are available or the growth trend is unreliable. The quota estimate uses the five-minute average even when traffic fluctuates.
+
 ## What Is a Node
 
 A **node** is a remote server with a SharX worker and Xray that processes client traffic. The panel manages nodes centrally: sends configuration, checks status, collects statistics.
@@ -183,7 +198,7 @@ A node can have two API addresses: the primary **Node address** (e.g. `http://1.
 
 The address clients see in subscriptions does not change — it is still the primary node address (or the host from the binding).
 
-**IPv4/IPv6 check.** The **Check IPv4/IPv6** button in the node form probes the node API over both families: it resolves the A/AAAA records of the host (or uses the IP literals given), TCP-connects to the API port and measures the latency. The result is stored on the node and shown next to the address in the node list as **IPv4 ✓/✗** and **IPv6 ✓/✗** badges; the form shows the dialed address and latency or the error text.
+**IPv4/IPv6 check.** Requires `nodes:read` and `nodes:diagnose`. The **Check IPv4/IPv6** button in the node form probes the node API over both families: it resolves the A/AAAA records of the host (or uses the IP literals given), TCP-connects to the API port and measures the latency. The result is stored on the node and shown next to the address in the node list as **IPv4 ✓/✗** and **IPv6 ✓/✗** badges; the form shows the dialed address and latency or the error text.
 
 **Server interface addresses.** The node worker reports its interface addresses (IPv4 and IPv6, excluding loopback and link-local) in `GET /api/v1/status` (key `interfaces`); the panel shows them in the node form as **Server IPv4** / **Server IPv6**. The values are bare IP literals, while the IPv6 API address field expects a URL: when copying one, add the scheme, square brackets and the API port — e.g. `http://[2001:db8::1]:8080`.
 

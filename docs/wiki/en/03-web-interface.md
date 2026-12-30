@@ -10,6 +10,8 @@
 
 The session is stored in encrypted cookies — you don't need to re-enter the password until the session expires or you log out.
 
+The sign-in screen greets you in the panel language. Use the language selector in the header to change it. The waves behind the form use the theme accent and stay still when your system requests reduced motion.
+
 ## Interface Layout
 
 ```
@@ -34,7 +36,7 @@ The session is stored in encrypted cookies — you don't need to re-enter the pa
 
 | Item | Route | Description |
 |------|-------|-------------|
-| **Dashboard** | `/panel/` | Summary: traffic, online, Xray status |
+| **Overview** | `/panel/` | Personal dashboards and monitoring widgets |
 | **Inbounds** | `/panel/inbounds/` | Inbound management |
 | **Nodes** * | `/panel/nodes/` | Worker servers (Multi-Node only) |
 | ↳ Management | `/panel/nodes/` | Node list and creation |
@@ -57,15 +59,66 @@ The session is stored in encrypted cookies — you don't need to re-enter the pa
 
 ## Dashboard
 
-The home page shows:
+Open **Overview** with `dashboard:read`. The first time you open it, choose **Use monitoring** to open a dashboard based on the **Network overview** preset or **Keep my layout** to stay on the current board. The panel saves each user's choice separately. Both options preserve existing boards and their settings.
 
-- **Total traffic** — upload and download for the period.
-- **Online clients** — number of active connections.
-- **Xray status** — running / stopped / error (in single-node mode).
-- **Node status** — online/offline, Xray on each node (in multi-node).
-- **Charts** — traffic and connection dynamics.
+- Switch boards using the tabs. If you have more than six boards, select one from the list.
+- On a **Network overview** board, **My dashboards** opens the first board that uses a different preset or no preset, if there is one.
+- On a regular board, select **Monitoring** to open your existing **Network overview** with all your edits or create one. If all 12 slots are full, free up a slot before adding a new board. The panel never deletes a board automatically.
 
-Data updates in real time via WebSocket.
+On the first save in 2.18.0, the panel creates a personal copy of your dashboards. From then on, edits in an older tab or after downgrading to 2.17.9 stay in the older version. Returning to 2.18.0 opens the new copy.
+
+### Customizing a dashboard
+
+Select **Network overview** under **Presets**. The 12-column grid contains seven tiles. In multi-node mode with `nodes:read`, the top row shows node availability, online clients, traffic volume and API latency. Below it are a bandwidth chart, a network diagram and a server table.
+
+On a single server or without `nodes:read`, the preset shows the panel host. The top row shows CPU load, online clients, disk usage and memory usage. Below it are network interface speeds, system information and resource charts for the current session.
+
+Select **Customize dashboard**. Under **Tile catalog → Monitoring**, you'll find ten widgets, including all seven preset tiles plus separate CPU, memory and disk usage charts. Add individual tiles to any board or insert the ready-made set. Metric charts also support **Smooth line** and **Smooth area**.
+
+Drag the tiles into place and resize them. The panel saves each tile's position and size automatically. Wait for **Saved**, then select **Done**.
+
+### Network monitoring
+
+In Multi-Node mode, users with `nodes:read` see network-wide metrics. A client on several nodes counts once in the network total. Balancer links require `balancers:read`.
+
+Select a node in the diagram or table to see its traffic, CPU, memory, disk usage and latency. The arrow beside the title returns to the network overview. Both views have a period selector that defaults to 24 hours.
+
+| Period | Chart interval |
+|---|---|
+| 1 hour | 1 minute |
+| 6 hours | 3 minutes |
+| 24 hours | 10 minutes |
+| 7 days | 1 hour |
+
+The dashboard requests current metrics every 10 seconds, balancer links every 30 seconds and history once a minute. Select **Refresh · 10 s** to pause updates for monitoring tiles only. Other widgets on the same board continue to refresh. Select **Resume** to restart them. Choosing another node or period while paused loads the requested data once. The panel continues polling nodes in the background.
+
+### Reading the metrics
+
+- **Traffic** comes from per-minute node inbound counters in PostgreSQL. The current rate covers the last full minute. The chart shows the average rate for each interval. Coverage is the share of expected node minutes with measurements. When coverage is incomplete, totals include only observed data. Gaps indicate missing samples. Zero means the node reported no traffic.
+- **Latency p95** is the time within which 95% of measured node API requests completed. The panel samples resource usage, latency, availability and online client counts from background polls once a minute. It keeps up to seven days and 250,000 samples across all nodes in process memory. Larger deployments may have a shorter history. These samples start accumulating again after a restart. Traffic history persists in PostgreSQL.
+- **Panel host** appears on a single-server installation or without `nodes:read`. It shows host resource usage, Xray status and rates on the host's network interfaces. Charts hold up to 360 samples from the current session. Leaving monitoring or reloading the page clears them.
+
+## Diagnostics
+
+Open **Diagnostics** with `dashboard:read` and click **Refresh** for a fresh snapshot. Node, balancer and Mesh details require read access to each section. The time under the server name shows the last agent poll. The TCP result has its own timestamp. A manual probe requires read access and `nodes:diagnose` or `balancers:diagnose`, with a ten-second cooldown per target. An open TCP port shows reachability from the panel. Test a client session separately.
+
+With `settings:read` the panel shows local panel and subscription certificate expiration dates and warns 30 days before expiry. Check TLS termination on external proxies separately.
+
+**Updates** compares reported versions, standard Docker image versions and upstream releases. Opening Diagnostics checks the public GitHub API. The panel caches results for an hour or 15 minutes on failure. Refresh or reopen after expiry to check again. AmneziaWG-go uses tags. A dash means no runtime version was reported. See [host preparation](../../worker-rollout.md) before starting a staged worker update from the version menu.
+
+### Settings history and selective restore
+
+Open **Diagnostics → Settings history** with `dashboard:read`, `settings:read` and `audit:read`. The last 30 changes to the general settings form and its fields are retained with actor and time. Select a row to see its changes above and the differences between current values and the snapshot **before** that save below.
+
+Restore also requires `settings:update` and `settings:security`. Select fields and confirm. Later changes to unrelated fields are unchecked by default. Restore creates its own revision. If another admin edited the settings in the meantime, refresh and review again. Changing addresses or ports may require restarting the panel.
+
+Only field names are recorded for tokens, secret paths, MFA, headers, external URLs and arbitrary JSON. Manage environment overrides on the host. A snapshot excludes accounts, permissions, clients and infrastructure membership. Use a database backup to restore a whole installation.
+
+### Xray history and restore
+
+**Xray history** requires `dashboard:read`, `audit:read` and `xray:read`. Starting in 2.18.0 it retains up to 30 JSON changes per profile and template, with actor, timestamp and changed paths. The database stores complete versions including any secrets. Restrict access to history and backups. Removing a profile also removes its history.
+
+Restore additionally requires `xray:update`. Review the second comparison against the live configuration. Restore reverts to the version **before** the selected change and leaves node assignments, name and default flag intact. The panel sends a restored profile to assigned nodes. Restart Xray separately to apply a template. Restore creates its own history entry. On conflict, refresh and compare again.
 
 ## Settings (Tabs)
 
@@ -84,8 +137,9 @@ On **Inbounds**, **Nodes**, **Clients**, and **Hosts** pages, the header has a *
 
 ## Language and Theme
 
-- **Interface language** can be switched in settings or is saved from browser locale preferences. Russian, English, and other languages are supported.
-- **Theme** (light / dark) is configured in general settings.
+Choose your language on the sign-in screen or under **Settings → Panel & general**.
+
+Open **Settings → Panel & general → Panel theme** to choose a palette. Viewing requires `settings:read`. Changing the theme also requires `settings:update`. Organization-scoped accounts cannot change the shared theme. If two-factor authentication is required, set it up first. The selected theme applies to all users and the sign-in screen. **Mandarin** is a separate dark theme with orange and amber accents. Charts follow the selected palette. The subscription page has its own appearance settings.
 
 ## Public Subscription Page
 

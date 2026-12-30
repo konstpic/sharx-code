@@ -2,6 +2,7 @@
 import { useEffect, useState, useRef } from "react";
 import { InsertContext } from "@/components/settings/subscription/designer/ui";
 import { TileCatalog } from "./TileCatalog";
+import { CHART_VIEWS } from "./CustomMetricPanel";
 import { PresetGallery, type PresetSource } from "./presets/PresetGallery";
 import type { MyPreset, PresetCtx, PresetEntry } from "@/lib/dashboardPresets";
 import { MetricContent, WidgetContent, type AtomEnv } from "./BuiltinAtoms";
@@ -200,7 +201,7 @@ export function DashboardComposer({
       (draft.settings.max != null &&
         draft.settings.min != null &&
         draft.settings.max <= draft.settings.min) ||
-      (mixed && ["line", "area", "bar"].includes(draft.settings.view)));
+      (mixed && CHART_VIEWS.includes(draft.settings.view)));
   return (
     <>
       <div className="mb-4 space-y-2">
@@ -447,7 +448,7 @@ export function DashboardComposer({
                 draft.panel.kind === "metric" ? (
                   <MetricContent panel={draft.panel} settings={draft.settings} env={{ ...env, metrics }} preview />
                 ) : draft.panel.kind === "widget" && draft.panel.widget && !["telemt_dc", "telemt_dc_summary", "telemt_dc_dots"].includes(draft.panel.widget) ? (
-                  <WidgetContent widget={draft.panel.widget} env={env} />
+                  <WidgetContent widget={draft.panel.widget} env={env} settings={draft.settings} />
                 ) : draft.panel.kind === "widget" ? (
                   <div className="grid h-full place-items-center p-4 text-center text-sm text-[var(--fg-muted)]">{t(atomDef(draft.panel.widget ?? "")?.title ?? "pages.builder.preview")}</div>
                 ) : (
