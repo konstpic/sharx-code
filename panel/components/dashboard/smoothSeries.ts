@@ -52,9 +52,21 @@ export function selectedSampleIndex(
   times: number[],
   selectedAt: number | null,
 ) {
-  return selectedAt == null || !times.length
-    ? null
-    : nearestTime(times, selectedAt);
+  if (selectedAt == null || !times.length) return null;
+  // Session samples are in arrival order. Wall clocks can move backwards,
+  // so keep the original indices paired with their readings.
+  const exact = times.lastIndexOf(selectedAt);
+  if (exact !== -1) return exact;
+  let closest = 0;
+  for (let index = 1; index < times.length; index++) {
+    if (
+      Math.abs(times[index] - selectedAt) <
+      Math.abs(times[closest] - selectedAt)
+    ) {
+      closest = index;
+    }
+  }
+  return closest;
 }
 
 export function stepSample(

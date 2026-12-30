@@ -72,6 +72,15 @@ describe("smooth dashboard charts", () => {
     expect(selectedSampleIndex([], selected)).toBeNull();
     expect(stepSample([], selected, 1)).toBeNull();
   });
+  it("keeps the original sample order when a session clock moves backwards", () => {
+    const times = [10000, 20000, 15000];
+    expect(selectedSampleIndex(times, 15000)).toBe(2);
+    expect(selectedSampleIndex(times, 14999)).toBe(2);
+    expect(selectedSampleIndex(times, 19999)).toBe(1);
+    expect(stepSample(times, 15000, -1)).toBe(20000);
+    expect(stepSample(times, 20000, 1)).toBe(15000);
+    expect(times).toEqual([10000, 20000, 15000]);
+  });
   it("snaps to a real timestamp including both ends", () => {
     const times = [1, 4, 10];
     expect([-12, 2, 3, 4, 8, 90].map((t) => nearestTime(times, t))).toEqual([
