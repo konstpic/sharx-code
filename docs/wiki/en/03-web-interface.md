@@ -6,56 +6,49 @@
 
 1. Open the panel URL in your browser (default `http://server:2053`).
 2. Enter the administrator login and password.
-3. If two-factor authentication (2FA) is enabled, enter the TOTP code or confirm via Telegram.
+3. When prompted, enter the code from your authenticator or Telegram, or use an enrolled security key.
 
-The session is stored in encrypted cookies — you don't need to re-enter the password until the session expires or you log out.
+The browser keeps a session cookie after login. Select **Log out** to end the session.
 
 The sign-in screen greets you in the panel language. Use the language selector in the header to change it. The waves behind the form use the theme accent and stay still when your system requests reduced motion.
 
 ## Interface Layout
 
-```
-┌──────────────────────────────────────────────────────────────┐
-│  SharX Panel          ★ GitHub  Telegram  Donate  v1.6.6   │
-├────────────┬─────────────────────────────────────────────────┤
-│            │                                                 │
-│  Sidebar   │              Main area                          │
-│  menu      │         (tables, forms, charts)               │
-│            │                                                 │
-│            │                                                 │
-└────────────┴─────────────────────────────────────────────────┘
-```
+The header provides version and update information, project and Telegram links and a GitHub bug report button. Remove private details from reports.
 
-### Header
+### Sidebar
 
-- **SharX Panel** name and version.
-- Links: GitHub, Telegram, Donate.
-- Update indicator (when a new version is available).
+Paths below use the default base path. Prepend your configured prefix to `/panel/` if applicable. Available entries depend on Multi-Node mode, permissions and organization scope. **Users and roles** also contains **Organizations**, **Single sign-on** and **Sign-in methods** tabs.
 
-### Sidebar Menu
+| Section | Path |
+|---|---|
+| Overview | `/panel/` |
+| Diagnostics | `/panel/diagnostics/` |
+| Network Map | `/panel/network-map/` |
+| Inbounds | `/panel/inbounds/` |
+| Nodes → Manage nodes | `/panel/nodes/` |
+| Nodes → Geography | `/panel/nodes/geography/` |
+| Nodes → Mesh and relays | `/panel/nodes/mesh/` |
+| Nodes → Balancers | `/panel/nodes/balancers/` |
+| Hosts | `/panel/hosts/` |
+| Clients | `/panel/clients/` |
+| Groups | `/panel/groups/` |
+| Bundles | `/panel/bundles/` |
+| Users and roles → Users | `/panel/access/` |
+| Users and roles → Roles | `/panel/access/?tab=roles` |
+| Users and roles → Audit log | `/panel/access/?tab=audit` |
+| Panel settings → General | `/panel/settings/general/` |
+| Panel settings → Security | `/panel/settings/security/` |
+| Panel settings → Telegram | `/panel/settings/telegram/` |
+| Panel settings → Subscription and JSON | `/panel/settings/subscription/` |
+| Panel settings → Grafana | `/panel/settings/grafana/` |
+| Panel settings → DB Inspector | `/panel/db-inspector/` |
+| Xray configuration → Template | `/panel/xray/` |
+| Xray configuration → Geofiles | `/panel/xray/geo/` |
+| Xray configuration → Core configuration profiles | `/panel/xray-core-config-profiles/` |
+| API docs | `/panel/api-docs/` |
 
-| Item | Route | Description |
-|------|-------|-------------|
-| **Overview** | `/panel/` | Personal dashboards and monitoring widgets |
-| **Inbounds** | `/panel/inbounds/` | Inbound management |
-| **Nodes** * | `/panel/nodes/` | Worker servers (Multi-Node only) |
-| ↳ Management | `/panel/nodes/` | Node list and creation |
-| ↳ Statistics | `/panel/nodes/statistics/` | Traffic per node |
-| ↳ Geography | `/panel/nodes/geography/` | Location map |
-| **Hosts** | `/panel/hosts/` | Public addresses for subscriptions (Multi-Node only) |
-| **Clients** | `/panel/clients/` | End users |
-| ↳ Management | `/panel/clients/` | List, create, edit |
-| ↳ Statistics | `/panel/clients/statistics/` | Traffic per client |
-| **Groups** | `/panel/groups/` | Client groups |
-| **Settings** | `/panel/settings/general/` | Panel configuration |
-| **Xray** | `/panel/xray/` | Core configuration template |
-| ↳ Template | `/panel/xray/` | Base Xray JSON template |
-| ↳ Geo files | `/panel/xray/geo/` | geoip.dat, geosite.dat |
-| ↳ Core profiles | `/panel/xray-core-config-profiles/` | Configuration profiles |
-| **API Docs** | `/panel/api-docs/` | REST API reference |
-| **Logout** | `/logout/` | End session |
-
-\* The **Nodes** section appears only when Multi-Node mode is enabled.
+[First subscription and troubleshooting](./19-checks.md) · [Bundles](./13-bundles.md) · [Users and roles](./16-access.md) · [Mesh and relays](./17-mesh.md) · [Xray profiles and geofiles](./18-xray.md)
 
 ## Dashboard
 
@@ -120,20 +113,13 @@ Only field names are recorded for tokens, secret paths, MFA, headers, external U
 
 Restore additionally requires `xray:update`. Review the second comparison against the live configuration. Restore reverts to the version **before** the selected change and leaves node assignments, name and default flag intact. The panel sends a restored profile to assigned nodes. Restart Xray separately to apply a template. Restore creates its own history entry. On conflict, refresh and compare again.
 
-## Settings (Tabs)
+## Panel settings
 
-| Tab | Contents |
-|-----|----------|
-| **General** | Domain, ports, TLS, Multi-Node mode, theme, language |
-| **Security** | 2FA (TOTP), API tokens, HWID mode |
-| **Telegram** | Bot for notifications and login |
-| **Subscription** | Subscription page builder |
-| **Grafana** | Loki, VictoriaMetrics, dashboard integration |
-| **Administrator** | Change login/password, restart panel |
+Find HWID and IP limits in **General → Client limits**. Password, sessions, API tokens and second factors are in **Security**. See [Settings](./12-settings.md).
 
 ## Section Help
 
-On **Inbounds**, **Nodes**, **Clients**, and **Hosts** pages, the header has a **?** (help) button — a brief description of the section and main actions.
+Use **?** in Inbounds, Nodes, Hosts, Clients, Groups, Bundles or Balancers to learn how entities relate. Mesh has its own guide to roles and relays.
 
 ## Language and Theme
 
@@ -147,32 +133,15 @@ Separate route `/panel/sub/?id=<subId>` — page for end users without the panel
 
 ## API Docs
 
-Built-in REST API viewer (`/panel/api-docs/`) — endpoint descriptions for automation and integrations. Full documentation: `web/docs/API.md`.
+**API docs** opens the Markdown reference bundled with the installed build. Create tokens under **Panel settings → Security**.
 
 ## DB Inspector
 
-**Settings → DB Inspector** (`/panel/db-inspector/`) — PostgreSQL table viewer for debugging. Not intended for everyday use.
+**Panel settings → DB Inspector** (`/panel/db-inspector/`) requires `system:database`. After the direct-access warning, administrators can view schemas and rows and create, edit or delete records. Use the normal entity editor for routine changes. Prepare a verified database backup before direct changes. Settings history cannot restore table rows.
 
 ## Typical Workflow
 
-```
-1. Dashboard       → check system status
-2. Inbounds        → create/configure inbound
-3. Clients         → add user, assign inbound
-4. Panel Settings → “Subscription & JSON” → design subscription page
-5. Give client the subscription link
-```
-
-For multi-node:
-
-```
-1. Settings → enable Multi-Node
-2. Nodes → add workers
-3. Inbounds → create inbound → assign nodes
-4. Hosts → configure CDN/domains for subscriptions
-5. Clients → create and assign inbounds
-6. Panel Settings → “Subscription & JSON” → design page
-```
+Inbound → placement → host → bundle → client. Test each step with [First subscription and troubleshooting](./19-checks.md).
 
 ## Dashboard widget: Telegram DC availability (Telemt)
 

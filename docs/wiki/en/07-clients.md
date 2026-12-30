@@ -7,9 +7,9 @@
 | | Client | Administrator |
 |---|--------|---------------|
 | Purpose | End VPN/proxy user | Panel login |
-| Where created | **Clients** → Add client | On first install; change in **Panel Settings → “Security” → “Change login & password”** |
+| Where created | Clients → Add client | Users and roles → Users |
 | DB table | `client_entities` | `users` |
-| Count | Many | One (in current version) |
+| Scope | Groups, bundles and limits | Role and organization |
 
 In the interface the section is called **Clients** (or **Users** in statistics).
 
@@ -36,7 +36,7 @@ In the interface the section is called **Clients** (or **Users** in statistics).
 | Traffic ↑/↓ | Used / limit |
 | Expiry | Expiration date |
 | Group | Group membership |
-| Inbounds | Assigned connections |
+| Bundles | Host sets assigned to the client |
 | UUID | Protocol identifier |
 | Sub ID | Subscription identifier |
 
@@ -53,7 +53,7 @@ Search, group filter, and column sorting are available.
 Minimum for a working subscription:
 
 1. **Client name** — Latin, lowercase (`ivanov`, `user001`). Unique within the panel.
-2. **Inbounds** — select at least one connection. Without an inbound the subscription will be empty.
+2. [Bundles](./13-bundles.md) — assign a bundle with a visible host on an enabled inbound.
 
 ### Step 3. Configure Limits (Optional)
 
@@ -95,9 +95,9 @@ Click **Save**. UUID is copied to clipboard. Form switches to edit mode — from
 | **Traffic limit (GB)** | 0 = unlimited |
 | **Reset (days)** | Traffic counter reset period |
 
-#### Inbounds
+#### Bundles
 
-Select one or more **connections** the client can access. With two or more inbounds you can set **subscription order**.
+Assign one or more bundles. Delivery follows bundle order and the order of hosts inside each bundle. See [Bundles](./13-bundles.md).
 
 #### Group
 
@@ -183,12 +183,12 @@ Global actions (page menu):
 
 ## Client Statistics
 
-**Clients → Statistics** (`/panel/clients/statistics/`) — charts and tables of traffic per client.
+Open the client traffic history chart. Check the time window and last connection.
 
 ## Recommendations
 
 1. **Client name** — use clear names (`user123`, `ivanov`).
-2. **Assign inbounds** on creation — without them subscription is empty.
+2. Test the subscription after assigning a bundle.
 3. **Sub ID** — don't change unnecessarily; client apps cache the link.
 4. **Limits** — align traffic, expiry, and HWID with your plan.
 5. **Groups** — use for organization with many clients.
@@ -198,7 +198,7 @@ Global actions (page menu):
 | Field | Value |
 |-------|-------|
 | Name | `testuser` |
-| Inbound | `VLESS-REALITY-443` |
+| Bundle | “Test” with a host for `VLESS-REALITY-443` |
 | Traffic limit | `50` GB |
 | Expiry | +30 days |
 | HWID | Off |

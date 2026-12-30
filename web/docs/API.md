@@ -1,6 +1,6 @@
 # SharX Panel API Documentation
 
-Complete API reference for the SharX panel. This documentation covers all endpoints with descriptions, parameters, and example payloads.
+HTTP reference for SharX 2.18.0. Use the documentation bundled with your installed build when integrating a different version. The examples below cover common workflows and selected administrative operations.
 
 ---
 
@@ -35,6 +35,9 @@ Complete API reference for the SharX panel. This documentation covers all endpoi
 - [22. Prometheus Metrics](#22-prometheus-metrics)
 - [23. Balancers](#23-balancers)
 - [24. Bundles and bundle hosts](#24-bundles-and-bundle-hosts)
+- [25. Access, identity and audit](#25-access-identity-and-audit)
+- [26. Monitoring and revision history](#26-monitoring-and-revision-history)
+- [27. Mesh and relays](#27-mesh-and-relays)
 
 ---
 
@@ -45,7 +48,7 @@ Complete API reference for the SharX panel. This documentation covers all endpoi
 - Replace path variables (e.g., `{id}`, `{email}`, `{clientId}`, `{count}`, `{bucket}`) before sending.
 - Some endpoints are hardcoded with localhost in examples; adapt `HOST`/`PORT`/`WEBBASEPATH` for your environment.
 - Expected success responses are typically `200 OK` unless otherwise documented.
-- All authenticated endpoints require a valid session cookie obtained from `/login`.
+- Use a panel session or a supported bearer token. Worker and public endpoints have separate authentication rules. Check HTTP status and the JSON `success` flag where present.
 - **Bundle scheme:** client access and the subscription are defined by *bundles of hosts* (see [24. Bundles](#24-bundles-and-bundle-hosts)). `inboundIds` on the client endpoints keeps working through a personal auto bundle, so existing integrations are not affected.
 
 ---
@@ -67,7 +70,7 @@ Example: `http://192.168.1.100:2053/`
 
 ## Authentication
 
-The API uses session-based authentication. After successful login, a session cookie is set that must be included in all subsequent requests.
+For interactive access, send the session cookie issued after completed sign-in. For supported integrations use a bearer token owned by an account with the appropriate role.
 
 ### Session Cookie
 - Cookie name: `sharx` (or custom based on configuration)
@@ -75,7 +78,7 @@ The API uses session-based authentication. After successful login, a session coo
 - Expires: Based on `sessionMaxAge` setting (default: 60 minutes)
 
 ### Unauthenticated Access
-- API endpoints return `404 Not Found` for unauthenticated requests (to hide API existence)
+- The authenticated `/panel/api` group can return `404 Not Found` to an unauthenticated caller. Other panel JSON requests can return `401 Unauthorized`. Missing permissions can produce HTTP 403.
 - HTML pages redirect to login page
 
 ### API Tokens (Bearer JWT)
@@ -83,7 +86,7 @@ The API uses session-based authentication. After successful login, a session coo
 In addition to session cookies, the panel supports long-lived API tokens (JWT) for automation and external integrations.
 
 **How to get token in UI:**
-- Open panel menu -> `API docs` -> API tokens block
+- Open **Panel settings → Security → API tokens**
 - Create a token (name is optional)
 - Copy it immediately (full JWT is shown only once)
 
@@ -200,7 +203,9 @@ All API responses follow this JSON structure:
 
 ### POST `/login`
 
-Authenticate user and create session.
+Authenticate a user and create a session. HTTP 200 alone does not confirm sign-in.
+
+If `success` is false and `obj.needTwoFactor` is true, keep the same cookie jar and complete the challenge. Inspect `obj.totp`, `obj.telegramSent`, `obj.recovery` and optional `obj.webauthn`. For TOTP, repeat the login with the username, password and `twoFactorCode` as a string so leading zeros survive. Use the interactive browser flow for a security key. Do not retry incomplete logins in a loop.
 
 **Request Body** (form-urlencoded or JSON):
 
@@ -2895,7 +2900,7 @@ curl -X POST "http://localhost:2053/panel/xray-core-config-profile/reset-to-defa
 
 ### POST `/panel/xray-core-config-profile/assign-nodes/{id}`
 
-Assign nodes to a profile. Each node may belong to at most one profile; assigning a node that is already on another profile removes the old mapping first. After assignment, the configuration is automatically applied to the assigned nodes.
+Assign nodes to a profile. Each node may belong to at most one profile; assigning a node that is already on another profile removes the old mapping first. The default operation replaces the complete assignment set. To add nodes without dropping current assignments use `"mode":"add"`. Verify worker delivery after saving. Requires Multi-Node mode, `xray:update` and `nodes:update`.
 
 **Path Parameters:**
 
@@ -4074,7 +4079,7 @@ To assign selected clients to a group, use the group assignment endpoint:
 
 **POST `/panel/group/{id}/assignClients`**
 
-This endpoint is documented in the [Client Groups](#9-client-groups) section. It allows assigning multiple clients to a group at once. If a client already belongs to another group, it will be moved to the new group.
+This endpoint is documented in the [Client Groups](#11-client-groups) section. It allows assigning multiple clients to a group at once. If a client already belongs to another group, it will be moved to the new group.
 
 **Example Request:**
 
@@ -5588,6 +5593,160 @@ Subscription overrides (`subscription*`) apply to the link built from this host:
 * Clients: `bundleIds` on `add`/`update`/`get`/`list` are the named bundles; `inboundIds` on add/update sets the personal auto bundle (see [10. Clients](#10-clients)).
 * Groups: `POST /panel/group/{id}/bulk/assignBundles`; `bulk/assignInbounds` is rejected while bundles are active (see [11. Client Groups](#11-client-groups)).
 * Legacy hosts (`/panel/host/*`): see [13. Hosts](#13-hosts).
+
+---
+
+## 25. Access, identity and audit
+
+Paths below include the panel route. Prepend the configured base path once. The server checks both permissions and the scope of the requested object. A permission to edit users does not grant authority over every account.
+
+### GET `/panel/rbac/me`
+
+Returns the current principal in `obj`. Inspect `userId`, `roleId`, `roleName`, `super`, `orgId`, `scoped`, `mfaRequired`, `mfaEnrolled` and `mfaGated`. A scoped account is limited to its organization's client groups and clients. Complete required MFA enrollment before calling protected routes.
+
+### GET `/panel/rbac/permissions`
+
+Permission groups for the role editor (`roles:read`).
+
+### GET `/panel/rbac/assignable-roles`
+
+Roles the caller can grant. Requires `users:create` or `users:update`. Use these IDs when provisioning operators.
+
+### GET `/panel/rbac/users`
+
+List panel accounts with `users:read`. These are separate from VPN clients.
+
+### POST `/panel/rbac/users`
+
+Create an account with `users:create`. Send JSON with `username`, `password`, `roleId` and optional `enabled`. For a scoped account, keep it disabled until the intended organization has been applied and verified.
+
+### POST `/panel/rbac/users/{id}/update`
+
+Requires `users:update`. Supply only the intended changes, for example `{"orgId":7}`. Use `clearOrg` only when deliberately lifting the restriction. Administrator roles cannot be scoped to an organization.
+
+### GET `/panel/rbac/roles`
+
+List roles with `roles:read`. Check whether a role is manageable before attempting an edit.
+
+### POST `/panel/rbac/roles`
+
+Create a role with `roles:create`. Fields include `name`, `description`, `permissions` and `requireMfa`. Start with the minimum permissions required for the task.
+
+### GET `/panel/rbac/orgs`
+
+List organizations with `orgs:read`. Group assignment is a separate operation requiring both `groups:update` and `orgs:update`. Moving a group changes which operators see its clients.
+
+### GET `/panel/rbac/audit`
+
+Requires `audit:read`. Filter by `action`, `targetType` and `result`. Use `limit` and pass the last event ID as `before` for older records. Check the result of an event before assuming a change was committed.
+
+```http
+GET /panel/rbac/audit?limit=25&before=500 HTTP/1.1
+Host: panel.example.org
+Authorization: Bearer <JWT>
+```
+
+### GET `/panel/auth/providers`
+
+SSO provider configuration for the admin interface. Requires `auth:read`. Public login options use `/auth/providers` instead.
+
+### GET `/panel/auth/rules`
+
+Provider role mapping rules (`auth:read`). Provider-managed roles are resolved again at sign-in.
+
+### GET `/panel/auth/methods`
+
+Administrative sign-in method settings (`auth:read`). The public sign-in page uses `/auth/methods`.
+
+### GET `/panel/auth/mail`
+
+Mail configuration status (`auth:read`). Sending a test message via `POST /panel/auth/mail/test` requires `auth:manage` and delivers real mail.
+
+### GET `/panel/auth/my-identities`
+
+List the caller's linked external identities. Administrative identity management uses `/panel/auth/identities`.
+
+## 26. Monitoring and revision history
+
+The Diagnostics page requires `dashboard:read`. Individual HTTP calls below have their own permission checks. History responses can contain private information. Do not log full bodies.
+
+### GET `/panel/api/server/dashboardMetrics`
+
+Dashboard data (`dashboard:read`). Node, balancer and audit sections depend on additional permissions. Treat unavailable sections separately from zero values.
+
+### GET `/panel/api/server/monitorHistory`
+
+Requires `dashboard:read` and `nodes:read`. Query `hours` accepts `1`, `6`, `24` (default) or `168`. Optional `nodeId` must be a positive integer. Invalid parameters return HTTP 400. A missing node can return HTTP 404.
+
+```http
+GET /panel/api/server/monitorHistory?hours=6&nodeId=3 HTTP/1.1
+Host: panel.example.org
+Authorization: Bearer <JWT>
+```
+
+### GET `/panel/client/traffic-history/{id}`
+
+Client traffic (`clients:read`). Use a positive client ID. The default window is 60 minutes. Accepted `minutes` values are 15, 60, 360, 1440, 10080, 43200 and 129600. To select an absolute interval, supply both `from` and `to` in Unix milliseconds, in increasing order and at most 366 days apart.
+
+### GET `/panel/node/traffic-history/{id}`
+
+Worker traffic (`nodes:read`). Same window parameters as client traffic. Use the node ID, not the inbound or placement ID.
+
+### GET `/panel/api/server/core-releases`
+
+Release information for core software (`dashboard:read`). A newer upstream version does not imply it is installed.
+
+### GET `/panel/api/server/certificates`
+
+TLS certificate status (`settings:read`). Check `service` and `state` before reading an optional `expires` value.
+
+### GET `/panel/setting/history`
+
+Panel setting revisions (`settings:read` and `audit:read`). Use a returned revision ID for detail. This is a history of selected settings, not a database backup.
+
+### GET `/panel/setting/history/{id}`
+
+Same permissions as the list. Review `before`, `after`, `current`, `fields` and `currentHash`. Sensitive changes can be recorded by name only. The restore target is the state **before** the selected edit.
+
+### POST `/panel/setting/history/{id}/restore`
+
+Also requires `settings:update` and `settings:security`. Send JSON with the fresh 64-character `currentHash` from the detail response and a non-empty `fields` array of up to 150 restorable names. Review later edits to those fields first. On HTTP 409, fetch the detail again and repeat the comparison before deciding whether to submit a new request.
+
+### GET `/panel/xray/history`
+
+List visible Xray template and profile revisions (`xray:read` and `audit:read`). Optional `before` is a non-negative revision cursor. A profile revision identifies its `profileId`.
+
+### GET `/panel/xray/history/{id}`
+
+Same permissions as the list. Compare `previous`, `replacement` and `current`. Configuration JSON may contain credentials. Retain the accompanying `currentHash` only for the reviewed operation.
+
+### POST `/panel/xray/history/{id}/restore`
+
+Also requires `xray:update`. Send JSON containing the fresh `currentHash`. This restores the previous configuration as a whole. It preserves current profile assignments, name and default flag. Check worker delivery separately. For the global template, schedule the required Xray restart. On HTTP 409 stop and review the current revision.
+
+## 27. Mesh and relays
+
+These routes require Multi-Node mode and an account outside organization scope. Viewing requires `mesh:read`. Changes and SSH probes require the administrative permission `mesh:operate`.
+
+### GET `/panel/mesh/status`
+
+Read controller status. Distinguish stale observations, directional link failures and etcd quorum. A working private route does not establish that a public host was changed.
+
+### GET `/panel/mesh/probe-presets`
+
+List available probe presets. Select a target representative of the exit service.
+
+### POST `/panel/mesh/ssh-hostkey`
+
+Fetch a registered worker's SSH host key. Send `{"nodeId":3,"port":22}` with the appropriate worker ID and SSH port. Verify `obj.fingerprint` and `obj.keyType` against an independent trusted source before enrollment.
+
+### POST `/panel/mesh/settings`
+
+Save mesh configuration. Omitted values can inherit stored settings. Check the returned effective configuration before enabling automation.
+
+### POST `/panel/mesh/action/{action}`
+
+The controller accepts `enroll`, `bootstrap`, `remove`, `etcd`, `flags`, `relay`, `probe` and `pin`. Each action has its own JSON payload. Unknown action names return HTTP 404. Membership and relay operations affect live infrastructure. After an interrupted operation inspect status and the controller log before retrying.
 
 ---
 

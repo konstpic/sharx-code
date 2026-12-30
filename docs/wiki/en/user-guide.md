@@ -1,6 +1,8 @@
 # SharX — User Guide
 
-**Document version:** 1.0 · **Panel:** 1.6.6 · **Language:** English
+**Panel** 2.18.0 · **Language** English
+
+[First subscription and troubleshooting](./19-checks.md) · [Navigation and diagnostics](./03-web-interface.md) · [Bundles](./13-bundles.md) · [Users and roles](./16-access.md) · [Mesh and relays](./17-mesh.md) · [Xray profiles and geofiles](./18-xray.md)
 
 ---
 
@@ -68,7 +70,7 @@ Ports and domain are set during installation by a system administrator. In the p
 | Username | `admin` |
 | Password | `admin` |
 
-Change the password immediately: **Settings → Admin & restart → Change login and password**.
+Change your password after first sign-in under **Panel settings → Security**.
 
 ## Language selection
 
@@ -76,18 +78,17 @@ On the login page and in **Settings → Panel & general → Interface language**
 
 ## Minimum workflow (single server)
 
-1. **Inbounds** → **Create inbound** → choose protocol → **Save**.
-2. **Clients** → **Add client** → enter name → select inbound → **Save**.
-3. Copy the client subscription link and send it to the user.
-4. The user adds the link in an app (Happ, v2rayNG, etc.).
+1. Create an inbound and add its panel host to a bundle.
+2. Create a client and assign the saved bundle.
+3. Copy the personal subscription URL and test it in an app.
 
 ## Minimum workflow (multiple servers, Multi-Node)
 
-1. **Settings → Panel & general** → enable **Multi-Node mode** → **Save**.
-2. **Nodes** → **Add node** → deploy the worker per the wizard → **Check**.
-3. **Inbounds** → create inbound → on the **Nodes** step assign a server.
-4. If needed: **Hosts** → add a public domain for the subscription.
-5. **Clients** → create client → assign inbound.
+1. Enable Multi-Node in **Panel settings → General**.
+2. Add a worker over SSH or deploy it manually in **Nodes**.
+3. Create an inbound, assign a node and verify the public endpoint under **Hosts**.
+4. Create a bundle with the intended hosts, assign it to the client and refresh the subscription.
+5. For empty results see [First subscription and troubleshooting](./19-checks.md).
 
 ---
 
@@ -104,20 +105,9 @@ The panel has a **sidebar** (left), **header** (top), and **main area** (center)
 
 ## Sidebar
 
-| Section | When to use |
-|---------|-------------|
-| **Dashboard** | Daily system health check |
-| **Inbounds** | Create and configure protocols and ports |
-| **Nodes** * | Manage remote servers (Multi-Node only) |
-| **Hosts** | Public domains in subscriptions (Multi-Node only) |
-| **Clients** | End-user accounts |
-| **Groups** | Group clients for bulk operations |
-| **Settings** | Panel, subscription, and security configuration |
-| **Xray** | Advanced proxy core configuration |
-| **API Docs** | API reference (for automation) |
-| **Log out** | End session |
+For current paths and diagnostics permissions see [Navigation and diagnostics](./03-web-interface.md).
 
-\* The **Nodes** section is visible only when Multi-Node mode is enabled.
+[First subscription and troubleshooting](./19-checks.md) · [Navigation and diagnostics](./03-web-interface.md) · [Bundles](./13-bundles.md) · [Users and roles](./16-access.md) · [Mesh and relays](./17-mesh.md) · [Xray profiles and geofiles](./18-xray.md)
 
 ---
 
@@ -232,7 +222,7 @@ Tabs:
 | **Telegram** | Notification bot |
 | **Subscription & JSON** | Subscription params, page builder |
 | **Grafana** | Monitoring integration |
-| **Admin & restart** | Password change, panel restart |
+| **DB Inspector** | Direct data access including updates and deletion |
 
 On all tabs: **Reset**, **Save**. Unsaved changes show banner **You have unsaved changes.**
 
@@ -272,10 +262,10 @@ On all tabs: **Reset**, **Save**. Unsaved changes show banner **You have unsaved
 
 ## 4.2. Change administrator password
 
-1. Go to **Settings → Admin & restart**.
+1. Open **Panel settings → Security → Change login and password**.
 2. Fill **Current username**, **Current password**, **New username**, **New password**.
 3. Click **Update**.
-4. Result: success message. **2FA will be disabled** — re-enable if needed.
+4. Verify sign-in and second-factor status after saving.
 
 ---
 
@@ -297,7 +287,7 @@ On all tabs: **Reset**, **Save**. Unsaved changes show banner **You have unsaved
 1. Ensure **Multi-Node mode** is enabled.
 2. **Nodes** → **Add node**.
 3. Step 1: name, address, API port (usually 8080).
-4. Step 2: copy **Docker Compose**, deploy on the node server, click **Check**.
+4. Use [SSH installation](./05-nodes.md) or deploy Docker Compose manually and check connectivity.
 5. Step 3: assign Xray profile or **Skip**.
 6. Result: node status **online**, Xray **Running**.
 
@@ -305,12 +295,10 @@ On all tabs: **Reset**, **Save**. Unsaved changes show banner **You have unsaved
 
 ## 4.5. Create a host for CDN
 
-1. **Hosts** → **Add host**.
-2. **General** tab: name, address `cdn.example.com`, port `443`.
-3. Select inbounds, mode **Replace node addresses**.
-4. **Add host**.
-5. **Edit** → **Advanced:** HTTP Host, Path, **Force TLS** if needed.
-6. Result: client subscription shows CDN domain instead of node IP.
+1. In **Hosts → Add address host**, enter the public endpoint and port.
+2. Select the inbound and check transport, Host and TLS settings.
+3. Add the host to a bundle. If only the CDN endpoint should be shown, review visibility of direct hosts.
+4. Refresh a test subscription and verify the resulting endpoint.
 
 ---
 
@@ -318,7 +306,7 @@ On all tabs: **Reset**, **Save**. Unsaved changes show banner **You have unsaved
 
 1. **Clients** → **Add client**.
 2. Enter **name** (Latin letters, unique).
-3. Select one or more **inbounds**.
+3. Assign one or more bundles.
 4. Optionally: traffic limit, expiry, group, HWID.
 5. Click **Save**.
 6. Result: client in the list, UUID copied, subscription link available.
@@ -363,7 +351,7 @@ On all tabs: **Reset**, **Save**. Unsaved changes show banner **You have unsaved
 ## 4.11. Create and configure a group
 
 1. **Groups** → **Add group** → name (up to 30 chars) → **Create**.
-2. **Edit group** → change expiry, traffic limit, inbounds, HWID → **Save**.
+2. Review expiry, limits, bundles and HWID before saving the group.
 3. Result: settings applied to **all clients** in the group.
 
 ---
@@ -459,7 +447,7 @@ Protocol-specific fields (REALITY, Hysteria, WireGuard) depend on the selected p
 | Expiry | End date | Empty = unlimited | EXPIRED after date |
 | Traffic limit (GB) | Max traffic | 0 = unlimited | LIMITED when exceeded |
 | Reset (days) | Counter reset period | Days | Auto traffic reset |
-| Inbounds | Server access | Min. 1 for working subscription | Subscription lines |
+| Bundles | Host sets | Delivery needs a visible host | Subscription entries |
 | Group | Membership | One or none | Filtering, bulk ops |
 | HWID | Device limit | 0 = unlimited; beta; Happ/v2rayTun | Blocks extra devices |
 | IP limit | Concurrent IPs | Min. 1 when enabled | Drop/block per settings |
@@ -626,7 +614,7 @@ Edit applies expiry, traffic, inbounds, HWID, IP to all group clients in bulk.
 
 ### Why is the client subscription empty?
 
-- No **inbound** assigned to the client.
+- Check assigned bundles, hosts and visibility.
 - Inbound is **disabled**.
 - Multi-Node: no **nodes** on inbound or node is **offline**.
 - Client **disabled**, **expired**, or **traffic limited** (custom remarks may show placeholder instead of servers).
@@ -672,9 +660,9 @@ Edit applies expiry, traffic, inbounds, HWID, IP to all group clients in bulk.
 
 - Some new elements lack translation — English fallback is shown.
 
-### Why can't I add a second administrator?
+### How do I add an operator?
 
-- Current version supports **one** admin account.
+Open **Users and roles**, prepare a role and create a separate account. See [Users and roles](./16-access.md).
 
 ---
 
@@ -682,7 +670,7 @@ Edit applies expiry, traffic, inbounds, HWID, IP to all group clients in bulk.
 
 | Limitation | Description |
 |------------|-------------|
-| Single administrator | Cannot create multiple panel login accounts via UI |
+| Organization | Operators see only assigned groups and their clients |
 | Client name | Cannot change after create; Latin lowercase only |
 | Unique client name | Duplicate names not allowed |
 | One group per client | Client in one group or none |
@@ -707,11 +695,11 @@ Edit applies expiry, traffic, inbounds, HWID, IP to all group clients in bulk.
 3. **Name inbounds clearly** — `VLESS-CF-443-EU`, not `inbound1`.
 4. **One protocol per inbound**; don't mix transports in one inbound.
 5. **Test subscription** in the same app the user will use before handing it off.
-6. **Multi-Node:** nodes and inbounds first, then hosts, then clients.
+6. **Multi-Node** — node → inbound → host → bundle → client.
 7. **CDN hosts** — set Force TLS/none to match your reverse proxy.
 8. **Groups** — use for tiers (basic/premium) and bulk renewals.
 9. **Backup** — export DB before major changes (Dashboard → Backup).
-10. **Don't share panel access** — one admin, strong password, HTTPS.
+10. Use individual accounts, HTTPS and a second factor.
 11. **HWID** — warn users: Happ/v2rayTun only; new phone may need HWID clear.
 12. **Log** — on **Failure**, check Dashboard → Log for details.
 
@@ -735,62 +723,12 @@ Edit applies expiry, traffic, inbounds, HWID, IP to all group clients in bulk.
 | **2FA** | Two-factor authentication for panel login |
 | **Sidecar** | Extra service on node (Telemt, AmneziaWG) |
 | **Public subscription page** | Client web page: `/panel/sub/?id=...` |
-| **Group** | Client set for bulk operations |
+| **Group** | A set of clients for bulk changes |
+| **Bundle** | An ordered set of hosts assigned to a client |
 | **Provider ID** | Provider identifier for Happ app |
 
 ---
 
-# 11. Questions for developers
+# 11. Practical guides
 
-The following could not be fully confirmed from docs and UI alone:
-
-1. **Admin password policy** — minimum length, complexity, expiry?
-2. **Password recovery** — self-service or CLI/DB only?
-3. **Roles and multiple admins** — planned?
-4. **Backup format** — version compatibility on import?
-5. **Hard limits** on clients, nodes, inbounds?
-6. **Public subscription rate limit** — exact thresholds for "Too many requests"?
-7. **DB import behavior** — overwrite vs merge; service stop required?
-9. **Full remark model fields** — subscription remark builder docs?
-10. **Which inbound fields** cannot change after clients assigned?
-11. **Official supported client apps** and subscription formats?
-12. **Panel update procedure** for admin without Docker access (UI only)?
-
----
-
-# 12. Illustration recommendations
-
-## Screenshots
-
-| # | Capture | Section |
-|---|---------|---------|
-| 1 | Login with 2FA fields | Quick start |
-| 2 | Full dashboard | Interface |
-| 3 | Sidebar with Settings / Nodes / Clients expanded | Interface |
-| 4 | Inbound wizard — all 5 steps | Inbounds |
-| 5 | REALITY form filled | Inbounds |
-| 6 | Add node — Docker Compose step | Nodes |
-| 7 | Node list online/offline | Nodes |
-| 8 | Host form — General and Advanced | Hosts |
-| 9 | Clients with filters and bulk actions | Clients |
-| 10 | Client side panel — all sections | Clients |
-| 11 | Group edit modal with bulk actions | Groups |
-| 12 | Settings → Subscription builder | Subscription |
-| 13 | Public page `/panel/sub/` | Subscription |
-| 14 | Settings → Security — 2FA and API tokens | Settings |
-| 15 | Login error message | Messages |
-
-## Diagrams
-
-| # | Diagram | Purpose |
-|---|---------|---------|
-| 1 | Admin → Panel → Node → Client app | User-facing architecture |
-| 2 | Single-node vs Multi-Node | Mode choice |
-| 3 | Inbound → Node → Host → Subscription | Hosts section |
-| 4 | Host modes: replace / prepend / append | Hosts |
-| 5 | Client lifecycle: ACTIVE → LIMITED / EXPIRED / DISABLED | Limits |
-| 6 | Login with 2FA flow | Security |
-
----
-
-*End of guide. If the UI differs, the running panel version takes precedence.*
+[First subscription and troubleshooting](./19-checks.md) · [Navigation and diagnostics](./03-web-interface.md) · [Bundles](./13-bundles.md) · [Users and roles](./16-access.md) · [Mesh and relays](./17-mesh.md) · [Xray profiles and geofiles](./18-xray.md)

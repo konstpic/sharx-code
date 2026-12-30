@@ -2,6 +2,23 @@
 
 [← Groups](./08-groups.md) | [Contents](./README.md) | [Routing →](./10-routing.md)
 
+## Custom app and logo
+
+1. Open **Panel settings → Subscription and JSON → Open builder**. Choose the intended page and app block.
+2. Add a **Custom app** and enter its name. Use the actual scheme supported by the client. The example `myapp://import?url={urlEncoded}` passes a subscription URL as a query parameter.
+3. Check the sample preview. A blank template opens the subscription URL. Unknown or unavailable variables and invalid schemes hide the link.
+4. Under **App logo**, choose a PNG, JPEG or WebP up to 2 MB or provide a URL. Uploads fit within 128 × 128 pixels while retaining proportions. Use **Reset logo** to revert.
+5. Save the page and test import from a test client's public page on a phone with the app installed. Keep a manual copy option.
+
+| Placeholder | Value |
+|---|---|
+| `{url}` and `{urlEncoded}` | Subscription URL, raw or URL-encoded |
+| `{b64Url}` | Base64-encoded subscription URL |
+| `{urlJson}` and `{urlJsonEncoded}` | JSON subscription URL, raw or URL-encoded |
+| `{firstLink}` and `{firstLinkEncoded}` | First connection, raw or URL-encoded. This imports one configuration |
+
+Only pass subscription data to a trusted client. Encoding does not conceal it.
+
 ## Two Levels of Subscription
 
 SharX separates subscription into two levels:

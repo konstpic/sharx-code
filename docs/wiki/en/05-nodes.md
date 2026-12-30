@@ -219,10 +219,7 @@ An empty node list when editing an inbound detaches the inbound from all nodes. 
 
 ## Statistics and Geography
 
-| Section | URL | Contents |
-|---------|-----|----------|
-| **Statistics** | `/panel/nodes/statistics/` | Traffic, online per node |
-| **Geography** | `/panel/nodes/geography/` | Node location map |
+Compare traffic on the dashboard and in node traffic history. Open **Nodes → Geography** (`/panel/nodes/geography/`) for coordinates and their source. For private paths see [Mesh and relays](./17-mesh.md).
 
 ## Node Traffic Limit
 

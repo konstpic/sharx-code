@@ -2,13 +2,40 @@
 
 [← Nodes](./05-nodes.md) | [Contents](./README.md) | [Clients →](./07-clients.md)
 
-## What Is a Host
+## Hosts in bundle mode
+
+If you see **Add address host**, use this section. A host defines the endpoint and link options for one inbound. [Bundles](./13-bundles.md) control which clients receive it and in what order.
+
+| Kind | Purpose |
+|---|---|
+| Node | Automatic entry for a worker placement |
+| Balancer | Automatic entry for a pool |
+| Panel | Locally served inbound |
+| Address | Custom domain, IP or CDN endpoint |
+
+### Add a custom domain
+
+1. Choose **Hosts → Add address host**. Enter the inbound, name and address. An empty port or `0` inherits the inbound port.
+2. Optionally add a name suffix and a description for apps. The note stays in the panel.
+3. Use subscription link overrides only when required. Match SNI, HTTP Host, Path / serviceName, ALPN and Fingerprint to the actual service. Changing a client link does not configure the CDN, certificate or listener.
+4. Save the host and add it to the intended bundle at the desired position. For domain-only delivery check direct host visibility in every client bundle.
+5. Refresh a subscription and test a connection. See [troubleshooting](./19-checks.md) if the address appears but fails.
+
+### Restore automatic updates
+
+For a manually edited worker host, review the target endpoint and reset it to follow the node again. Deleted automatic hosts stay suppressed until restored. Expand the removed automatic hosts list, select **Restore** and wait for the next sync. Recheck bundle membership.
+
+## Legacy mode before bundle migration
+
+The following sections apply only to the old form with Replace, Prepend and Append modes. It may still appear if migration checks failed. In bundle mode use the bundle to control ordering and visibility.
+
+### Legacy — What Is a Host
 
 A **host** is a public name, domain, or CDN endpoint that the client sees in the **subscription** instead of or alongside the node's raw IP address.
 
 A host **does not replace a node** and **does not accept traffic itself**. The node still processes connections. The host only changes **which address, port, and TLS parameters** appear in the `vless://`, `vmess://`, etc. link.
 
-### When Hosts Are Needed
+#### When Hosts Are Needed
 
 | Situation | Why a host |
 |-----------|------------|
@@ -19,7 +46,7 @@ A host **does not replace a node** and **does not accept traffic itself**. The n
 | Different domains per region | Host `eu.cdn.example.com` and `us.cdn.example.com` on same inbounds |
 | TLS terminator in front of Xray | Xray without TLS, link has `security=tls` (see overrides) |
 
-### Prerequisites
+#### Prerequisites
 
 The **Hosts** section (`/panel/hosts/`) is available **only** when **Multi-Node mode** is enabled:
 
@@ -31,7 +58,7 @@ Otherwise the interface shows: *"Multi-Node mode must be enabled to manage hosts
 
 ---
 
-## Host List
+### Legacy — Host List
 
 **Hosts** page (`/panel/hosts/`):
 
@@ -49,13 +76,13 @@ Otherwise the interface shows: *"Multi-Node mode must be enabled to manage hosts
 
 ---
 
-## Creating a Host (Step by Step)
+### Legacy — Creating a Host (Step by Step)
 
-### Step 1. Open Form
+#### Step 1. Open Form
 
 **Hosts** → **Add new host**.
 
-### Step 2. General Tab
+#### Step 2. General Tab
 
 | Field | Required | Description |
 |-------|----------|-------------|
@@ -66,13 +93,13 @@ Otherwise the interface shows: *"Multi-Node mode must be enabled to manage hosts
 | **Remark** | No | Comment |
 | **Enabled** | — | Disabled host does not participate in subscription |
 
-#### Selecting Inbounds
+##### Selecting Inbounds
 
 Click **Select inbounds** — mark one or more **connections** this host applies to.
 
 The host affects only subscriptions of clients with those inbounds assigned.
 
-#### "Addresses in Subscription" Mode
+##### "Addresses in Subscription" Mode
 
 Defines how the host address is combined with node entries:
 
@@ -102,11 +129,11 @@ Append mode:
 > **Replace** — typical choice for CDN: client connects only via domain.
 > **Prepend/Append** — when you need both CDN and direct node access (backup, testing).
 
-### Step 3. Save
+#### Step 3. Save
 
 Click **Add host**. Host appears in the list.
 
-### Step 4. Advanced Tab (After Creation)
+#### Step 4. Advanced Tab (After Creation)
 
 When **creating** a host, the Advanced tab only has TLS/transport overrides. Node order and published addresses are configured **after saving**:
 
@@ -114,9 +141,9 @@ When **creating** a host, the Advanced tab only has TLS/transport overrides. Nod
 
 ---
 
-## Advanced Settings
+### Legacy — Advanced Settings
 
-### TLS and Transport Overrides in Links
+#### TLS and Transport Overrides in Links
 
 Section **"Subscription link overrides (TLS / transport)"**.
 
@@ -132,7 +159,7 @@ Section **"Subscription link overrides (TLS / transport)"**.
 | **Allow insecure TLS** | As inbound / Yes / No |
 | **Force TLS in link** | Inherit / Force TLS / Force none |
 
-#### Force TLS — Typical Case
+##### Force TLS — Typical Case
 
 When a **TLS terminator** (Caddy, nginx, HAProxy, Cloudflare) accepts HTTPS and Xray on the node listens **without TLS**:
 
@@ -142,7 +169,7 @@ When a **TLS terminator** (Caddy, nginx, HAProxy, Cloudflare) accepts HTTPS and 
 
 And vice versa: Xray with TLS, plain TCP outside — **Force none**.
 
-### Subscription Entries (Nodes)
+#### Subscription Entries (Nodes)
 
 Section appears when editing a host if inbounds with assigned nodes are selected.
 
@@ -161,9 +188,9 @@ If inbound has no nodes — message: *"This inbound has no nodes — assign node
 
 ---
 
-## Practical Scenarios
+### Legacy — Practical Scenarios
 
-### Scenario 1: Cloudflare + VLESS + WebSocket
+#### Scenario 1: Cloudflare + VLESS + WebSocket
 
 **Infrastructure:**
 - Node: Xray listens on `127.0.0.1:10000`, WS path `/ws`, no TLS.
@@ -185,7 +212,7 @@ If inbound has no nodes — message: *"This inbound has no nodes — assign node
 
 ---
 
-### Scenario 2: Direct Access + CDN (Backup)
+#### Scenario 2: Direct Access + CDN (Backup)
 
 **Goal:** primary entry via CDN, backup — direct to node.
 
@@ -200,7 +227,7 @@ If inbound has no nodes — message: *"This inbound has no nodes — assign node
 
 ---
 
-### Scenario 3: REALITY Behind nginx stream
+#### Scenario 3: REALITY Behind nginx stream
 
 **Infrastructure:**
 - Xray: REALITY on node port 443.
@@ -218,7 +245,7 @@ SNI overrides come from inbound if not set on host.
 
 ---
 
-### Scenario 4: Multiple Hosts for Different Inbounds
+#### Scenario 4: Multiple Hosts for Different Inbounds
 
 | Host | Inbound | Purpose |
 |------|---------|---------|
@@ -230,9 +257,9 @@ One client with both inbounds will see entries from both hosts.
 
 ---
 
-## Edit and Delete
+### Legacy — Edit and Delete
 
-### Editing
+#### Editing
 
 **Actions** → **Edit host**:
 
@@ -241,17 +268,17 @@ One client with both inbounds will see entries from both hosts.
 
 Changes take effect on the client's next subscription refresh.
 
-### Enable / Disable
+#### Enable / Disable
 
 **Enabled** toggle — quickly disable host without deletion. Disabled host does not participate in subscription generation.
 
-### Delete
+#### Delete
 
 **Delete host** → confirmation. Inbounds and nodes are **not deleted** — only the host record.
 
 ---
 
-## Relationship to Other Sections
+### Legacy — Relationship to Other Sections
 
 ```
 Inbound (protocol, port, TLS on node)
@@ -275,7 +302,7 @@ Inbound (protocol, port, TLS on node)
 
 ---
 
-## Troubleshooting
+### Legacy — Troubleshooting
 
 | Problem | Possible cause | Solution |
 |---------|----------------|----------|
@@ -288,7 +315,7 @@ Inbound (protocol, port, TLS on node)
 
 ---
 
-## Recommendations
+### Legacy — Recommendations
 
 1. Start with **replace** mode — easier to debug one entry.
 2. **Don't duplicate** TLS settings: configure inbound first, override on host only what differs (domain, path, security).
@@ -296,7 +323,7 @@ Inbound (protocol, port, TLS on node)
 4. Test subscription in target app (Happ, v2rayNG), not only in browser.
 5. For Cloudflare: orange cloud (proxy) + WS/gRPC; REALITY via CF needs a separate scheme.
 
-## What's Next
+### Legacy — What's Next
 
 - [Clients](./07-clients.md) — assign inbounds to users
 - [Subscription page](./09-subscription-page.md) — design public page

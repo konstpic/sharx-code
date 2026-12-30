@@ -6,20 +6,20 @@
 
 A **bundle** is an ordered set of [hosts](./06-hosts.md). A client that belongs to a bundle gets these hosts in the **subscription** and **access to the inbounds** of these hosts.
 
-Since **2.0** this is the only way to give a client access. Before 2.0 you picked a list of inbounds in the client card; bundles replace it.
+Bundle mode derives access from membership. If you still see the older form, check the migration notes below.
 
 ```
 Inbound ──► Host (address + port of one inbound) ──► Bundle (ordered set of hosts) ──► Client
 ```
 
-The **Bundles** section (`/panel/bundles/`) is always in the sidebar.
+Open **Bundles** (`/panel/bundles/`) with the appropriate permissions.
 
 ## Rules
 
 | Rule | Meaning |
 |------|---------|
 | **Order** | The order of hosts in a bundle = the order of entries in the subscription. A client's bundles go in the order they were assigned. |
-| **Access** | A client's access = the union of inbounds of **every host in every enabled bundle**. It is counted for every host of the bundle, even a hidden or disabled one. |
+| **Access** | A client's access = the union of inbounds of **every host in every assigned bundle**. It is counted for every host of the bundle, even a hidden or disabled one. |
 | **Hide a host** | The "Hide from subscription" icon: the entry is not shown in the subscription, but access to the inbound **stays**. |
 | **Enabled / disabled** | The "Enabled" switch of a bundle or a host affects **only what is shown in the subscription**, not access. To take access away, remove the host from the bundle or the client from the bundle. |
 | **Auto-add new nodes** | The option "Add new nodes and balancer pools of these inbounds automatically" (`followPlacements`): when an inbound already in the bundle gets a new node or pool, the matching host is appended to the **end** of the bundle. |

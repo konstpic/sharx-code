@@ -2,6 +2,18 @@
 
 [← Web Interface](./03-web-interface.md) | [Contents](./README.md) | [Nodes →](./05-nodes.md)
 
+## Start with a community template
+
+Open **Inbounds → Templates** and import a template. Review protocol, port, transport and TLS in the form. Keys are generated automatically. Assign workers in Multi-Node mode. Save and check core status, then publish the host via a [bundle](./13-bundles.md).
+
+To publish a template, prepare a sanitized copy and review its saved version before using **Share**. Complete core configurations use a [separate gallery](./18-xray.md).
+
+## Include XHTTP request headers in client links
+
+Enter request headers under XHTTP. Set **Host** separately. Enable the option to include request headers in XHTTP links. Xray JSON subscriptions already contain those headers. Subscribers can see the values. Exclude cookies, keys and private tokens.
+
+Refresh a test subscription and inspect the imported settings in the intended app. If headers appear in JSON but disappear when importing the link, check that client’s XHTTP support.
+
 ## What Is an Inbound
 
 An **inbound** is a listener on the server that accepts incoming connections from client applications. Each inbound defines:
@@ -14,17 +26,9 @@ An **inbound** is a listener on the server that accepts incoming connections fro
 
 End-user credentials (UUID, passwords) are stored in **clients**, not in the inbound. One inbound serves many clients.
 
-### Chain: inbound → node → host → client
+### How clients receive an inbound
 
-```
-Inbound (protocol, port, TLS)
-    ↓ assigned to
-Node (where Xray actually listens)
-    ↓ if needed
-Host (which domain the client sees in the subscription)
-    ↓ assigned to
-Client (UUID, limits, subId)
-```
+Inbound → worker or panel placement → host → bundle → client. Test each step with [First subscription and troubleshooting](./19-checks.md).
 
 ## Inbound List
 

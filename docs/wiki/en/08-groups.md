@@ -7,7 +7,7 @@
 A **group** is a logical grouping of clients for:
 
 - filtering the client list;
-- bulk application of settings (limits, inbounds, expiry, HWID);
+- applying limits, bundles, expiry and HWID in bulk,
 - convenient organization with many users.
 
 A client can belong to **only one** group (or none).
@@ -65,12 +65,9 @@ If clients have different values — **mixed values** hint is shown.
 
 Bulk set traffic limit.
 
-### Section: Assign Inbounds
+### Group bundles
 
-Bulk assign connections to group clients:
-
-- **Replace** — replace current inbound set;
-- **Add** — add to existing.
+Review the group membership and every selected bundle. Saving a changed selection applies it to every current group member. Personal access issued through the API is preserved. Verify one member after saving and check assignments for new members separately. See [Bundles](./13-bundles.md).
 
 ### Section: HWID
 
@@ -126,7 +123,7 @@ On **Clients** page use **All groups** / specific group filter to show only need
 - Maximum name length: **30** characters.
 - Maximum description length: **100** characters.
 - Client — **one** group.
-- Groups page has no separate "add clients to group" — use bulk assignment on Clients page or group field in client form.
+- For staff visibility restrictions see [Users and roles](./16-access.md).
 
 ## What's Next
 

@@ -51,7 +51,7 @@ A listener on the server: protocol (VLESS, VMess, Trojan, etc.), port, transport
 
 ### Client
 
-An end-user account. Contains UUID/password, inbound assignments, limits, expiry date, subscription identifier (`subId`). **Not to be confused with the panel administrator.**
+The recipient of a subscription, with protocol credentials, limits and expiry. Panel sign-in is separate.
 
 ### Node
 
@@ -59,11 +59,15 @@ A remote server with a SharX worker and Xray. The panel sends configuration via 
 
 ### Group
 
-A logical grouping of clients for filtering and bulk operations (changing limits, assigning inbounds).
+Groups clients for filtering and bulk actions. Each client can belong to at most one group.
 
 ### Host
 
-A public name or CDN address in the subscription. See [Hosts](./06-hosts.md) for details.
+An endpoint for one inbound. See [Hosts](./06-hosts.md).
+
+### Bundle
+
+An ordered set of hosts. Each client may have several bundles. See [Bundles](./13-bundles.md).
 
 ### Subscription
 
@@ -82,7 +86,10 @@ An HTTP endpoint where the client application fetches the server list. The respo
 | **WireGuard** | Xray | VPN via WireGuard |
 | **AmneziaWG** | Sidecar | Modified WireGuard (Amnezia) |
 | **Telemt (MTProto)** | Sidecar | Telegram proxy |
+| **TUN** | Xray | Linux virtual network interface |
+| **MASQUE** | Xray | Service using a certificate and key on the Xray server |
 
+[First subscription and troubleshooting](./19-checks.md) · [Navigation and diagnostics](./03-web-interface.md) · [Bundles](./13-bundles.md) · [Users and roles](./16-access.md) · [Mesh and relays](./17-mesh.md) · [Xray profiles and geofiles](./18-xray.md)
 ## Default Ports
 
 | Service | Port | Purpose |

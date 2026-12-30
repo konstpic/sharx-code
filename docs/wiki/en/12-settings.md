@@ -67,7 +67,7 @@ When enabled:
 
 ### API Tokens
 
-Create token with description and expiry. Use in header:
+Open **Security → API tokens → Create token**. Copy the value once and store it in a secret manager. Tokens inherit the owner’s permissions. Revoke a token when the integration is retired. Send the following header
 
 ```
 Authorization: Bearer <token>
@@ -137,7 +137,7 @@ Built-in Prometheus metrics: `{basePath}panel/metrics` — restrict access at ne
 | **New username** | New login |
 | **New password** | New password |
 
-> Current version supports **one** panel administrator. Creating additional admins via UI is not available.
+Create individual accounts for staff. See [Users and roles](./16-access.md).
 
 Alternative ways to change credentials:
 
@@ -152,20 +152,7 @@ Alternative ways to change credentials:
 
 ## DB Inspector
 
-`/panel/db-inspector/`
-
-PostgreSQL table viewer in read-only mode (use with caution). Tables:
-
-- `users` — administrator;
-- `client_entities` — clients;
-- `client_groups` — groups;
-- `inbounds` — connections;
-- `nodes` — nodes;
-- and others.
-
-Not intended for everyday use.
-
----
+**Panel settings → DB Inspector** (`/panel/db-inspector/`) requires `system:database`. After the direct-access warning, administrators can view schemas and rows and create, edit or delete records. Use the normal entity editor for routine changes. Prepare a verified database backup before direct changes. Settings history cannot restore table rows.
 
 ## Xray (Separate Menu Section)
 
@@ -175,7 +162,9 @@ Not part of Settings, but closely related:
 |------------|-------------|
 | **Template** | Base Xray configuration JSON template |
 | **Geo files** | Upload geoip.dat, geosite.dat |
-| **Core profiles** | Configuration sets for node assignment |
+| **Core profiles** | Assign different configurations to nodes |
+
+[Xray profiles and geofiles](./18-xray.md)
 
 ---
 

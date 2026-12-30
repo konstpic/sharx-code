@@ -9,6 +9,8 @@ User documentation for the SharX admin panel.
 | **Русский** | [Руководство пользователя](./ru/rukovodstvo-polzovatelya.md) | [Оглавление](./ru/README.md) |
 | **English** | [User Guide](./en/user-guide.md) | [Index](./en/README.md) |
 
+[SharX](https://sharxconnect.app/) · [База знаний](https://sharxconnect.app/#wiki) · [API](https://sharxconnect.app/#api)
+
 ## Quick links
 
 ### English

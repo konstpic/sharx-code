@@ -39,3 +39,5 @@ A checklist for administrators running SharX in production.
 - A database export contains password hashes, subscription IDs and secrets. Store backups encrypted and restrict access.
 - Make sure `pg_dump` is available in the panel container (the official image includes it) so exports are complete. Restore only files created by the panel.
 - After restoring, check that the panel starts and the migrations finish without errors.
+
+See also [Roles, scope and audit](./16-access.md).
