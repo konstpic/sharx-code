@@ -2,6 +2,8 @@
 
 **Панель** 2.18.0 · **Язык** русский
 
+[Примеры Xray](./20-protokoly.md) · [Интерфейсы и прокси](./21-interfejsy.md) · [AmneziaWG](./22-amneziawg.md) · [Telemt](./23-telemt.md)
+
 [Первая подписка и поиск ошибок](./19-proverka.md) · [Меню и диагностика](./03-veb-interfejs.md) · [Пакеты](./13-pakety.md) · [Пользователи и роли](./16-dostup.md) · [Mesh и релеи](./17-mesh.md) · [Профили Xray и геофайлы](./18-xray.md)
 
 ---
